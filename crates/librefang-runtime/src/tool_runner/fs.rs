@@ -410,13 +410,54 @@ pub(super) async fn tool_file_read(
             ),
         });
     }
+    let size = buf.len();
     String::from_utf8(buf).map_err(|e| ToolError::InvalidParameter {
         name: "path",
-        reason: format!(
-            "File '{}' contains non-UTF-8 content: {e}",
-            resolved.display()
-        ),
+        reason: non_utf8_reason(&resolved, size, &e),
     })
+}
+
+/// Explain a text read that failed on non-UTF-8 bytes.
+///
+/// The failure is about the *format*, not the path, so the message has to say so and name something that can read the format: `Invalid parameter 'path'` otherwise reads as "this path is unreadable" and the model concludes it has no access at all.
+/// Nothing is decoded here — a PDF or a DOCX is a container, and lossy decoding would hand the model replacement characters as if they were content.
+fn non_utf8_reason(path: &Path, size: usize, err: &std::string::FromUtf8Error) -> String {
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let reader = match ext.as_str() {
+        "pdf" => Some("mcp_office_tools_pdf_read"),
+        "doc" | "docx" | "odt" | "rtf" | "ppt" | "pptx" | "epub" => {
+            Some("mcp_office_tools_document_read")
+        }
+        "xls" | "xlsx" | "xlsm" | "ods" => Some("mcp_office_tools_xlsx_read"),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" => {
+            Some("image_analyze or media_describe")
+        }
+        "mp3" | "m4a" | "wav" | "ogg" | "oga" | "opus" | "flac" | "mp4" | "mov" | "mkv"
+        | "webm" => Some("speech_to_text or media_transcribe"),
+        _ => None,
+    };
+
+    let described_as = if ext.is_empty() {
+        String::new()
+    } else {
+        format!(".{ext}, ")
+    };
+    let mut reason = format!(
+        "File '{}' is not UTF-8 text ({described_as}{size} bytes) — this tool reads text only ({err})",
+        path.display()
+    );
+    match reader {
+        Some(reader) => reason.push_str(&format!(
+            "; read this format with {reader} instead of file_read"
+        )),
+        None => reason
+            .push_str("; the file looks binary, and no text extractor is known for this extension"),
+    }
+    reason
 }
 
 /// `file_read` deduplication shim (#4971).
@@ -783,6 +824,58 @@ mod toolerror_tests {
             }
             other => panic!("expected InvalidParameter, got {other:?}"),
         }
+    }
+
+    async fn read_binary_as_text(path: &str, bytes: &[u8]) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(path), bytes).unwrap();
+        let r = tool_file_read(&json!({"path": path}), Some(dir.path()), &[]).await;
+        r.expect_err("binary content must not decode as text")
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn binary_read_names_the_reader_for_the_format() {
+        let cases = [
+            ("scan.pdf", b"%PDF-1.4\n\xff\xfe".as_slice(), "pdf_read"),
+            ("report.docx", b"PK\x03\x04\xff".as_slice(), "document_read"),
+            ("sheet.xlsx", b"PK\x03\x04\xfe".as_slice(), "xlsx_read"),
+            (
+                "photo.png",
+                b"\x89PNG\r\n\x1a\n\xff".as_slice(),
+                "image_analyze",
+            ),
+            ("voice.oga", b"OggS\x00\xff".as_slice(), "speech_to_text"),
+        ];
+        for (name, bytes, expected) in cases {
+            let msg = read_binary_as_text(name, bytes).await;
+            assert!(
+                msg.contains("reads text only"),
+                "[{name}] must say the tool is a text reader: {msg}"
+            );
+            assert!(
+                msg.contains(expected),
+                "[{name}] must name {expected}: {msg}"
+            );
+            assert!(msg.contains(name), "[{name}] must name the file: {msg}");
+        }
+    }
+
+    #[tokio::test]
+    async fn binary_read_without_a_known_extension_says_binary() {
+        let msg = read_binary_as_text("payload.bin", b"\x00\x01\xff\xfe").await;
+        assert!(msg.contains("looks binary"), "got: {msg}");
+        assert!(!msg.contains("mcp_office_tools"), "got: {msg}");
+    }
+
+    #[tokio::test]
+    async fn utf8_files_still_read_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("note.md"), "обычный текст\n").unwrap();
+        let out = tool_file_read(&json!({"path": "note.md"}), Some(dir.path()), &[])
+            .await
+            .expect("a UTF-8 file reads");
+        assert_eq!(out, "обычный текст\n");
     }
 
     #[tokio::test]
