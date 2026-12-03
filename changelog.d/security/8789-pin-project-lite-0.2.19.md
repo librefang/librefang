@@ -1,0 +1,1 @@
+Move `pin-project-lite` to 0.2.19. Upstream yanked 0.2.14 through 0.2.18, and `cargo deny` denies yanked crates, so the advisories lane was red on every branch that resolved 0.2.17 (#8789) (@DaBlitzStein).
