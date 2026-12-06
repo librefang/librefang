@@ -7935,18 +7935,33 @@ mod taint_egress_ask_tests {
             }
             _ => panic!("the value must still fire under `ask`"),
         }
+    }
 
-        // A "flat" credential prefix (`ghp_`) is a plain identifier by charset
-        // but must still be masked.
-        let pat =
-            serde_json::json!({ "ghp_16C7e42F292c6912E7710c838347Ae178B4a": "password=hunter2" });
-        match scan_mcp_arguments_for_taint_outcome(&pat, Some(&policy), &[], "send_note", true) {
+    #[test]
+    fn credential_prefixed_key_is_redacted() {
+        // `ghp_short` is a plain identifier by charset and is NOT opaque (no
+        // digits), so only the well-known-prefix clause can mask it.
+        let args = serde_json::json!({ "ghp_short": "password=hunter2" });
+        let policy = ask_policy("send_note");
+        match scan_mcp_arguments_for_taint_outcome(&args, Some(&policy), &[], "send_note", true) {
             Some(TaintScanHit::NeedsApproval(req)) => {
-                assert!(
-                    !req.json_path.contains("ghp_"),
-                    "credential-prefixed key must be redacted, got {:?}",
-                    req.json_path
-                );
+                assert_eq!(req.json_path, "$.••••");
+            }
+            _ => panic!("the value must still fire under `ask`"),
+        }
+    }
+
+    #[test]
+    fn opaque_token_key_is_redacted() {
+        // Plain identifier by charset with no known prefix → only the
+        // opaque-token shape clause can mask this 40-char mixed-alnum key.
+        let args = serde_json::json!({
+            "aB3nS3cretValueAbcXYZ1234567qwertyUIOP": "password=hunter2"
+        });
+        let policy = ask_policy("send_note");
+        match scan_mcp_arguments_for_taint_outcome(&args, Some(&policy), &[], "send_note", true) {
+            Some(TaintScanHit::NeedsApproval(req)) => {
+                assert_eq!(req.json_path, "$.••••");
             }
             _ => panic!("the value must still fire under `ask`"),
         }
