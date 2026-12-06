@@ -657,9 +657,13 @@ fn walk_taint(
                     display_path, sink.name
                 );
                 match resolve_taint_disposition(policy, tool_name, &rule, path, rule_set_registry) {
-                    TaintDisposition::Block => return Some(TaintScanHit::Block(msg)),
+                    TaintDisposition::Block => {
+                        warn!(target: "librefang_runtime_mcp::taint", tool = %tool_name, rule = ?rule, path = %display_path, disposition = "block", "MCP taint rule hit");
+                        return Some(TaintScanHit::Block(msg));
+                    }
                     TaintDisposition::Ask => {
                         if ask.is_none() {
+                            info!(target: "librefang_runtime_mcp::taint", tool = %tool_name, rule = ?rule, path = %display_path, disposition = "ask", "MCP taint rule hit");
                             ask = Some(taint_egress_request(
                                 tool_name,
                                 display_path,
@@ -729,8 +733,12 @@ fn walk_taint(
                                 &child,
                                 rule_set_registry,
                             ) {
-                                TaintDisposition::Block => Some(TaintScanHit::Block(msg)),
+                                TaintDisposition::Block => {
+                                    warn!(target: "librefang_runtime_mcp::taint", tool = %tool_name, rule = ?TaintRuleId::SensitiveKeyName, path = %display_child, disposition = "block", "MCP taint rule hit");
+                                    Some(TaintScanHit::Block(msg))
+                                }
                                 TaintDisposition::Ask => {
+                                    info!(target: "librefang_runtime_mcp::taint", tool = %tool_name, rule = ?TaintRuleId::SensitiveKeyName, path = %display_child, disposition = "ask", "MCP taint rule hit");
                                     Some(TaintScanHit::NeedsApproval(taint_egress_request(
                                         tool_name,
                                         &display_child,
@@ -3304,8 +3312,26 @@ impl McpConnection {
                         // arguments, nothing else. If the resumed call carries
                         // a matching hash, let it through once; otherwise route
                         // the (still secret-free) request to the approval gate.
-                        let approved =
-                            taint_approval.is_some_and(|a| a.args_sha256 == request.args_sha256);
+                        let approved = match taint_approval {
+                            Some(a) if a.args_sha256 == request.args_sha256 => {
+                                info!(
+                                    target: "librefang_runtime_mcp::taint",
+                                    tool = %raw_name,
+                                    args_sha256 = %request.args_sha256,
+                                    "taint egress approval applied to the resumed call"
+                                );
+                                true
+                            }
+                            Some(_) => {
+                                warn!(
+                                    target: "librefang_runtime_mcp::taint",
+                                    tool = %raw_name,
+                                    "taint egress approval invalidated: arguments changed since approval, re-prompting"
+                                );
+                                false
+                            }
+                            None => false,
+                        };
                         if !approved {
                             return Err(McpCallError::taint_approval_required(request));
                         }

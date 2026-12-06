@@ -100,6 +100,18 @@ pub fn sha256_json(value: &serde_json::Value) -> String {
     hex::encode(Sha256::digest(&bytes))
 }
 
+/// Build the operator/audit summary for a taint-egress request.
+///
+/// The args SHA-256 comes FIRST so that truncation (the approval summary is cut
+/// to [`crate::approval::MAX_ACTION_SUMMARY_LEN`]) can only drop trailing prose,
+/// never the one machine-meaningful identifier. Carries no argument content.
+pub fn taint_egress_summary(request: &TaintEgressRequest) -> String {
+    format!(
+        "taint egress args_sha256={} — rule {:?}, value {} — {}",
+        request.args_sha256, request.rule_id, request.redacted_snippet, request.violation
+    )
+}
+
 /// A classification label applied to data flowing through the system.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum TaintLabel {
@@ -1193,6 +1205,29 @@ mod tests {
         let s = serde_json::to_string(&req).unwrap();
         let back: TaintEgressRequest = serde_json::from_str(&s).unwrap();
         assert_eq!(back, req);
+    }
+
+    #[test]
+    fn taint_egress_summary_puts_the_hash_first_and_survives_truncation() {
+        let req = TaintEgressRequest {
+            tool_name: "t".to_string(),
+            json_path: "$.x".to_string(),
+            rule_id: TaintRuleId::OpaqueToken,
+            redacted_snippet: "•••• (5 chars)".to_string(),
+            args_sha256: "a".repeat(64),
+            violation: "v".repeat(600),
+        };
+        let summary = taint_egress_summary(&req);
+        assert!(summary.starts_with("taint egress args_sha256="));
+        let truncated: String = summary
+            .chars()
+            .take(crate::approval::MAX_ACTION_SUMMARY_LEN)
+            .collect();
+        assert!(
+            truncated.contains(&req.args_sha256),
+            "the args hash must survive 512-char truncation"
+        );
+        assert!(!summary.contains("password"));
     }
 
     #[test]

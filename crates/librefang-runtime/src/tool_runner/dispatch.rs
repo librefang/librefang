@@ -19,7 +19,7 @@ use librefang_types::tool::{ToolDefinition, ToolExecutionStatus, ToolResult};
 use librefang_types::tool_compat::normalize_tool_name;
 use std::path::Path;
 use std::sync::Arc;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 /// Get the current inter-agent call depth from the task-local context.
 /// Returns 0 if called outside an agent task.
@@ -302,9 +302,16 @@ async fn submit_taint_egress_approval(
         );
     };
     let agent_id_str = ctx.caller_agent_id.unwrap_or("");
-    let summary = format!(
-        "taint egress: {} — rule {:?}, value {} — args sha256 {}",
-        request.violation, request.rule_id, request.redacted_snippet, request.args_sha256
+    let summary = librefang_types::taint::taint_egress_summary(request);
+    // One-shot security decision: log the request (no argument content — the
+    // hash is the identifier) and its outcome below.
+    info!(
+        target: "librefang::taint",
+        tool = tool_name,
+        agent = agent_id_str,
+        rule = ?request.rule_id,
+        args_sha256 = %request.args_sha256,
+        "taint egress approval requested"
     );
     let deferred_allowed_env_vars = ctx.allowed_env_vars.map(|v| v.to_vec()).or_else(|| {
         ctx.exec_policy.and_then(|policy| {
@@ -347,6 +354,12 @@ async fn submit_taint_egress_approval(
         .await
     {
         Ok(librefang_types::tool::ToolApprovalSubmission::Pending { request_id }) => {
+            info!(
+                target: "librefang::taint",
+                tool = tool_name,
+                request_id = %request_id,
+                "taint egress approval queued"
+            );
             ToolResult::waiting_approval(
                 tool_use_id.to_string(),
                 request_id.to_string(),
