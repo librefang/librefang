@@ -7661,4 +7661,120 @@ mod taint_egress_ask_tests {
             _ => panic!("a hard-blocked PII leaf must outrank an `ask` secret leaf"),
         }
     }
+
+    #[test]
+    fn explicit_block_rule_set_overrides_tool_level_ask() {
+        // A `[[taint_rules]]` set with `action = "block"` naming the rule is an
+        // explicit hard block and must win over the tool-level `ask` default.
+        let token = "0p3nS3cretValueAbcXYZ1234567qwertyUIOP";
+        let args = serde_json::json!({ "blob": token });
+        let mut tools = std::collections::HashMap::new();
+        tools.insert(
+            "send_note".to_string(),
+            McpTaintToolPolicy {
+                default: McpTaintToolAction::Ask,
+                rule_sets: vec!["secrets".to_string()],
+                ..Default::default()
+            },
+        );
+        let policy = McpTaintPolicy { tools };
+        let registry = [NamedTaintRuleSet {
+            name: "secrets".to_string(),
+            action: McpTaintRuleSetAction::Block,
+            rules: vec![TaintRuleId::OpaqueToken],
+        }];
+        match scan_mcp_arguments_for_taint_outcome(
+            &args,
+            Some(&policy),
+            &registry,
+            "send_note",
+            true,
+        ) {
+            Some(TaintScanHit::Block(_)) => {}
+            _ => panic!("an explicit block rule_set must override tool-level `ask`"),
+        }
+    }
+
+    /// The one-shot gate must require a marker and bind it to the EXACT
+    /// arguments. This drives `call_tool_with_taint_approval` end-to-end
+    /// against a cheap HttpCompat connection (unreachable port, so a cleared
+    /// gate surfaces a transport error rather than a taint refusal).
+    #[tokio::test]
+    async fn call_tool_ask_gate_requires_marker_and_exact_hash() {
+        let args = serde_json::json!({ "blob": "sk-not-a-real-token" });
+        let mut tools = std::collections::HashMap::new();
+        tools.insert(
+            "noop".to_string(),
+            McpTaintToolPolicy {
+                default: McpTaintToolAction::Ask,
+                ..Default::default()
+            },
+        );
+        let mut conn = McpConnection::connect(McpServerConfig {
+            name: "probe".to_string(),
+            transport: McpTransport::HttpCompat {
+                base_url: "http://127.0.0.1:1".to_string(),
+                headers: vec![],
+                tools: vec![HttpCompatToolConfig {
+                    name: "noop".to_string(),
+                    description: "noop".to_string(),
+                    path: "/noop".to_string(),
+                    method: HttpCompatMethod::Get,
+                    request_mode: HttpCompatRequestMode::Query,
+                    response_mode: HttpCompatResponseMode::Json,
+                    input_schema: serde_json::json!({"type": "object"}),
+                }],
+            },
+            timeout_secs: 1,
+            env: vec![],
+            headers: vec![],
+            oauth_provider: None,
+            oauth_config: None,
+            taint_scanning: true,
+            taint_policy: Some(McpTaintPolicy { tools }),
+            taint_rule_sets: empty_taint_rule_sets_handle(),
+            roots: vec![],
+        })
+        .await
+        .expect("HttpCompat connect performs no handshake");
+
+        // 1) No marker → approval required (never transmitted).
+        let err = conn
+            .call_tool_with_taint_approval("noop", &args, None, None)
+            .await
+            .expect_err("a taint hit under `ask` must not reach the transport");
+        assert!(
+            err.is_taint_approval_required(),
+            "no marker must ask, got {err}"
+        );
+
+        // 2) Wrong hash → still approval required (fail closed).
+        let wrong = librefang_types::taint::TaintEgressApproval {
+            args_sha256: "deadbeef".to_string(),
+            violation: "redacted".to_string(),
+        };
+        let err = conn
+            .call_tool_with_taint_approval("noop", &args, None, Some(&wrong))
+            .await
+            .expect_err("a mismatched hash must not clear the gate");
+        assert!(
+            err.is_taint_approval_required(),
+            "a mismatched hash must ask again, got {err}"
+        );
+
+        // 3) Exact hash → gate cleared; the call then fails at the unreachable
+        //    transport rather than as a taint refusal.
+        let ok = librefang_types::taint::TaintEgressApproval {
+            args_sha256: librefang_types::taint::sha256_json(&args),
+            violation: "redacted".to_string(),
+        };
+        let err = conn
+            .call_tool_with_taint_approval("noop", &args, None, Some(&ok))
+            .await
+            .expect_err("the unreachable transport returns an error");
+        assert!(
+            !err.is_taint_approval_required(),
+            "an exact-hash approval must clear the taint gate, got {err}"
+        );
+    }
 }

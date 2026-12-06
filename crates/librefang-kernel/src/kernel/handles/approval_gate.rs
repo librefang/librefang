@@ -298,7 +298,20 @@ impl kernel_handle::ApprovalGate for LibreFangKernel {
         }
         let risk_level = crate::approval::ApprovalManager::classify_risk(tool_name);
         let agent_display = self.approval_agent_display(agent_id);
-        let description = format!("Agent {} requests to execute {}", agent_display, tool_name);
+        // Taint-egress approvals must tell the human *why* they are being
+        // asked — the point is informed consent to send a secret. The
+        // `action_summary` for this path is the redacted taint summary (tool,
+        // JSON path, rule, args hash) and carries no argument content. Fold it
+        // into `description`, which the approval notification is built from,
+        // so the reason is not confined to the API/audit `action_summary`.
+        let description = if deferred.taint_egress.is_some() {
+            format!(
+                "Agent {} requests one-shot approval to send a taint-flagged argument — {}",
+                agent_display, action_summary
+            )
+        } else {
+            format!("Agent {} requests to execute {}", agent_display, tool_name)
+        };
         let request_id = uuid::Uuid::new_v4();
         // The deferred payload built in `tool_runner::dispatch.rs`
         // carries the channel + sender from the agent_loop's

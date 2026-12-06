@@ -1746,19 +1746,29 @@ async fn dispatch_tool_call(
                             // A taint rule fired under `ask`: route to the
                             // approval queue (early return — the resume path
                             // re-enters dispatch with the taint marker).
-                            if let Err(e) = &result {
-                                if e.is_taint_approval_required() {
-                                    if let Some(request) = e.taint_request() {
-                                        return submit_taint_egress_approval(
-                                            ctx,
-                                            tool_use_id,
-                                            other,
-                                            input,
-                                            request,
-                                        )
-                                        .await;
-                                    }
-                                }
+                            //
+                            // Capture the secret-free request, then DROP the
+                            // shared MCP mutex before awaiting the submit:
+                            // `submit_tool_egress_approval` publishes to the
+                            // event bus and pushes channel notifications, and
+                            // holding the daemon-wide `mcp_connections` lock
+                            // across that network I/O would stall every other
+                            // agent's MCP call.
+                            let taint_request = result
+                                .as_ref()
+                                .err()
+                                .and_then(|e| e.taint_request())
+                                .cloned();
+                            drop(conns);
+                            if let Some(request) = taint_request {
+                                return submit_taint_egress_approval(
+                                    ctx,
+                                    tool_use_id,
+                                    other,
+                                    input,
+                                    &request,
+                                )
+                                .await;
                             }
                             match result {
                                 Ok(content) => {
