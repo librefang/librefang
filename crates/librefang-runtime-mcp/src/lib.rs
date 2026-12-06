@@ -777,15 +777,23 @@ fn walk_taint(
 /// Redact an object key for a user-facing JSON path.
 ///
 /// Traversal and policy matching use the real key; only the path shown in the
-/// violation message / approval request is redacted, because an LLM can put a
+/// violation message / approval request is redacted, because a model can put a
 /// credential in a *key* (e.g. `{"sk-...": "password=..."}`) and that key
 /// would otherwise reach the audit trail and the approval notification.
-/// Ordinary field names (`notes`, `authorization`, …) do not trip the detector
-/// and are shown unchanged.
+///
+/// The rule is deliberately cheap and **redact-on-doubt**: a key is shown only
+/// when it is a plain field identifier — ASCII, starting with a letter or `_`,
+/// then letters/digits/`_`, at most 64 bytes. Anything with punctuation, a
+/// hyphen, whitespace or non-ASCII (UUIDs, `sk-…`, `S3cr3tP@ss`, `api-key`) is
+/// replaced with `••••`. This hides a few legitimate hyphen/UUID keys too, but
+/// the displayed path is for a human decision — not a `skip_rules` pattern,
+/// which always matches on the real path.
 fn display_key(k: &str) -> String {
-    let sink = TaintSink::mcp_tool_call();
-    let empty = std::collections::HashSet::new();
-    if detect_outbound_text_violation_rules_with_skip(k, &sink, &empty).is_empty() {
+    let mut chars = k.chars();
+    let ok = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && k.len() <= 64
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if ok {
         k.to_string()
     } else {
         "••••".to_string()
@@ -7864,6 +7872,30 @@ mod taint_egress_ask_tests {
                 assert!(
                     !req.violation.contains("sk-not-a-real-token"),
                     "violation must not echo the key"
+                );
+            }
+            _ => panic!("the value must still fire under `ask`"),
+        }
+
+        // A plain field name is shown unchanged (no false redaction).
+        let plain = serde_json::json!({ "user_id": "sk-not-a-real-token" });
+        match scan_mcp_arguments_for_taint_outcome(&plain, Some(&policy), &[], "send_note", true) {
+            Some(TaintScanHit::NeedsApproval(req)) => {
+                assert_eq!(req.json_path, "$.user_id");
+            }
+            _ => panic!("the value must still fire under `ask`"),
+        }
+
+        // Redact-on-doubt: a UUID-shaped key is hidden too (documented
+        // trade-off — the displayed path is for a human, not a skip pattern).
+        let uuid =
+            serde_json::json!({ "550e8400-e29b-41d4-a716-446655440000": "password=hunter2" });
+        match scan_mcp_arguments_for_taint_outcome(&uuid, Some(&policy), &[], "send_note", true) {
+            Some(TaintScanHit::NeedsApproval(req)) => {
+                assert!(
+                    req.json_path.contains("••••"),
+                    "UUID-shaped keys are redacted by design, got {:?}",
+                    req.json_path
                 );
             }
             _ => panic!("the value must still fire under `ask`"),

@@ -53,7 +53,11 @@ pub enum TaintRuleId {
 pub struct TaintEgressRequest {
     /// MCP tool name (un-prefixed, e.g. `send_message`).
     pub tool_name: String,
-    /// JSON path of the offending argument leaf (e.g. `$.notes`).
+    /// Display path of the offending argument leaf. Plain field names are kept
+    /// (e.g. `$.notes`); any key segment that is not a plain identifier is
+    /// replaced with `••••`, so this is a human-facing label and NOT a valid
+    /// `taint_policy` / `skip_rules` pattern (policy matching uses the real
+    /// path internally).
     pub json_path: String,
     /// The taint rule that fired.
     pub rule_id: TaintRuleId,
