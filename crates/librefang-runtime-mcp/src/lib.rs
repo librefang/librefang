@@ -632,65 +632,71 @@ fn walk_taint(
             // Discard the underlying violation string entirely — it may be
             // derived from the payload — and report only the JSON path.
             //
-            // CRITICAL: iterate over EVERY fired rule, not just the first.
-            // A rule_set authorized to downgrade rule A must not silently
-            // mask an unauthorized rule B that fires in the same payload
-            // (e.g. a Secret-rule warn downgrade masking a PII-rule fire).
-            // We act as soon as any fired rule is not downgraded.
+            // `block` must outrank `ask`. Within this leaf we examine EVERY
+            // fired rule: if any resolves to `block` we return it immediately,
+            // otherwise we remember the first `ask`. Across leaves the parent
+            // merges with [`merge_taint_hit`], so an `ask` leaf can never mask
+            // a `block` leaf that is visited later — that would silently
+            // downgrade a rule_set hard-block (e.g. a PII rule) to a prompt.
             //
             // This value-content heuristic is the part disabled by
             // `taint_scanning = false`; the sensitive-key-name check in the
             // Object branch below stays active regardless.
-            if content_scanning {
-                for rule in detect_outbound_text_violation_rules_with_skip(s, sink, &skip) {
-                    let msg = format!(
-                        "taint violation: sensitive value in MCP argument '{}' (blocked by sink '{}')",
-                        path, sink.name
-                    );
-                    match resolve_taint_disposition(
-                        policy,
-                        tool_name,
-                        &rule,
-                        path,
-                        rule_set_registry,
-                    ) {
-                        TaintDisposition::Block => return Some(TaintScanHit::Block(msg)),
-                        TaintDisposition::Ask => {
-                            return Some(TaintScanHit::NeedsApproval(taint_egress_request(
+            if !content_scanning {
+                return None;
+            }
+            let mut ask: Option<librefang_types::taint::TaintEgressRequest> = None;
+            for rule in detect_outbound_text_violation_rules_with_skip(s, sink, &skip) {
+                let msg = format!(
+                    "taint violation: sensitive value in MCP argument '{}' (blocked by sink '{}')",
+                    path, sink.name
+                );
+                match resolve_taint_disposition(policy, tool_name, &rule, path, rule_set_registry) {
+                    TaintDisposition::Block => return Some(TaintScanHit::Block(msg)),
+                    TaintDisposition::Ask => {
+                        if ask.is_none() {
+                            ask = Some(taint_egress_request(
                                 tool_name,
                                 path,
                                 rule,
                                 redact_taint_value(s),
                                 args_sha256,
                                 msg,
-                            )));
+                            ));
                         }
-                        TaintDisposition::Allow => {}
                     }
+                    TaintDisposition::Allow => {}
                 }
             }
-            None
+            ask.map(TaintScanHit::NeedsApproval)
         }
         serde_json::Value::Array(items) => {
+            let mut acc: Option<TaintScanHit> = None;
             for (i, item) in items.iter().enumerate() {
                 let child = format!("{path}[{i}]");
-                if let Some(v) = walk_taint(
-                    item,
-                    sink,
-                    &child,
-                    depth + 1,
-                    policy,
-                    rule_set_registry,
-                    tool_name,
-                    content_scanning,
-                    args_sha256,
-                ) {
-                    return Some(v);
+                acc = merge_taint_hit(
+                    acc,
+                    walk_taint(
+                        item,
+                        sink,
+                        &child,
+                        depth + 1,
+                        policy,
+                        rule_set_registry,
+                        tool_name,
+                        content_scanning,
+                        args_sha256,
+                    ),
+                );
+                // `Block` is the strongest outcome; nothing later can outrank it.
+                if matches!(acc, Some(TaintScanHit::Block(_))) {
+                    return acc;
                 }
             }
-            None
+            acc
         }
         serde_json::Value::Object(obj) => {
+            let mut acc: Option<TaintScanHit> = None;
             for (k, val) in obj {
                 let child = format!("{path}.{k}");
                 // SensitiveKeyName is a property of the key's own path (child),
@@ -708,50 +714,68 @@ fn walk_taint(
                                 "taint violation: sensitive MCP argument key at '{}' (blocked by sink '{}')",
                                 child, sink.name
                             );
-                            match resolve_taint_disposition(
+                            let key_hit = match resolve_taint_disposition(
                                 policy,
                                 tool_name,
                                 &TaintRuleId::SensitiveKeyName,
                                 &child,
                                 rule_set_registry,
                             ) {
-                                TaintDisposition::Block => {
-                                    return Some(TaintScanHit::Block(msg));
-                                }
+                                TaintDisposition::Block => Some(TaintScanHit::Block(msg)),
                                 TaintDisposition::Ask => {
-                                    return Some(TaintScanHit::NeedsApproval(
-                                        taint_egress_request(
-                                            tool_name,
-                                            &child,
-                                            TaintRuleId::SensitiveKeyName,
-                                            redact_taint_value(s),
-                                            args_sha256,
-                                            msg,
-                                        ),
-                                    ));
+                                    Some(TaintScanHit::NeedsApproval(taint_egress_request(
+                                        tool_name,
+                                        &child,
+                                        TaintRuleId::SensitiveKeyName,
+                                        redact_taint_value(s),
+                                        args_sha256,
+                                        msg,
+                                    )))
                                 }
-                                TaintDisposition::Allow => {}
+                                TaintDisposition::Allow => None,
+                            };
+                            acc = merge_taint_hit(acc, key_hit);
+                            if matches!(acc, Some(TaintScanHit::Block(_))) {
+                                return acc;
                             }
                         }
                     }
                 }
-                if let Some(v) = walk_taint(
-                    val,
-                    sink,
-                    &child,
-                    depth + 1,
-                    policy,
-                    rule_set_registry,
-                    tool_name,
-                    content_scanning,
-                    args_sha256,
-                ) {
-                    return Some(v);
+                acc = merge_taint_hit(
+                    acc,
+                    walk_taint(
+                        val,
+                        sink,
+                        &child,
+                        depth + 1,
+                        policy,
+                        rule_set_registry,
+                        tool_name,
+                        content_scanning,
+                        args_sha256,
+                    ),
+                );
+                if matches!(acc, Some(TaintScanHit::Block(_))) {
+                    return acc;
                 }
             }
-            None
+            acc
         }
         _ => None,
+    }
+}
+
+/// Combine two scan outcomes, keeping the stronger one: `Block` outranks
+/// `Ask`, which outranks `None`. Used by [`walk_taint`] so a hard block found
+/// in one part of the argument tree is never downgraded by an `ask` found in
+/// another part.
+fn merge_taint_hit(a: Option<TaintScanHit>, b: Option<TaintScanHit>) -> Option<TaintScanHit> {
+    match (a, b) {
+        (Some(TaintScanHit::Block(m)), _) => Some(TaintScanHit::Block(m)),
+        (_, Some(TaintScanHit::Block(m))) => Some(TaintScanHit::Block(m)),
+        (Some(TaintScanHit::NeedsApproval(r)), _) => Some(TaintScanHit::NeedsApproval(r)),
+        (_, Some(TaintScanHit::NeedsApproval(r))) => Some(TaintScanHit::NeedsApproval(r)),
+        (None, None) => None,
     }
 }
 
@@ -7598,5 +7622,43 @@ mod taint_egress_ask_tests {
             approval.args_sha256,
             librefang_types::taint::sha256_json(&b)
         );
+    }
+
+    #[test]
+    fn block_outranks_ask_across_leaves() {
+        // Tool default is `ask`, but a rule_set hard-blocks PiiEmail. A secret
+        // leaf that resolves to `ask` must NOT mask a sibling PII leaf that
+        // resolves to `block` (they are different leaves of the same args).
+        let mut tools = std::collections::HashMap::new();
+        tools.insert(
+            "send_note".to_string(),
+            McpTaintToolPolicy {
+                default: McpTaintToolAction::Ask,
+                rule_sets: vec!["pii_block".to_string()],
+                ..Default::default()
+            },
+        );
+        let policy = McpTaintPolicy { tools };
+        let registry = [NamedTaintRuleSet {
+            name: "pii_block".to_string(),
+            action: McpTaintRuleSetAction::Block,
+            rules: vec![TaintRuleId::PiiEmail],
+        }];
+        let args = serde_json::json!(["sk-not-a-real-token", "user@example.com"]);
+        match scan_mcp_arguments_for_taint_outcome(
+            &args,
+            Some(&policy),
+            &registry,
+            "send_note",
+            true,
+        ) {
+            Some(TaintScanHit::Block(msg)) => {
+                assert!(
+                    msg.contains("$[1]"),
+                    "the blocked leaf is the PII one, got {msg:?}"
+                );
+            }
+            _ => panic!("a hard-blocked PII leaf must outrank an `ask` secret leaf"),
+        }
     }
 }
