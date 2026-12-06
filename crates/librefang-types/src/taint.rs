@@ -54,8 +54,10 @@ pub struct TaintEgressRequest {
     /// MCP tool name (un-prefixed, e.g. `send_message`).
     pub tool_name: String,
     /// Display path of the offending argument leaf. Plain field names are kept
-    /// (e.g. `$.notes`); any key segment that is not a plain identifier is
-    /// replaced with `••••`, so this is a human-facing label and NOT a valid
+    /// (e.g. `$.notes`), as are known credential *key names* (`api-key`, …); a
+    /// key segment that looks like a credential (a well-known prefix such as
+    /// `ghp_`, or an opaque-token shape) or is not a plain identifier is
+    /// replaced with `••••`. This is a human-facing label and NOT a valid
     /// `taint_policy` / `skip_rules` pattern (policy matching uses the real
     /// path internally).
     pub json_path: String,

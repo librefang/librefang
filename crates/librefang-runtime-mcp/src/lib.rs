@@ -781,19 +781,42 @@ fn walk_taint(
 /// credential in a *key* (e.g. `{"sk-...": "password=..."}`) and that key
 /// would otherwise reach the audit trail and the approval notification.
 ///
-/// The rule is deliberately cheap and **redact-on-doubt**: a key is shown only
-/// when it is a plain field identifier — ASCII, starting with a letter or `_`,
-/// then letters/digits/`_`, at most 64 bytes. Anything with punctuation, a
-/// hyphen, whitespace or non-ASCII (UUIDs, `sk-…`, `S3cr3tP@ss`, `api-key`) is
-/// replaced with `••••`. This hides a few legitimate hyphen/UUID keys too, but
-/// the displayed path is for a human decision — not a `skip_rules` pattern,
-/// which always matches on the real path.
+/// The rule is cheap and **redact-on-doubt**, with one exception:
+///
+/// - A well-known credential *key name* (`authorization`, `api-key`, …) is a
+///   fixed dictionary entry and is always shown — it names the field the
+///   violation is about, and hiding it makes the block message unresolvable
+///   for both the model and the operator.
+/// - Otherwise a key is shown only when it is a plain identifier — ASCII,
+///   starting with a letter or `_`, then letters/digits/`_`, at most 64 bytes —
+///   and does not look like a credential: no well-known prefix (`sk-`, `ghp_`,
+///   `AKIA`, …) and not an opaque-token shape (`>= 32` mixed alnum, non-hex).
+///   Everything else — punctuation, a hyphen, whitespace, non-ASCII, a UUID —
+///   becomes `••••`.
+///
+/// This hides a few legitimate hyphen/UUID keys, but the displayed path is for
+/// a human decision — not a `skip_rules` pattern, which always matches on the
+/// real path.
 fn display_key(k: &str) -> String {
+    if is_sensitive_key_name(k) {
+        return k.to_string();
+    }
     let mut chars = k.chars();
-    let ok = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+    let plain = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
         && k.len() <= 64
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if ok {
+    let well_known_prefix = k.starts_with("sk-")
+        || k.starts_with("ghp_")
+        || k.starts_with("github_pat_")
+        || k.starts_with("xoxp-")
+        || k.starts_with("xoxb-")
+        || k.starts_with("AKIA")
+        || k.starts_with("AIza");
+    let opaque_shape = k.len() >= 32
+        && k.chars().any(|c| c.is_ascii_alphabetic())
+        && k.chars().any(|c| c.is_ascii_digit())
+        && !k.chars().all(|c| c.is_ascii_hexdigit());
+    if plain && !well_known_prefix && !opaque_shape {
         k.to_string()
     } else {
         "••••".to_string()
@@ -7625,6 +7648,18 @@ mod taint_egress_ask_tests {
             }
             _ => panic!("a sensitive key name under `ask` must request approval"),
         }
+
+        // A hyphenated name from the fixed sensitive-key dictionary must be
+        // SHOWN — it is a field name, not a secret, and hiding it makes the
+        // block/approval message unresolvable for the model.
+        let hyphen = serde_json::json!({ "x-api-key": "Bearer abcdef" });
+        match scan_mcp_arguments_for_taint_outcome(&hyphen, Some(&policy), &[], "send_note", true) {
+            Some(TaintScanHit::NeedsApproval(req)) => {
+                assert_eq!(req.rule_id, TaintRuleId::SensitiveKeyName);
+                assert_eq!(req.json_path, "$.x-api-key");
+            }
+            _ => panic!("a sensitive key name under `ask` must request approval"),
+        }
     }
 
     #[test]
@@ -7895,6 +7930,21 @@ mod taint_egress_ask_tests {
                 assert!(
                     req.json_path.contains("••••"),
                     "UUID-shaped keys are redacted by design, got {:?}",
+                    req.json_path
+                );
+            }
+            _ => panic!("the value must still fire under `ask`"),
+        }
+
+        // A "flat" credential prefix (`ghp_`) is a plain identifier by charset
+        // but must still be masked.
+        let pat =
+            serde_json::json!({ "ghp_16C7e42F292c6912E7710c838347Ae178B4a": "password=hunter2" });
+        match scan_mcp_arguments_for_taint_outcome(&pat, Some(&policy), &[], "send_note", true) {
+            Some(TaintScanHit::NeedsApproval(req)) => {
+                assert!(
+                    !req.json_path.contains("ghp_"),
+                    "credential-prefixed key must be redacted, got {:?}",
                     req.json_path
                 );
             }
