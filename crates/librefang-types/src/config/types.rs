@@ -7137,6 +7137,11 @@ pub enum McpTaintToolAction {
     /// Apply the full taint rule set to every argument leaf (current behaviour).
     #[default]
     Scan,
+    /// On a rule hit, enqueue a one-shot human approval instead of blocking.
+    /// The approval is bound to the SHA-256 of the exact serialized arguments
+    /// and is consumed by the single resumed call, so it authorizes that one
+    /// call and nothing else. See [`crate::taint::TaintEgressRequest`].
+    Ask,
     /// Bypass scanning entirely for this tool. Even sensitive object keys are
     /// allowed through. Use as a tool-level kill switch when a tool's arguments
     /// are by-design opaque (browser tab handles, DB session IDs, etc.).

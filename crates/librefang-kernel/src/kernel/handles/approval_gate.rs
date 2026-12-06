@@ -555,6 +555,7 @@ mod tests {
             workspace_root: None,
             force_human: false,
             session_id: None,
+            taint_egress: None,
         };
         kernel
             .governance
