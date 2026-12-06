@@ -589,6 +589,7 @@ fn scan_mcp_arguments_for_taint_outcome(
         value,
         &sink,
         "$",
+        "$",
         0,
         taint_policy,
         rule_set_registry,
@@ -606,6 +607,10 @@ fn walk_taint(
     v: &serde_json::Value,
     sink: &TaintSink,
     path: &str,
+    // Same traversal path with secret-looking key segments redacted, used for
+    // any user-facing text (violation message, approval request). Policy
+    // matching and skip-rule resolution still use the real `path`.
+    display_path: &str,
     depth: usize,
     policy: Option<&McpTaintPolicy>,
     rule_set_registry: &[NamedTaintRuleSet],
@@ -621,7 +626,7 @@ fn walk_taint(
     if depth > MCP_TAINT_SCAN_MAX_DEPTH {
         return Some(TaintScanHit::Block(format!(
             "taint violation: MCP argument tree exceeds max depth {} at '{}'",
-            MCP_TAINT_SCAN_MAX_DEPTH, path
+            MCP_TAINT_SCAN_MAX_DEPTH, display_path
         )));
     }
 
@@ -649,7 +654,7 @@ fn walk_taint(
             for rule in detect_outbound_text_violation_rules_with_skip(s, sink, &skip) {
                 let msg = format!(
                     "taint violation: sensitive value in MCP argument '{}' (blocked by sink '{}')",
-                    path, sink.name
+                    display_path, sink.name
                 );
                 match resolve_taint_disposition(policy, tool_name, &rule, path, rule_set_registry) {
                     TaintDisposition::Block => return Some(TaintScanHit::Block(msg)),
@@ -657,7 +662,7 @@ fn walk_taint(
                         if ask.is_none() {
                             ask = Some(taint_egress_request(
                                 tool_name,
-                                path,
+                                display_path,
                                 rule,
                                 redact_taint_value(s),
                                 args_sha256,
@@ -674,12 +679,14 @@ fn walk_taint(
             let mut acc: Option<TaintScanHit> = None;
             for (i, item) in items.iter().enumerate() {
                 let child = format!("{path}[{i}]");
+                let display_child = format!("{display_path}[{i}]");
                 acc = merge_taint_hit(
                     acc,
                     walk_taint(
                         item,
                         sink,
                         &child,
+                        &display_child,
                         depth + 1,
                         policy,
                         rule_set_registry,
@@ -699,6 +706,7 @@ fn walk_taint(
             let mut acc: Option<TaintScanHit> = None;
             for (k, val) in obj {
                 let child = format!("{path}.{k}");
+                let display_child = format!("{display_path}.{}", display_key(k));
                 // SensitiveKeyName is a property of the key's own path (child),
                 // not the parent path, so resolve skip rules against `child`.
                 let child_skip = resolve_skip_rules(policy, tool_name, &child);
@@ -712,7 +720,7 @@ fn walk_taint(
                         if !s.trim().is_empty() {
                             let msg = format!(
                                 "taint violation: sensitive MCP argument key at '{}' (blocked by sink '{}')",
-                                child, sink.name
+                                display_child, sink.name
                             );
                             let key_hit = match resolve_taint_disposition(
                                 policy,
@@ -725,7 +733,7 @@ fn walk_taint(
                                 TaintDisposition::Ask => {
                                     Some(TaintScanHit::NeedsApproval(taint_egress_request(
                                         tool_name,
-                                        &child,
+                                        &display_child,
                                         TaintRuleId::SensitiveKeyName,
                                         redact_taint_value(s),
                                         args_sha256,
@@ -747,6 +755,7 @@ fn walk_taint(
                         val,
                         sink,
                         &child,
+                        &display_child,
                         depth + 1,
                         policy,
                         rule_set_registry,
@@ -762,6 +771,24 @@ fn walk_taint(
             acc
         }
         _ => None,
+    }
+}
+
+/// Redact an object key for a user-facing JSON path.
+///
+/// Traversal and policy matching use the real key; only the path shown in the
+/// violation message / approval request is redacted, because an LLM can put a
+/// credential in a *key* (e.g. `{"sk-...": "password=..."}`) and that key
+/// would otherwise reach the audit trail and the approval notification.
+/// Ordinary field names (`notes`, `authorization`, …) do not trip the detector
+/// and are shown unchanged.
+fn display_key(k: &str) -> String {
+    let sink = TaintSink::mcp_tool_call();
+    let empty = std::collections::HashSet::new();
+    if detect_outbound_text_violation_rules_with_skip(k, &sink, &empty).is_empty() {
+        k.to_string()
+    } else {
+        "••••".to_string()
     }
 }
 
@@ -7776,5 +7803,70 @@ mod taint_egress_ask_tests {
             !err.is_taint_approval_required(),
             "an exact-hash approval must clear the taint gate, got {err}"
         );
+    }
+
+    #[test]
+    fn block_outranks_ask_across_object_fields() {
+        // Same invariant as the array test, but for the Object branch (MCP
+        // arguments are always an object). BTreeMap orders "aaa_note" before
+        // "zzz_mail", so the ask leaf is visited first; the later PII leaf's
+        // hard block must still win.
+        let mut tools = std::collections::HashMap::new();
+        tools.insert(
+            "send_note".to_string(),
+            McpTaintToolPolicy {
+                default: McpTaintToolAction::Ask,
+                rule_sets: vec!["pii_block".to_string()],
+                ..Default::default()
+            },
+        );
+        let policy = McpTaintPolicy { tools };
+        let registry = [NamedTaintRuleSet {
+            name: "pii_block".to_string(),
+            action: McpTaintRuleSetAction::Block,
+            rules: vec![TaintRuleId::PiiEmail],
+        }];
+        let args = serde_json::json!({
+            "aaa_note": "sk-not-a-real-token",
+            "zzz_mail": "user@example.com",
+        });
+        match scan_mcp_arguments_for_taint_outcome(
+            &args,
+            Some(&policy),
+            &registry,
+            "send_note",
+            true,
+        ) {
+            Some(TaintScanHit::Block(msg)) => {
+                assert!(
+                    msg.contains("$.zzz_mail"),
+                    "expected the PII field to block, got {msg:?}"
+                );
+            }
+            _ => panic!("a hard-blocked PII field must outrank an `ask` field"),
+        }
+    }
+
+    #[test]
+    fn secret_looking_key_is_redacted_in_the_approval_request() {
+        // An LLM can place a credential in a *key*. The key must not reach the
+        // violation message / approval request (nor, downstream, the audit row
+        // or the notification).
+        let args = serde_json::json!({ "sk-not-a-real-token": "password=hunter2" });
+        let policy = ask_policy("send_note");
+        match scan_mcp_arguments_for_taint_outcome(&args, Some(&policy), &[], "send_note", true) {
+            Some(TaintScanHit::NeedsApproval(req)) => {
+                assert!(
+                    !req.json_path.contains("sk-not-a-real-token"),
+                    "secret-looking key must be redacted, got {:?}",
+                    req.json_path
+                );
+                assert!(
+                    !req.violation.contains("sk-not-a-real-token"),
+                    "violation must not echo the key"
+                );
+            }
+            _ => panic!("the value must still fire under `ask`"),
+        }
     }
 }

@@ -300,8 +300,9 @@ impl kernel_handle::ApprovalGate for LibreFangKernel {
         let agent_display = self.approval_agent_display(agent_id);
         // Taint-egress approvals must tell the human *why* they are being
         // asked — the point is informed consent to send a secret. The
-        // `action_summary` for this path is the redacted taint summary (tool,
-        // JSON path, rule, args hash) and carries no argument content. Fold it
+        // `action_summary` for this path is the redacted taint summary (JSON
+        // path, rule, length-only redaction, args hash) and carries no argument
+        // content. Fold it
         // into `description`, which the approval notification is built from,
         // so the reason is not confined to the API/audit `action_summary`.
         let description = if deferred.taint_egress.is_some() {

@@ -303,8 +303,8 @@ async fn submit_taint_egress_approval(
     };
     let agent_id_str = ctx.caller_agent_id.unwrap_or("");
     let summary = format!(
-        "taint egress: {} (args sha256 {})",
-        request.violation, request.args_sha256
+        "taint egress: {} — rule {:?}, value {} — args sha256 {}",
+        request.violation, request.rule_id, request.redacted_snippet, request.args_sha256
     );
     let deferred_allowed_env_vars = ctx.allowed_env_vars.map(|v| v.to_vec()).or_else(|| {
         ctx.exec_policy.and_then(|policy| {
@@ -1749,7 +1749,7 @@ async fn dispatch_tool_call(
                             //
                             // Capture the secret-free request, then DROP the
                             // shared MCP mutex before awaiting the submit:
-                            // `submit_tool_egress_approval` publishes to the
+                            // `submit_taint_egress_approval` publishes to the
                             // event bus and pushes channel notifications, and
                             // holding the daemon-wide `mcp_connections` lock
                             // across that network I/O would stall every other
