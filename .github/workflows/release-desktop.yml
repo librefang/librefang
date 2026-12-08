@@ -104,7 +104,7 @@ jobs:
       # The pinned toolchain needs the target too — see the note in release.yml's `cli_mac` job.
       - name: Add the target to the pinned toolchain
         run: rustup target add ${{ matrix.platform.rust_target }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: 24
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
