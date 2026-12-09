@@ -29,6 +29,20 @@ pub enum LoopPhase {
 /// Implementations should be non-blocking (fire-and-forget) to avoid slowing the loop.
 pub type PhaseCallback = Arc<dyn Fn(LoopPhase) + Send + Sync>;
 
+/// Why a turn runs without a tool channel (#8781).
+///
+/// The leak guard's wording depends on it, and the reason cannot be read off
+/// `available_tools.is_empty()`: an agent whose manifest grants no tools runs
+/// ordinary persistent turns with an empty list too, and telling that user to
+/// "ask again in the main chat" is wrong — they are already there. Only the
+/// caller knows which case it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolChannelOff {
+    /// An ephemeral side question (`/btw`, `"ephemeral": true`): no history,
+    /// no persistence, no tools, by design.
+    Ephemeral,
+}
+
 /// Options that modify how `run_agent_loop` / `run_agent_loop_streaming`
 /// behave for non-standard invocations.
 ///
@@ -246,6 +260,12 @@ pub struct LoopOptions {
     /// Defaults to `false`; only the fork path in `run_forked_agent_streaming`
     /// sets it.
     pub system_call: bool,
+    /// Why this turn has no tool channel, when the caller knows (#8781).
+    ///
+    /// `None` is the ordinary case: the turn either had tools, or an agent
+    /// simply grants none — the guard's neutral wording covers both. Only a
+    /// caller that deliberately strips the tool channel names its reason.
+    pub tool_channel_off: Option<ToolChannelOff>,
 }
 
 /// Result of an agent loop execution.
