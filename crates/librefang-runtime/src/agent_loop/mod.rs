@@ -57,7 +57,9 @@ mod web_augment;
 pub use self::history::{DEFAULT_MAX_HISTORY_MESSAGES, MAX_HISTORY_MESSAGES};
 pub use self::model::{apply_session_model_override_to_manifest, strip_provider_prefix};
 pub use self::run_streaming::run_agent_loop_streaming;
-pub use self::types::{AgentLoopResult, ExperimentContext, LoopOptions, LoopPhase, PhaseCallback};
+pub use self::types::{
+    AgentLoopResult, ExperimentContext, LoopOptions, LoopPhase, PhaseCallback, ToolChannelOff,
+};
 
 use self::end_turn::{
     build_silent_agent_loop_result, classify_end_turn_retry, finalize_end_turn_text,
@@ -2174,12 +2176,14 @@ async fn run_agent_loop_inner(
                 // false on this arm — promoting a call switches
                 // `response.stop_reason` to `ToolUse`, which this match arm
                 // never sees — so the guard always runs.
-                let text =
-                    match replace_unrecoverable_tool_call_reply(&text, !available_tools.is_empty())
-                    {
-                        std::borrow::Cow::Borrowed(_) => text,
-                        std::borrow::Cow::Owned(replacement) => replacement,
-                    };
+                let text = match replace_unrecoverable_tool_call_reply(
+                    &text,
+                    !available_tools.is_empty(),
+                    opts.tool_channel_off,
+                ) {
+                    std::borrow::Cow::Borrowed(_) => text,
+                    std::borrow::Cow::Owned(replacement) => replacement,
+                };
 
                 let text = finalize_end_turn_text(
                     text,
@@ -2688,6 +2692,7 @@ async fn run_agent_loop_inner(
                     let text = match replace_unrecoverable_tool_call_reply(
                         &text,
                         !available_tools.is_empty(),
+                        opts.tool_channel_off,
                     ) {
                         std::borrow::Cow::Borrowed(_) => text,
                         std::borrow::Cow::Owned(replacement) => replacement,

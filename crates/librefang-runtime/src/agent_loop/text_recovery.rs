@@ -687,6 +687,11 @@ pub(super) fn recover_text_tool_calls(
 /// unreadable to the user.
 const HONEST_UNRECOVERABLE_REPLY: &str = "I tried to call a tool, but the call could not be parsed, so no action was performed. Please send the request again, or start a fresh session with /reset.";
 
+/// The same guard when a turn had no tools and the caller did not say why
+/// (#8781): an agent may simply grant none. The retry advice does not apply,
+/// and neither does "the main chat" — the user is already in it.
+const NO_TOOLS_AGENT_REPLY: &str = "I tried to call a tool, but this agent has no tools in this conversation, so no action was performed.";
+
 /// Same guard, for a turn that ran with no tool channel at all (#8781):
 /// "send the request again" would put the user back on the identical
 /// tool-less path, and `/reset` means nothing on an ephemeral turn, so the
@@ -704,11 +709,14 @@ const NO_TOOLS_UNRECOVERABLE_REPLY: &str = "I tried to call a tool, but this mod
 pub(super) fn replace_unrecoverable_tool_call_reply(
     text: &str,
     tools_available: bool,
+    tool_channel_off: Option<super::ToolChannelOff>,
 ) -> std::borrow::Cow<'_, str> {
-    let honest = if tools_available {
-        HONEST_UNRECOVERABLE_REPLY
-    } else {
-        NO_TOOLS_UNRECOVERABLE_REPLY
+    // The ephemeral advice may only appear when the caller said the turn is
+    // ephemeral (#8781): an empty tool list alone does not prove it.
+    let honest = match (tool_channel_off, tools_available) {
+        (Some(super::ToolChannelOff::Ephemeral), _) => NO_TOOLS_UNRECOVERABLE_REPLY,
+        (None, true) => HONEST_UNRECOVERABLE_REPLY,
+        (None, false) => NO_TOOLS_AGENT_REPLY,
     };
     let trimmed = text.trim_start();
     if DSML_OPENERS.iter().any(|o| trimmed.starts_with(o)) {

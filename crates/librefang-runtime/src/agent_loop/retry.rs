@@ -512,7 +512,7 @@ pub(super) async fn stream_with_retry(
                                     // has no view of the turn's tool list.
                                     && matches!(
                                         text_recovery::replace_unrecoverable_tool_call_reply(
-                                            trimmed, true
+                                            trimmed, true, None
                                         ),
                                         std::borrow::Cow::Borrowed(_)
                                     );

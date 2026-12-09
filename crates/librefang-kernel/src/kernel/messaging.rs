@@ -817,6 +817,7 @@ impl LibreFangKernel {
                 // `None`). Anything it creates is recorded unowned rather
                 // than attributed to the agent that ran it.
                 acting_principal: None,
+                tool_channel_off: Some(librefang_runtime::agent_loop::ToolChannelOff::Ephemeral),
             },
         )
         .await
@@ -1886,6 +1887,7 @@ impl LibreFangKernel {
             // the first point where this agent's manifest is in hand — the
             // same place `compaction_config` above is filled in.
             acting_principal: None,
+            tool_channel_off: None,
         };
         self.send_message_streaming_with_sender_and_opts(
             effective_id,
@@ -2133,6 +2135,7 @@ impl LibreFangKernel {
             // creates is recorded against the agent's configured owner or
             // nothing — never against the person whose turn spawned it.
             acting_principal: None,
+            tool_channel_off: None,
         };
         // INVARIANT: forks must use the canonical session so the parent turn's
         // prompt-cache prefix is reused. Do NOT pass a `session_id_override`
@@ -2222,6 +2225,7 @@ impl LibreFangKernel {
             // the first point where this agent's manifest is in hand — the
             // same place `compaction_config` above is filled in.
             acting_principal: None,
+            tool_channel_off: None,
         };
         self.send_message_streaming_with_sender_and_opts(
             agent_id,
