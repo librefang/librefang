@@ -91,8 +91,11 @@ impl std::fmt::Debug for SurrealSession {
 #[derive(Default)]
 pub struct SurrealConnectionPool {
     #[cfg(feature = "surreal-backend")]
-    transports: dashmap::DashMap<String, surrealdb::Surreal<surrealdb::engine::any::Any>>,
+    transports: dashmap::DashMap<String, std::sync::Arc<tokio::sync::OnceCell<SurrealClient>>>,
 }
+
+#[cfg(feature = "surreal-backend")]
+type SurrealClient = surrealdb::Surreal<surrealdb::engine::any::Any>;
 
 impl SurrealConnectionPool {
     /// Construct an empty pool. Connections are opened lazily on first use.
@@ -126,19 +129,12 @@ impl SurrealConnectionPool {
                 // lock). SurrealDB 4.0 dropped RocksDB; a pre-4.0 RocksDB
                 // directory is migrated in place on first open.
                 let url = format!("surrealkv://{}", path.display());
-                let transport = match self.transports.get(&url) {
-                    Some(existing) => existing.clone(),
-                    None => {
-                        let client = surrealdb::engine::any::connect(&url).await.map_err(|e| {
-                            StorageError::EmbeddedOpen {
-                                path: path.clone(),
-                                source: Box::new(e),
-                            }
-                        })?;
-                        self.transports.insert(url.clone(), client.clone());
-                        client
-                    }
-                };
+                let transport = self
+                    .transport(&url, |e| StorageError::EmbeddedOpen {
+                        path: path.clone(),
+                        source: Box::new(e),
+                    })
+                    .await?;
                 let session = transport.clone();
                 session
                     .use_ns(&cfg.namespace)
@@ -169,13 +165,8 @@ impl SurrealConnectionPool {
     /// Same conditions as [`Self::open`].
     #[cfg(feature = "surreal-backend")]
     pub async fn open_remote(&self, remote: &RemoteSurrealConfig) -> StorageResult<SurrealSession> {
-        // Warn when the operator has requested TLS skip-verify. The SurrealDB
-        // 3.0 SDK's `engine::any::connect` uses the underlying transport's
-        // default TLS policy and does not currently expose a certificate
-        // bypass via the URL or a builder; implementing a custom connector
-        // would require vendoring the transport crate. Until that work lands,
-        // we honour the config field by logging the intent and falling through
-        // to the standard TLS-verified connection.
+        // `tls_skip_verify` is not implemented: SurrealDB 4.0's `engine::any::connect` uses the transport's default TLS policy and exposes no certificate bypass through the URL or a builder.
+        // Until a custom connector lands, log the request and fall through to the standard TLS-verified connection.
         if remote.tls_skip_verify {
             tracing::warn!(
                 url = %remote.url,
@@ -202,30 +193,17 @@ impl SurrealConnectionPool {
                 }
             })?;
 
-        let transport = match self.transports.get(&remote.url) {
-            Some(existing) => existing.clone(),
-            None => {
-                let client = surrealdb::engine::any::connect(&remote.url)
-                    .await
-                    .map_err(|e| StorageError::RemoteConnect {
-                        url: remote.url.clone(),
-                        source: Box::new(e),
-                    })?;
-                self.transports.insert(remote.url.clone(), client.clone());
-                client
-            }
-        };
+        let transport = self
+            .transport(&remote.url, |e| StorageError::RemoteConnect {
+                url: remote.url.clone(),
+                source: Box::new(e),
+            })
+            .await?;
 
         let session = transport.clone();
-        // SurrealDB authentication is LEVEL-scoped: the `root` system user
-        // (defined `ON ROOT`) must sign in via `Root`, whereas a namespace user
-        // (`DEFINE USER ... ON NAMESPACE`) signs in via `Namespace`. Signing the
-        // root user in at the namespace level is rejected with "authentication
-        // failed for user 'root'". Deployments commonly point
-        // `[storage.backend]` at the `root` user, so use the matching auth
-        // level for it; any other
-        // username is treated as a namespace-scoped user (the least-privilege
-        // path the pool was originally written for).
+        // SurrealDB authentication is LEVEL-scoped: the `root` system user (defined `ON ROOT`) must sign in via `Root`, whereas a namespace user (`DEFINE USER ... ON NAMESPACE`) signs in via `Namespace`.
+        // Signing the root user in at the namespace level is rejected with "authentication failed for user 'root'".
+        // Deployments commonly point `[storage.backend]` at the `root` user, so use the matching auth level for it; any other username is treated as a namespace-scoped user (the least-privilege path the pool was originally written for).
         let signin = if remote.username == "root" {
             session
                 .signin(surrealdb::opt::auth::Root {
@@ -259,12 +237,36 @@ impl SurrealConnectionPool {
         })
     }
 
-    /// Number of distinct remote transports currently cached.
+    /// The cached transport for `url`, connecting on first use.
+    ///
+    /// The first open per URL is single-flight: concurrent callers wait on one per-key [`tokio::sync::OnceCell`] instead of each seeing an empty slot and connecting.
+    /// For an embedded path a second connect would hit the SurrealKV directory lock that [`shared_pool`] exists to avoid, and for a remote URL it would leak a second transport.
+    /// No `DashMap` shard guard is held across the `.await`: the cell is cloned out of the map first.
+    /// A failed connect leaves the cell empty, so a later open retries.
+    #[cfg(feature = "surreal-backend")]
+    async fn transport(
+        &self,
+        url: &str,
+        on_error: impl FnOnce(surrealdb::Error) -> StorageError,
+    ) -> StorageResult<SurrealClient> {
+        let cell = self.transports.entry(url.to_string()).or_default().clone();
+        let client = cell
+            .get_or_try_init(|| async {
+                surrealdb::engine::any::connect(url).await.map_err(on_error)
+            })
+            .await?;
+        Ok(client.clone())
+    }
+
+    /// Number of distinct transports currently cached (connected ones only).
     #[must_use]
     pub fn cached_transports(&self) -> usize {
         #[cfg(feature = "surreal-backend")]
         {
-            self.transports.len()
+            self.transports
+                .iter()
+                .filter(|cell| cell.value().initialized())
+                .count()
         }
         #[cfg(not(feature = "surreal-backend"))]
         {
@@ -283,16 +285,11 @@ impl std::fmt::Debug for SurrealConnectionPool {
 
 /// Process-global shared connection pool.
 ///
-/// Embedded SurrealKV allows only **one lock per directory per process**, and the
-/// lock is **not** released when an individual [`SurrealConnectionPool`] is
-/// dropped (the embedded engine keeps the connection alive process-globally).
-/// So every daemon-side consumer of the operational store — the boot-time
-/// config-store overlay, the `/api/storage/*` routes, and config writes — MUST
-/// share one pool, reusing the per-URL cached transport instead of opening a
-/// second connection that would deadlock on the lock. Remote backends benefit
-/// too (transport reuse). Short-lived separate processes (CLI subcommands) are
-/// free to keep using a fresh [`SurrealConnectionPool::new`] — there is no
-/// long-lived second holder there.
+/// Embedded SurrealKV allows only **one lock per directory per process**, and the lock is **not** released when an individual [`SurrealConnectionPool`] is dropped (the embedded engine keeps the connection alive process-globally).
+/// So every in-process consumer of the operational store MUST share one pool, reusing the per-URL cached transport instead of opening a second connection that would deadlock on the lock.
+/// Nothing consumes the crate yet; future daemon-side consumers are expected to go through this pool.
+/// Remote backends benefit too (transport reuse).
+/// Short-lived separate processes are free to use a fresh [`SurrealConnectionPool::new`] — there is no long-lived second holder there.
 #[must_use]
 pub fn shared_pool() -> &'static SurrealConnectionPool {
     static POOL: std::sync::OnceLock<SurrealConnectionPool> = std::sync::OnceLock::new();
@@ -318,6 +315,40 @@ mod tests {
         let session = pool.open(&cfg_a).await.expect("open embedded");
         assert_eq!(session.namespace(), "librefang");
         assert_eq!(session.database(), "main");
+    }
+
+    /// Concurrent first opens of one embedded path must share a single connect: a second connect would hit the SurrealKV directory lock.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_first_opens_share_one_embedded_transport() {
+        let dir = tempdir().unwrap();
+        let cfg = StorageConfig {
+            backend: StorageBackendKind::embedded(dir.path().join("race.surreal")),
+            namespace: "librefang".into(),
+            database: "main".into(),
+            legacy_sqlite_path: None,
+        };
+        let pool = std::sync::Arc::new(SurrealConnectionPool::new());
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let pool = pool.clone();
+                let cfg = cfg.clone();
+                tokio::spawn(async move { pool.open(&cfg).await.map(|_| ()) })
+            })
+            .collect();
+        let mut opened = 0;
+        for handle in handles {
+            match handle.await.expect("task joins") {
+                Ok(()) => opened += 1,
+                // A second connect would surface here as the directory-lock failure.
+                Err(e @ StorageError::EmbeddedOpen { .. }) => {
+                    panic!("a concurrent first open connected twice: {e}")
+                }
+                // Concurrent `USE NS / USE DB` on a brand-new database can hit a retryable SurrealDB write conflict; that is not the transport race.
+                Err(_) => {}
+            }
+        }
+        assert!(opened > 0, "at least one concurrent open must succeed");
+        assert_eq!(pool.cached_transports(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]

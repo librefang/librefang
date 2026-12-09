@@ -1,7 +1,7 @@
 //! Serialisable configuration types for the storage subsystem.
 //!
-//! These types are referenced from `librefang-types::KernelConfig` so they
-//! must round-trip through TOML and JSON.
+//! Nothing consumes these types yet.
+//! They must round-trip through TOML and JSON so a future `[storage]` section of `config.toml` can hold them verbatim.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -94,7 +94,7 @@ impl RemoteSurrealConfig {
     }
 }
 
-/// Top-level storage configuration on `KernelConfig`.
+/// Top-level storage configuration, intended for a future `[storage]` section of `config.toml`.
 ///
 /// Defaults to embedded SurrealDB at `<data_dir>/librefang.surreal`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -106,9 +106,8 @@ pub struct StorageConfig {
     pub namespace: String,
     /// Default database when [`Self::backend`] is `Embedded`.
     pub database: String,
-    /// Optional path to a legacy `librefang.db` SQLite file. When set, the
-    /// `storage migrate` CLI / `POST /api/storage/migrate` endpoint can
-    /// stream rows from it into the active SurrealDB store.
+    /// Optional path to a legacy `librefang.db` SQLite file.
+    /// Reserved for a future import that streams rows from it into the active SurrealDB store; nothing reads it yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_sqlite_path: Option<PathBuf>,
 }

@@ -1,9 +1,7 @@
 //! SurrealDB migration runner.
 //!
-//! Keeps applied
-//! versions in a `_schema_version` table so re-runs are idempotent and
-//! drift is detectable. This crate intentionally hosts only the runner —
-//! migrations themselves live alongside the modules that own the data.
+//! Keeps applied versions in a `_schema_version` table so re-runs are idempotent and drift is detectable.
+//! The migrations themselves are the `.surql` files under `migrations/sql/`, listed in [`super::OPERATIONAL_MIGRATIONS`].
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -190,9 +188,7 @@ async fn record_applied(db: &Surreal<Any>, m: &Migration) -> Result<(), Migratio
         "version": m.version,
         "name": m.name,
         "checksum": checksum(m.sql),
-        // Stored as ISO-8601 string to dodge SurrealDB 3.0's auto-coercion of
-        // datetime fields on schemaless tables (same pitfall the agent
-        // registry hit in Phase 5).
+        // Stored as an RFC 3339 string rather than a datetime to avoid SurrealDB's datetime coercion on this schemaless table.
         "applied_at": chrono::Utc::now().to_rfc3339(),
     });
     let id = format!("v{}", m.version);

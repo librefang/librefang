@@ -7,11 +7,9 @@
 //!
 //! ## Invariant: schema ⇄ struct sync
 //!
-//! Every Rust struct field that is persisted via [`surrealdb::Surreal`]
-//! against a `SCHEMAFULL` table here MUST have a matching `DEFINE FIELD`.
-//! Schemaless tables
-//! are exempt. Mixed JSON-bearing fields use
-//! `TYPE option<object> FLEXIBLE` (SurrealDB 3.x and later — FLEXIBLE follows TYPE).
+//! Every Rust struct field that is persisted via [`surrealdb::Surreal`] against a `SCHEMAFULL` table here MUST have a matching `DEFINE FIELD`.
+//! Schemaless tables are exempt.
+//! Mixed JSON-bearing fields use `TYPE option<object> FLEXIBLE` (SurrealDB 3.x and later — FLEXIBLE follows TYPE).
 
 #[cfg(feature = "surreal-backend")]
 mod runner;
