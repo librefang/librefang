@@ -645,6 +645,7 @@ async fn approval_resolution_without_channel_resumes_the_originating_session_870
         workspace_root: None,
         force_human: false,
         session_id: Some(pinned_session),
+        taint_egress: None,
     };
 
     kernel
@@ -751,6 +752,7 @@ async fn approval_resolution_for_a_missing_session_does_not_wake_8709() {
         workspace_root: None,
         force_human: false,
         session_id: Some(missing_session),
+        taint_egress: None,
     };
 
     kernel

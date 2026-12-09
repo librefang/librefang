@@ -2697,6 +2697,7 @@ mod approval_resume_target_tests {
             workspace_root: None,
             force_human: false,
             session_id: session,
+            taint_egress: None,
         }
     }
 
