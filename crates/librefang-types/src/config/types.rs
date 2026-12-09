@@ -3529,6 +3529,30 @@ impl Default for SessionConfig {
     }
 }
 
+/// Artifact store configuration (exposed in the `[artifacts]` TOML section).
+///
+/// Session artifacts are content-addressed blobs on disk plus a versioned
+/// SQLite row per `(session, path)`. Blobs shared by several sessions are
+/// stored once, so pruning is driven by rows and only removes blobs no row
+/// references any more.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct ArtifactConfig {
+    /// Age in days after which artifacts are pruned (0 = keep everything).
+    pub retention_days: u32,
+    /// Blob storage directory. `None` means `<home_dir>/artifacts`.
+    pub blob_dir: Option<String>,
+}
+
+impl Default for ArtifactConfig {
+    fn default() -> Self {
+        Self {
+            retention_days: 90,
+            blob_dir: None,
+        }
+    }
+}
+
 /// Session compaction configuration (exposed in `[compaction]` TOML section).
 ///
 /// Controls when and how the LLM-based history compaction runs.
@@ -4791,6 +4815,9 @@ pub struct KernelConfig {
     /// Session retention policy (automatic cleanup of old/excess sessions).
     #[serde(default)]
     pub session: SessionConfig,
+    /// Session artifact store (content-addressed blobs plus versioned rows).
+    #[serde(default)]
+    pub artifacts: ArtifactConfig,
     /// Session compaction configuration (LLM-based history summarization).
     #[serde(default)]
     pub compaction: CompactionTomlConfig,
@@ -7137,6 +7164,16 @@ pub enum McpTaintToolAction {
     /// Apply the full taint rule set to every argument leaf (current behaviour).
     #[default]
     Scan,
+    /// On a rule hit, enqueue a one-shot human approval instead of blocking.
+    /// The approval is bound to the SHA-256 of the exact serialized arguments
+    /// and is consumed by the single resumed call, so it authorizes that one
+    /// call and nothing else. See [`crate::taint::TaintEgressRequest`].
+    ///
+    /// A `[[taint_rules]]` entry with `action = "block"` that names the fired
+    /// rule still wins: an explicit hard block set by the operator is never
+    /// downgraded to a prompt. `ask` applies to rules that would otherwise be
+    /// blocked by the default (`scan`) disposition only.
+    Ask,
     /// Bypass scanning entirely for this tool. Even sensitive object keys are
     /// allowed through. Use as a tool-level kill switch when a tool's arguments
     /// are by-design opaque (browser tab handles, DB session IDs, etc.).
@@ -7149,8 +7186,10 @@ pub struct McpTaintToolPolicy {
     /// What to do for argument paths not matched by `paths`.
     /// Defaults to [`McpTaintToolAction::Scan`] (current behaviour).
     ///
-    /// Set to [`McpTaintToolAction::Skip`] to bypass scanning for the whole
-    /// tool with one line, instead of enumerating every argument path.
+    /// - [`McpTaintToolAction::Ask`] — prompt a human once per call instead of
+    ///   hard-blocking; the approval is bound to the exact arguments.
+    /// - [`McpTaintToolAction::Skip`] — bypass scanning for the whole tool
+    ///   with one line, instead of enumerating every argument path.
     #[serde(default)]
     pub default: McpTaintToolAction,
     /// Per-path exemptions.  The key is a minimal JSONPath expression
@@ -7295,14 +7334,22 @@ pub struct McpServerConfigEntry {
     /// Set to `false` to disable the credential/PII content heuristic for
     /// trusted local servers (e.g. browser automation, database adapters)
     /// whose tool results contain opaque session handles that would otherwise
-    /// trip the scanner. Key-name blocking remains active regardless.
+    /// trip the scanner. Key-name blocking remains active regardless — though
+    /// under a tool policy `default` of [`McpTaintToolAction::Ask`] that check
+    /// returns an approval request instead of a hard block; it is still not
+    /// bypassed.
     #[serde(default = "default_taint_scanning")]
     pub taint_scanning: bool,
     /// Fine-grained taint exemptions per tool and per argument path.
     ///
     /// When `taint_scanning = true` (the default), specific rules can be
     /// disabled for known-safe fields here rather than disabling all scanning.
-    /// When `taint_scanning = false`, this field is ignored.
+    ///
+    /// Still consulted when `taint_scanning = false`: per-path `skip_rules`,
+    /// a tool `default` of [`McpTaintToolAction::Skip`], and a `default` of
+    /// [`McpTaintToolAction::Ask`] (which turns the always-on sensitive-key
+    /// check into an approval request) all apply — only the value-content
+    /// heuristic is disabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taint_policy: Option<McpTaintPolicy>,
 }
@@ -7629,6 +7676,7 @@ impl Default for KernelConfig {
             prompt_caching: default_prompt_caching(),
             prompt_cache: PromptCacheConfig::default(),
             session: SessionConfig::default(),
+            artifacts: ArtifactConfig::default(),
             compaction: CompactionTomlConfig::default(),
             gateway_compression: GatewayCompressionConfig::default(),
             queue: QueueConfig::default(),

@@ -464,6 +464,7 @@ impl LibreFangKernel {
             canvas_config: Some(cfg.canvas.clone()),
             tts_config: Some(cfg.tts.clone()),
             system_call: false,
+            tool_channel_off: None,
         };
 
         info!(

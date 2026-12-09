@@ -16,13 +16,13 @@
 
 use std::sync::Arc;
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     ContentBlock, ContentChunk, PromptRequest, PromptResponse, SessionNotification, SessionUpdate,
     StopReason, TextContent,
 };
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::Responder;
 use agent_client_protocol::Client;
-use agent_client_protocol::ConnectionTo;
-use agent_client_protocol::Responder;
 use librefang_llm_driver::StreamEvent;
 use librefang_types::agent::AgentId;
 use librefang_types::message::StopReason as LfStopReason;
@@ -242,7 +242,7 @@ fn map_stop_reason(reason: LfStopReason) -> StopReason {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_client_protocol::schema::v1::TextContent;
+    use agent_client_protocol::v1::schema::TextContent;
 
     #[test]
     fn concat_text_inserts_separator_between_blocks() {
@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn concat_text_image_block_converts_to_placeholder() {
-        use agent_client_protocol::schema::v1::ImageContent;
+        use agent_client_protocol::v1::schema::ImageContent;
         let blocks = vec![
             ContentBlock::Text(TextContent::new("look at this:")),
             ContentBlock::Image(ImageContent::new("AAAA", "image/png")),
@@ -305,7 +305,7 @@ mod tests {
 
     #[test]
     fn concat_text_audio_block_converts_to_placeholder() {
-        use agent_client_protocol::schema::v1::AudioContent;
+        use agent_client_protocol::v1::schema::AudioContent;
         let blocks = vec![ContentBlock::Audio(AudioContent::new(
             "BBBBCCCC",
             "audio/wav",
