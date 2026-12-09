@@ -47,8 +47,9 @@ use tracing::warn;
 /// `extra_headers`. We unify everything in a single `HeaderMap` and use
 /// `insert` semantics so the trace IDs win.
 ///
-/// Validation: each value is parsed via [`reqwest::header::HeaderValue::from_str`]
-/// before insertion. Values containing `\r`, `\n`, NUL, or other non-visible
+/// Validation: each value is parsed via [`reqwest::header::HeaderValue::from_bytes`]
+/// before insertion.
+/// `from_bytes` rather than `from_str`, because http 1.6 made `from_str` reject every non-ASCII character, which would silently drop a UTF-8 agent or session id; `from_bytes` still accepts those bytes as opaque `obs-text` and rejects the same control bytes as before. Values containing `\r`, `\n`, NUL, or other non-visible
 /// bytes are rejected with a `warn!` log and **silently skipped** — the
 /// underlying request still goes through. Failing the entire LLM call
 /// because of an unprintable trace ID would be far worse than dropping the
@@ -69,7 +70,7 @@ pub(crate) fn build_trace_header_map(
     for (k, v) in extra_headers {
         match (
             HeaderName::try_from(k.as_str()),
-            HeaderValue::from_str(v.as_str()),
+            HeaderValue::from_bytes(v.as_bytes()),
         ) {
             (Ok(name), Ok(value)) => {
                 map.append(name, value);
@@ -200,7 +201,7 @@ fn insert_trace_header(
     let Some(raw) = value.filter(|s| !s.is_empty()) else {
         return;
     };
-    match HeaderValue::from_str(raw) {
+    match HeaderValue::from_bytes(raw.as_bytes()) {
         Ok(hv) => {
             // `insert` (vs `append`) drops any prior entry under this name —
             // this is what guarantees trace IDs replace `extra_headers`
@@ -212,7 +213,7 @@ fn insert_trace_header(
                 invalid_header_value = true,
                 name = %name,
                 error = %err,
-                "trace header value rejected by HeaderValue::from_str (likely contains \\r, \\n, NUL, or non-visible bytes); skipping header but continuing request",
+                "trace header value rejected by HeaderValue::from_bytes (likely contains \\r, \\n, NUL, or non-visible bytes); skipping header but continuing request",
             );
         }
     }

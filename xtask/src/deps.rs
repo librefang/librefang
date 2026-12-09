@@ -116,10 +116,9 @@ enum PnpmAuditOutcome {
 }
 
 fn pnpm_audit_passed(exit_code: Option<i32>, stdout: &str, stderr: &str) -> bool {
-    // The report is authoritative: pnpm exits non-zero on a clean run in CI and
-    // may split the JSON across streams. Scan the joined output for every JSON
-    // object; all of them must be clean, and at least one must exist. With no
-    // report at all, only a zero exit counts as clean.
+    // The report is authoritative: pnpm exits non-zero on a clean run in CI and may split the JSON across streams.
+    // Scan the joined output for every JSON object; all of them must be clean, and at least one must exist.
+    // With no report at all, only a zero exit counts as clean.
     let joined = format!("{stdout}{stderr}");
     let reports = audit_reports(&joined);
     if reports.is_empty() {
@@ -193,9 +192,7 @@ fn run_pnpm_audit(dir: &Path, label: &str) -> PnpmAuditOutcome {
     print!("{combined}");
     println!();
 
-    // Parse both streams together: pnpm 12 in CI writes the JSON report to
-    // stderr and only the human "N dependency issue(s)" line to stdout, so
-    // inspecting stdout alone reads a clean report as a failure (#8768 CI).
+    // Parse both streams together: pnpm 12 in CI writes the JSON report to stderr and only the human "N dependency issue(s)" line to stdout, so inspecting stdout alone reads a clean report as a failure (#8768 CI).
     if pnpm_audit_passed(
         output.status.code(),
         &String::from_utf8_lossy(&output.stdout),

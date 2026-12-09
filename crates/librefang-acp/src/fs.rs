@@ -13,7 +13,7 @@
 //! pair of small async APIs:
 //!
 //! * [`FsClientHandle`] — a thin wrapper around
-//!   [`agent_client_protocol::ConnectionTo<Client>`] that exposes
+//!   [`agent_client_protocol::v1::ConnectionTo<Client>`] that exposes
 //!   `read_text_file` / `write_text_file` and the editor's declared
 //!   capabilities. Cloneable so each agent turn can grab a snapshot
 //!   without re-touching the connection.
@@ -29,11 +29,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     ClientCapabilities, ReadTextFileRequest, WriteTextFileRequest,
 };
+use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::Client;
-use agent_client_protocol::ConnectionTo;
 use async_trait::async_trait;
 use librefang_kernel_handle::{AcpFsClient, KernelOpError, KernelResult};
 
@@ -50,7 +50,7 @@ const FS_RPC_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Editor-declared filesystem capabilities, captured at `initialize` time.
 ///
-/// Mirrors [`agent_client_protocol::schema::v1::FileSystemCapabilities`]
+/// Mirrors [`agent_client_protocol::v1::schema::FileSystemCapabilities`]
 /// but as a flat plain-old-data struct so callers in `librefang-kernel`
 /// and `librefang-runtime` don't pull in the ACP schema crate.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -85,7 +85,7 @@ pub struct FsClientHandle {
     inner: Arc<FsClientInner>,
     /// The editor-facing ACP session this handle serves, set by [`Self::with_session`].
     /// ACP requires every `fs/*` request to name the session it belongs to, and editors resolve that id to a thread or project before serving it, so the kernel-side trait impl refuses to send a request without one.
-    session_id: Option<agent_client_protocol::schema::v1::SessionId>,
+    session_id: Option<agent_client_protocol::v1::schema::SessionId>,
 }
 
 struct FsClientInner {
@@ -103,7 +103,7 @@ impl FsClientHandle {
 
     /// A copy of this handle bound to `session_id`, the ACP session the editor minted.
     /// The kernel registers one bound handle per session, and its `AcpFsClient` impl names that session on every request.
-    pub fn with_session(&self, session_id: agent_client_protocol::schema::v1::SessionId) -> Self {
+    pub fn with_session(&self, session_id: agent_client_protocol::v1::schema::SessionId) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
             session_id: Some(session_id),
@@ -111,7 +111,7 @@ impl FsClientHandle {
     }
 
     /// The ACP session this handle is bound to, or `Unavailable` when it is not bound, so the runtime falls back to local fs instead of sending a request the editor cannot attribute.
-    fn bound_session_id(&self) -> Result<agent_client_protocol::schema::v1::SessionId, AcpError> {
+    fn bound_session_id(&self) -> Result<agent_client_protocol::v1::schema::SessionId, AcpError> {
         self.session_id
             .clone()
             .ok_or_else(|| AcpError::unavailable("fs client is not bound to an ACP session"))
@@ -132,7 +132,7 @@ impl FsClientHandle {
     /// typically return JSON-RPC `method_not_found`.
     pub async fn read_text_file(
         &self,
-        session_id: agent_client_protocol::schema::v1::SessionId,
+        session_id: agent_client_protocol::v1::schema::SessionId,
         path: PathBuf,
         line: Option<u32>,
         limit: Option<u32>,
@@ -160,7 +160,7 @@ impl FsClientHandle {
     /// Issue an `fs/write_text_file` request and await the response.
     pub async fn write_text_file(
         &self,
-        session_id: agent_client_protocol::schema::v1::SessionId,
+        session_id: agent_client_protocol::v1::schema::SessionId,
         path: PathBuf,
         content: String,
     ) -> Result<(), AcpError> {
@@ -225,7 +225,7 @@ fn acp_to_kernel_err(e: AcpError) -> KernelOpError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_client_protocol::schema::v1::FileSystemCapabilities;
+    use agent_client_protocol::v1::schema::FileSystemCapabilities;
 
     #[test]
     fn fs_capabilities_default_is_disabled() {

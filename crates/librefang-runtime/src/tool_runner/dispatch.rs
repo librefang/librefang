@@ -19,7 +19,7 @@ use librefang_types::tool::{ToolDefinition, ToolExecutionStatus, ToolResult};
 use librefang_types::tool_compat::normalize_tool_name;
 use std::path::Path;
 use std::sync::Arc;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 /// Get the current inter-agent call depth from the task-local context.
 /// Returns 0 if called outside an agent task.
@@ -211,11 +211,34 @@ fn is_network_egress_tool(tool_name: &str) -> bool {
 ///
 /// The pre-check refuses an egress tool whose agent has already spent the cap; the `crate::network_meter` scope collects what the dispatched tool actually read off the wire and reports it to the kernel afterwards, so the cap is charged even when the tool ultimately failed.
 /// Both halves need a kernel handle *and* an attributed caller: without either there is no quota to consult and no agent to charge, which is the case for the MCP HTTP bridge and for most tests.
-pub async fn execute_tool_raw(
+// Deliberately a `fn -> impl Future` rather than `async fn`: this is a pure
+// forwarder that returns `execute_tool_raw_with_taint`'s future unchanged, so
+// it adds NO async frame. Writing it as `async fn` inserted one extra future
+// layer into the agent-loop → execute_tool → dispatch chain and pushed the
+// layout of an unrelated `librefang-api` test's future over rustc's 128
+// recursion limit ("queries overflow the depth limit").
+#[allow(clippy::manual_async_fn)]
+pub fn execute_tool_raw<'a>(
+    tool_use_id: &'a str,
+    tool_name: &'a str,
+    input: &'a serde_json::Value,
+    ctx: &'a ToolExecContext<'_>,
+) -> impl std::future::Future<Output = ToolResult> + 'a {
+    execute_tool_raw_with_taint(tool_use_id, tool_name, input, ctx, None)
+}
+
+/// [`execute_tool_raw`] with an optional one-shot taint-egress approval.
+///
+/// The deferred-approval resume path (`Kernel::execute_deferred_tool`) passes
+/// the [`librefang_types::taint::TaintEgressApproval`] stored on the deferred
+/// payload here, so the resumed MCP call can carry the granted argument hash
+/// back into the taint scanner and be allowed through once.
+pub async fn execute_tool_raw_with_taint(
     tool_use_id: &str,
     tool_name: &str,
     input: &serde_json::Value,
     ctx: &ToolExecContext<'_>,
+    taint_egress: Option<&librefang_types::taint::TaintEgressApproval>,
 ) -> ToolResult {
     // `dispatch_tool_call` is an enormous future — the whole builtin dispatch table — so it is awaited from exactly one place here.
     // Branching to a second `dispatch_tool_call(...).await` for the unattributed case would stamp a second copy of that state machine into this function's future.
@@ -240,14 +263,149 @@ pub async fn execute_tool_raw(
         }
     }
 
-    let (result, bytes) =
-        crate::network_meter::measure(dispatch_tool_call(tool_use_id, tool_name, input, ctx)).await;
+    let (result, bytes) = crate::network_meter::measure(dispatch_tool_call(
+        tool_use_id,
+        tool_name,
+        input,
+        ctx,
+        taint_egress,
+    ))
+    .await;
     if let Some((kernel, agent_id)) = charge_to {
         if bytes > 0 {
             kernel.record_network_bytes(agent_id, bytes);
         }
     }
     result
+}
+
+/// Route a taint-egress `ask` hit through the approval queue with a redacted
+/// summary and a one-shot marker bound to the exact argument hash.
+///
+/// The approval request (and everything downstream of it) carries no argument
+/// content: the summary is the redacted violation plus the args SHA-256. The
+/// `force_human` flag keeps hand-agent auto-approval and the per-session cache
+/// from silently waiving a taint prompt.
+async fn submit_taint_egress_approval(
+    ctx: &ToolExecContext<'_>,
+    tool_use_id: &str,
+    tool_name: &str,
+    input: &serde_json::Value,
+    request: &librefang_types::taint::TaintEgressRequest,
+) -> ToolResult {
+    let Some(kh) = ctx.kernel else {
+        // No kernel: the approval queue is unavailable. Fail closed with the
+        // redacted violation (no argument content).
+        return ToolResult::error(
+            tool_use_id.to_string(),
+            format!("MCP tool call failed: {}", request.violation),
+        );
+    };
+    let agent_id_str = ctx.caller_agent_id.unwrap_or("");
+    let summary = librefang_types::taint::taint_egress_summary(request);
+    // One-shot security decision: log the request (no argument content — the
+    // hash is the identifier) and its outcome below.
+    info!(
+        target: "librefang::taint",
+        tool = tool_name,
+        agent = agent_id_str,
+        rule = ?request.rule_id,
+        args_sha256 = %request.args_sha256,
+        "taint egress approval requested"
+    );
+    let deferred_allowed_env_vars = ctx.allowed_env_vars.map(|v| v.to_vec()).or_else(|| {
+        ctx.exec_policy.and_then(|policy| {
+            if policy.allowed_env_vars.is_empty() {
+                None
+            } else {
+                Some(policy.allowed_env_vars.clone())
+            }
+        })
+    });
+    let session_id_str = ctx.session_id.map(|s| s.to_string());
+    let deferred = librefang_types::tool::DeferredToolExecution {
+        agent_id: agent_id_str.to_string(),
+        tool_use_id: tool_use_id.to_string(),
+        tool_name: tool_name.to_string(),
+        input: input.clone(),
+        allowed_tools: ctx.allowed_tools.map(|a| a.to_vec()),
+        allowed_env_vars: deferred_allowed_env_vars,
+        exec_policy: ctx.exec_policy.cloned(),
+        sender_id: ctx.sender_id.map(|s| s.to_string()),
+        channel: ctx.channel.map(|c| c.to_string()),
+        chat_id: ctx.chat_id.map(|c| c.to_string()),
+        account_id: ctx.sender_account_id.map(|s| s.to_string()),
+        workspace_root: ctx.workspace_root.map(|p| p.to_path_buf()),
+        force_human: true,
+        session_id: ctx.session_id,
+        taint_egress: Some(librefang_types::taint::TaintEgressApproval {
+            args_sha256: request.args_sha256.clone(),
+            violation: request.violation.clone(),
+        }),
+    };
+    match kh
+        .submit_tool_approval(
+            agent_id_str,
+            tool_name,
+            &summary,
+            deferred,
+            session_id_str.as_deref(),
+        )
+        .await
+    {
+        Ok(librefang_types::tool::ToolApprovalSubmission::Pending { request_id }) => {
+            info!(
+                target: "librefang::taint",
+                tool = tool_name,
+                request_id = %request_id,
+                "taint egress approval queued"
+            );
+            ToolResult::waiting_approval(
+                tool_use_id.to_string(),
+                request_id.to_string(),
+                tool_name.to_string(),
+            )
+        }
+        Ok(librefang_types::tool::ToolApprovalSubmission::AutoApproved) => {
+            // Unreachable in practice (`force_human = true` skips the hand-agent
+            // and per-session auto-approval), but fail closed if it ever fires:
+            // without a human decision the call must not proceed.
+            ToolResult::error(
+                tool_use_id.to_string(),
+                format!("Taint egress approval: {}", request.violation),
+            )
+        }
+        Err(e) => ToolResult::error(
+            tool_use_id.to_string(),
+            format!("Taint egress approval error: {e}"),
+        ),
+    }
+}
+
+/// Canonicalize as much of `path` as exists on disk and re-append the part that does not.
+///
+/// The read-only pre-check runs before the sandbox resolver and has to compare what the resolver will compare, but the target of an `*** Add File:` does not exist yet, so `canonicalize` on the whole path would fail.
+/// Resolving the deepest existing ancestor covers the symlinks and case-folding that live in the path's *directories*, but not a leaf that is itself a dangling symlink: `canonicalize` fails for it and this function hands the unresolved path back, so a caller that writes to the result still needs the sandbox resolver, which rejects a leaf symlink on its own.
+fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
+    if let Ok(resolved) = path.canonicalize() {
+        return resolved;
+    }
+    let mut trailing = Vec::new();
+    let mut current = path;
+    while let Some(parent) = current.parent() {
+        if let Some(name) = current.file_name() {
+            trailing.push(name.to_os_string());
+        }
+        if let Ok(resolved_parent) = parent.canonicalize() {
+            let mut out = resolved_parent;
+            for part in trailing.iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        current = parent;
+    }
+    path.to_path_buf()
 }
 
 /// Dispatch a tool without running the approval / capability / taint gate or the network byte quota.
@@ -263,6 +421,7 @@ async fn dispatch_tool_call(
     tool_name: &str,
     input: &serde_json::Value,
     ctx: &ToolExecContext<'_>,
+    taint_egress: Option<&librefang_types::taint::TaintEgressApproval>,
 ) -> ToolResult {
     let tool_name = normalize_tool_name(tool_name);
 
@@ -294,7 +453,7 @@ async fn dispatch_tool_call(
     let ToolExecContext {
         kernel,
         allowed_tools,
-        available_tools: _,
+        available_tools,
         caller_agent_id,
         skill_registry,
         allowed_skills,
@@ -489,7 +648,7 @@ async fn dispatch_tool_call(
             let resolved_for_dedup = raw_input_path
                 .and_then(|p| resolve_file_path_ext(p, *workspace_root, &extra_refs).ok());
 
-            tool_file_read(input, *workspace_root, &extra_refs)
+            tool_file_read(input, *workspace_root, &extra_refs, *available_tools)
                 .await
                 .map(|content| match resolved_for_dedup {
                     Some(resolved) => {
@@ -594,58 +753,58 @@ async fn dispatch_tool_call(
             tool_code_search(input, *workspace_root, &extra_refs).await
         }
         "apply_patch" => {
-            // SECURITY #3662: Enforce named workspace read-only restrictions
-            // before applying the patch.  Mirrors the upfront check in the
-            // `file_write` arm: any absolute target path that falls inside a
-            // read-only named workspace is rejected here, before the sandbox
-            // resolver even runs.  The sandbox itself would also block such
-            // writes (readonly workspaces are excluded from `additional_roots`),
-            // but the explicit pre-check catches the violation earlier and
-            // returns a clearer error message.
+            // The alias rewrite at the top of this function is keyed on `ALIAS_PATH_KEYS`, and `apply_patch` has no path argument to rewrite — its paths are in the patch body.
+            // Expand the parsed operations here, once, so the read-only pre-check below and the write itself both see the absolute path that will be opened.
+            // Expanding later, inside the tool, left this pre-check reading raw header text: `@vault/x` matched no read-only prefix, so the denial fell through to the per-operation check in `apply_patch_ext`, which skips one operation and lets the rest of the patch through (#8744 review).
+            let aliases = named_ws_aliases(*kernel, *caller_agent_id);
+            let ops = match parse_and_expand_patch(input, &aliases) {
+                Ok(ops) => ops,
+                Err(e) => return tool_result_from_typed(tool_use_id, Err(e)),
+            };
+            // SECURITY #3662: enforce named workspace read-only restrictions before applying the patch.
+            // This mirrors the upfront check in the `file_write` arm, and it rejects the whole patch rather than only the offending operation: the sandbox would block the individual write anyway (read-only workspaces are excluded from `additional_roots`), but a partial apply with a hard error is a different outcome from a refusal, and the model cannot predict which one it will get.
             if let (Some(k), Some(agent_id)) = (kernel, caller_agent_id) {
-                let ro = k.readonly_workspace_prefixes(agent_id);
+                // Canonicalize both sides: the resolver canonicalizes the target before matching it against these prefixes, so a symlink inside a writable mount that points into a read-only one must be resolved here too, or this check misses a target the resolver will refuse (and then the patch applies partially, which is exactly what this pre-check exists to prevent).
+                let ro: Vec<std::path::PathBuf> = k
+                    .readonly_workspace_prefixes(agent_id)
+                    .into_iter()
+                    .map(|prefix| canonicalize_existing_prefix(&prefix))
+                    .collect();
                 if !ro.is_empty() {
-                    // Parse the patch to inspect target paths before executing.
-                    if let Some(patch_str) = input["patch"].as_str() {
-                        if let Ok(ops) = crate::apply_patch::parse_patch(patch_str) {
-                            for op in &ops {
-                                let raw_paths: Vec<&str> = match op {
-                                    crate::apply_patch::PatchOp::AddFile { path, .. } => {
-                                        vec![path.as_str()]
-                                    }
-                                    crate::apply_patch::PatchOp::UpdateFile {
-                                        path,
-                                        move_to,
-                                        ..
-                                    } => {
-                                        let mut v = vec![path.as_str()];
-                                        if let Some(dest) = move_to {
-                                            v.push(dest.as_str());
-                                        }
-                                        v
-                                    }
-                                    crate::apply_patch::PatchOp::DeleteFile { path } => {
-                                        vec![path.as_str()]
-                                    }
-                                };
-                                for raw in raw_paths {
-                                    if Path::new(raw).is_absolute()
-                                        && ro
-                                            .iter()
-                                            .any(|prefix| Path::new(raw).starts_with(prefix))
-                                    {
-                                        return ToolResult {
-                                            tool_use_id: tool_use_id.to_string(),
-                                            content: format!(
-                                                "Write denied: '{}' is in a read-only named workspace",
-                                                raw
-                                            ),
-                                            status: ToolExecutionStatus::Denied,
-                                            is_error: true,
-                                            ..Default::default()
-                                        };
-                                    }
+                    for op in &ops {
+                        let raw_paths: Vec<&str> = match op {
+                            crate::apply_patch::PatchOp::AddFile { path, .. } => {
+                                vec![path.as_str()]
+                            }
+                            crate::apply_patch::PatchOp::UpdateFile { path, move_to, .. } => {
+                                let mut v = vec![path.as_str()];
+                                if let Some(dest) = move_to {
+                                    v.push(dest.as_str());
                                 }
+                                v
+                            }
+                            crate::apply_patch::PatchOp::DeleteFile { path } => vec![path.as_str()],
+                        };
+                        for raw in raw_paths {
+                            // A relative target resolves against the workspace, which can itself
+                            // contain a symlink into a read-only mount — checking only absolute
+                            // paths left that shape applying the rest of the patch.
+                            let target = match *workspace_root {
+                                Some(root) if !Path::new(raw).is_absolute() => root.join(raw),
+                                _ => Path::new(raw).to_path_buf(),
+                            };
+                            let candidate = canonicalize_existing_prefix(&target);
+                            if ro.iter().any(|prefix| candidate.starts_with(prefix)) {
+                                return ToolResult {
+                                    tool_use_id: tool_use_id.to_string(),
+                                    content: format!(
+                                        "Write denied: '{}' is in a read-only named workspace",
+                                        raw
+                                    ),
+                                    status: ToolExecutionStatus::Denied,
+                                    is_error: true,
+                                    ..Default::default()
+                                };
                             }
                         }
                     }
@@ -662,7 +821,7 @@ async fn dispatch_tool_call(
             // set.
             let ro_prefixes = named_ws_prefixes_readonly(*kernel, *caller_agent_id);
             let ro_refs: Vec<&Path> = ro_prefixes.iter().map(|p| p.as_path()).collect();
-            tool_apply_patch(input, *workspace_root, &extra_refs, &ro_refs).await
+            apply_patch_ops(&ops, *workspace_root, &extra_refs, &ro_refs).await
         }
 
         // Web tools (upgraded: multi-provider search, SSRF-protected fetch)
@@ -1255,6 +1414,36 @@ async fn dispatch_tool_call(
         }
         #[cfg(feature = "media")]
         "media_transcribe" => {
+            // `out_path` is a write destination, so it carries the same read-only rule as `file_write`.
+            // The roots handed to the tool below are every mount, because the file being transcribed is a *read* — which is exactly why the write half cannot rely on them, and why the check is here instead.
+            // Without it, expanding `@name` into a read-only mount would turn a refused write into a truncated file: the transcript is opened with `truncate`, not `create_new`.
+            if let (Some(k), Some(agent_id)) = (kernel, caller_agent_id) {
+                let raw = input["out_path"].as_str().unwrap_or("");
+                // A relative destination resolves against the workspace, which can still reach a
+                // read-only mount through a symlink there, so join it rather than skipping it.
+                let target = match *workspace_root {
+                    Some(root) if !Path::new(raw).is_absolute() => root.join(raw),
+                    _ => Path::new(raw).to_path_buf(),
+                };
+                let candidate = canonicalize_existing_prefix(&target);
+                let read_only = k
+                    .readonly_workspace_prefixes(agent_id)
+                    .into_iter()
+                    .map(|prefix| canonicalize_existing_prefix(&prefix))
+                    .any(|prefix| candidate.starts_with(prefix));
+                if read_only {
+                    return ToolResult {
+                        tool_use_id: tool_use_id.to_string(),
+                        content: format!(
+                            "Write denied: '{}' is in a read-only named workspace",
+                            raw
+                        ),
+                        status: ToolExecutionStatus::Denied,
+                        is_error: true,
+                        ..Default::default()
+                    };
+                }
+            }
             // #4981: see image_analyze above — staging dir is read-side allowlisted.
             // This is the primary path: Telegram voice messages land at
             // `<staging>/<uuid>.oga` and the agent calls media_transcribe on
@@ -1329,20 +1518,26 @@ async fn dispatch_tool_call(
 
         // Skill evolution tools
         "skill_evolve_create" => {
-            tool_skill_evolve_create(input, *skill_registry, *caller_agent_id).await
+            tool_skill_evolve_create(input, *skill_registry, *caller_agent_id, *kernel).await
         }
         "skill_evolve_update" => {
-            tool_skill_evolve_update(input, *skill_registry, *caller_agent_id).await
+            tool_skill_evolve_update(input, *skill_registry, *caller_agent_id, *kernel).await
         }
         "skill_evolve_patch" => {
-            tool_skill_evolve_patch(input, *skill_registry, *caller_agent_id).await
+            tool_skill_evolve_patch(input, *skill_registry, *caller_agent_id, *kernel).await
         }
-        "skill_evolve_delete" => tool_skill_evolve_delete(input, *skill_registry).await,
+        "skill_evolve_delete" => {
+            tool_skill_evolve_delete(input, *skill_registry, *caller_agent_id, *kernel).await
+        }
         "skill_evolve_rollback" => {
-            tool_skill_evolve_rollback(input, *skill_registry, *caller_agent_id).await
+            tool_skill_evolve_rollback(input, *skill_registry, *caller_agent_id, *kernel).await
         }
-        "skill_evolve_write_file" => tool_skill_evolve_write_file(input, *skill_registry).await,
-        "skill_evolve_remove_file" => tool_skill_evolve_remove_file(input, *skill_registry).await,
+        "skill_evolve_write_file" => {
+            tool_skill_evolve_write_file(input, *skill_registry, *caller_agent_id, *kernel).await
+        }
+        "skill_evolve_remove_file" => {
+            tool_skill_evolve_remove_file(input, *skill_registry, *caller_agent_id, *kernel).await
+        }
 
         // Cron scheduling tools.
         "cron_create" => {
@@ -1615,9 +1810,41 @@ async fn dispatch_tool_call(
                             //
                             // `report_call_outcome` reports only transport-level failures — an application error (bad arguments, file not found) leaves health untouched, because the server answered.
                             let result = conn
-                                .call_tool_with_caller(other, input, caller_ctx.as_ref())
+                                .call_tool_with_taint_approval(
+                                    other,
+                                    input,
+                                    caller_ctx.as_ref(),
+                                    taint_egress,
+                                )
                                 .await;
                             conn.report_call_outcome(result.as_ref().map(|_| ()));
+                            // A taint rule fired under `ask`: route to the
+                            // approval queue (early return — the resume path
+                            // re-enters dispatch with the taint marker).
+                            //
+                            // Capture the secret-free request, then DROP the
+                            // shared MCP mutex before awaiting the submit:
+                            // `submit_taint_egress_approval` publishes to the
+                            // event bus and pushes channel notifications, and
+                            // holding the daemon-wide `mcp_connections` lock
+                            // across that network I/O would stall every other
+                            // agent's MCP call.
+                            let taint_request = result
+                                .as_ref()
+                                .err()
+                                .and_then(|e| e.taint_request())
+                                .cloned();
+                            drop(conns);
+                            if let Some(request) = taint_request {
+                                return submit_taint_egress_approval(
+                                    ctx,
+                                    tool_use_id,
+                                    other,
+                                    input,
+                                    &request,
+                                )
+                                .await;
+                            }
                             match result {
                                 Ok(content) => {
                                     // An MCP server answers over stdio or HTTP and the transport does not expose a wire byte count, so the response payload the agent receives is the honest measure of what this call pulled in.
@@ -2069,6 +2296,7 @@ pub async fn execute_tool_with_sender_account(
                 // strings or non-session contexts — same fallback as
                 // the live path. `SessionId: Copy`, no clone needed.
                 session_id: parsed_session_id,
+                taint_egress: None,
             };
             match kh
                 .submit_tool_approval(agent_id_str, tool_name, &summary, deferred, session_id)

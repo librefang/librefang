@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, CloseSessionRequest, CloseSessionResponse,
     InitializeRequest, InitializeResponse, ListSessionsRequest, ListSessionsResponse,
     LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse,
@@ -17,8 +17,9 @@ use agent_client_protocol::schema::v1::{
     SessionCapabilities, SessionCloseCapabilities, SessionId as AcpSessionId, SessionInfo,
     SessionListCapabilities, SessionResumeCapabilities,
 };
+use agent_client_protocol::v1::Dispatch;
 use agent_client_protocol::Stdio;
-use agent_client_protocol::{Agent, Client, ConnectTo, Dispatch};
+use agent_client_protocol::{Agent, Client, ConnectTo};
 use librefang_types::agent::{AgentId, SessionId as LfSessionId};
 use tracing::debug;
 
@@ -105,11 +106,11 @@ where
     let sessions_for_cleanup = Arc::clone(&sessions);
 
     let outcome = Agent
-        .builder()
+        .v1()
         .name("librefang")
         // initialize ----------------------------------------------------
         .on_receive_request(
-            async move |req: InitializeRequest, responder, cx: agent_client_protocol::ConnectionTo<Client>| {
+            async move |req: InitializeRequest, responder, cx: agent_client_protocol::v1::ConnectionTo<Client>| {
                 debug!(client = ?req.client_info, "ACP initialize");
                 // Hand the kernel a `fs/*` reverse-RPC handle so any
                 // tool the runtime later runs can read / write through
@@ -142,7 +143,7 @@ where
                 responder.respond(
                     InitializeResponse::new(req.protocol_version)
                         .agent_capabilities(agent_caps)
-                        .agent_info(agent_client_protocol::schema::v1::Implementation::new(
+                        .agent_info(agent_client_protocol::v1::schema::Implementation::new(
                             "librefang",
                             env!("CARGO_PKG_VERSION"),
                         )),
@@ -177,7 +178,7 @@ where
         // reconstruction. Multimodal blocks degrade to text
         // placeholders identical to the live-prompt path.
         .on_receive_request(
-            async move |req: LoadSessionRequest, responder, cx: agent_client_protocol::ConnectionTo<Client>| {
+            async move |req: LoadSessionRequest, responder, cx: agent_client_protocol::v1::ConnectionTo<Client>| {
                 let acp_id = req.session_id;
                 let state = SessionState::for_acp_id(&acp_id, req.cwd);
                 let lf_id = install_session(
@@ -250,7 +251,7 @@ where
         )
         // session/prompt ------------------------------------------------
         .on_receive_request(
-            async move |req: PromptRequest, responder, cx: agent_client_protocol::ConnectionTo<Client>| {
+            async move |req: PromptRequest, responder, cx: agent_client_protocol::v1::ConnectionTo<Client>| {
                 let kernel = Arc::clone(&kernel_for_prompt);
                 let sessions = Arc::clone(&sessions_for_prompt);
                 prompt::handle(kernel, sessions, agent_id, req, responder, cx).await
@@ -279,7 +280,7 @@ where
         // trips, etc.) don't get rewrapped as JSON-RPC errors and
         // propagated back to the bridge.
         .on_receive_dispatch(
-            async move |message: Dispatch, _cx: agent_client_protocol::ConnectionTo<Client>| {
+            async move |message: Dispatch, _cx: agent_client_protocol::v1::ConnectionTo<Client>| {
                 match message {
                     Dispatch::Request(_, responder) => responder
                         .respond_with_error(agent_client_protocol::Error::method_not_found()),
@@ -328,9 +329,9 @@ where
 /// deterministically from this string, so a reconnecting editor
 /// rejoins the same persisted session without an explicit mapping
 /// table.
-fn next_session_id() -> agent_client_protocol::schema::v1::SessionId {
+fn next_session_id() -> agent_client_protocol::v1::schema::SessionId {
     let uuid = uuid::Uuid::new_v4();
-    agent_client_protocol::schema::v1::SessionId::new(uuid.to_string())
+    agent_client_protocol::v1::schema::SessionId::new(uuid.to_string())
 }
 
 /// Maximum number of history turns we replay back to the editor on `session/load`.
@@ -353,15 +354,15 @@ const MAX_REPLAY_TURNS: usize = 50;
 /// original turn.
 async fn replay_session_history<K: AcpKernel>(
     kernel: &std::sync::Arc<K>,
-    cx: &agent_client_protocol::ConnectionTo<Client>,
-    acp_id: &agent_client_protocol::schema::v1::SessionId,
+    cx: &agent_client_protocol::v1::ConnectionTo<Client>,
+    acp_id: &agent_client_protocol::v1::schema::SessionId,
     lf_id: librefang_types::agent::SessionId,
 ) {
     let history = kernel.fetch_session_history(lf_id).await;
     if history.is_empty() {
         return;
     }
-    use agent_client_protocol::schema::v1::{ContentBlock, ContentChunk, TextContent};
+    use agent_client_protocol::v1::schema::{ContentBlock, ContentChunk, TextContent};
     use librefang_types::message::Role;
     let total = history.len();
     // Trim from the front so the user sees the *most recent* turns,
@@ -380,19 +381,19 @@ async fn replay_session_history<K: AcpKernel>(
     for (role, text) in to_replay {
         let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new(text)));
         let update = match role {
-            Role::User => agent_client_protocol::schema::v1::SessionUpdate::UserMessageChunk(chunk),
+            Role::User => agent_client_protocol::v1::schema::SessionUpdate::UserMessageChunk(chunk),
             Role::Assistant => {
-                agent_client_protocol::schema::v1::SessionUpdate::AgentMessageChunk(chunk)
+                agent_client_protocol::v1::schema::SessionUpdate::AgentMessageChunk(chunk)
             }
             // System messages are filtered upstream by `fetch_session_history`,
             // but be defensive — fall back to AgentMessageChunk so a
             // forwarded system message at least shows in the panel.
             Role::System => {
-                agent_client_protocol::schema::v1::SessionUpdate::AgentMessageChunk(chunk)
+                agent_client_protocol::v1::schema::SessionUpdate::AgentMessageChunk(chunk)
             }
         };
         if let Err(e) = cx.send_notification(
-            agent_client_protocol::schema::v1::SessionNotification::new(acp_id.clone(), update),
+            agent_client_protocol::v1::schema::SessionNotification::new(acp_id.clone(), update),
         ) {
             tracing::warn!(error = %e, "ACP session/load: failed to emit history chunk");
             break;

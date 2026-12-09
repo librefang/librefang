@@ -27,6 +27,7 @@ import {
   mediaKeys,
   mcpKeys,
   pluginKeys,
+  contextEngineKeys,
   registryKeys,
   telemetryKeys,
   vaultKeys,
@@ -491,6 +492,13 @@ describe("query key factories", () => {
         ),
       ).toEqual(skillKeys.supportingFiles("demo"));
     });
+
+    it("history is nested under detail so every snapshot-recording write refreshes it", () => {
+      expect(skillKeys.history("demo")).toEqual(["skills", "detail", "demo", "history"]);
+      expect(skillKeys.history("demo").slice(0, skillKeys.detail("demo").length)).toEqual(
+        skillKeys.detail("demo"),
+      );
+    });
   });
 
   describe("runtimeKeys anchoring", () => {
@@ -556,6 +564,27 @@ describe("query key factories", () => {
     });
   });
 
+  describe("contextEngineKeys", () => {
+    it("anchors every route key under contextEngineKeys.all", () => {
+      const prefix = contextEngineKeys.all;
+      expect(contextEngineKeys.all).toEqual(["contextEngine"]);
+      for (const key of [
+        contextEngineKeys.health(),
+        contextEngineKeys.chain(),
+        contextEngineKeys.metrics(),
+        contextEngineKeys.traces(),
+        contextEngineKeys.config(),
+        contextEngineKeys.sandboxPolicy(),
+      ]) {
+        expect(key.slice(0, prefix.length)).toEqual(prefix);
+      }
+      expect(contextEngineKeys.sandboxPolicy()).toEqual([
+        "contextEngine",
+        "sandbox-policy",
+      ]);
+    });
+  });
+
   describe("vaultKeys", () => {
     it("lists and list are prefixed with vaultKeys.all", () => {
       const prefix = vaultKeys.all;
@@ -599,6 +628,7 @@ describe("query key factories", () => {
       mediaKeys,
       mcpKeys,
       pluginKeys,
+      contextEngineKeys,
       configKeys,
       registryKeys,
       telemetryKeys,

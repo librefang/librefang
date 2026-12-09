@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, CreateTerminalRequest, CreateTerminalResponse,
     InitializeRequest, InitializeResponse, LoadSessionRequest, NewSessionRequest,
     NewSessionResponse, PermissionOptionId, PromptRequest, PromptResponse, ReadTextFileRequest,
@@ -22,9 +22,10 @@ use agent_client_protocol::schema::v1::{
     TerminalOutputResponse, TextContent, WaitForTerminalExitRequest, WaitForTerminalExitResponse,
 };
 // `ProtocolVersion` is re-exported at the `schema` root (not under `v1`) in agent-client-protocol 1.x.
-use agent_client_protocol::schema::v1::SessionId as AcpSessionId;
 use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::{ConnectionTo, JsonRpcResponse, Responder, SentRequest};
+use agent_client_protocol::v1::schema::SessionId as AcpSessionId;
+use agent_client_protocol::v1::{ConnectionTo, Responder, SentRequest};
+use agent_client_protocol::JsonRpcResponse;
 use async_trait::async_trait;
 use librefang_acp::TerminalClientHandle;
 use librefang_acp::{AcpKernel, AcpResult, FsClientHandle};
@@ -181,7 +182,7 @@ impl AcpKernel for MockKernel {
     fn register_session_fs(
         &self,
         lf_session_id: LfSessionId,
-        acp_session_id: &agent_client_protocol::schema::v1::SessionId,
+        acp_session_id: &agent_client_protocol::v1::schema::SessionId,
     ) {
         if let Some(handle) = self.fs_client_handle() {
             self.registered_fs
@@ -194,7 +195,7 @@ impl AcpKernel for MockKernel {
     fn register_session_terminal(
         &self,
         lf_session_id: LfSessionId,
-        acp_session_id: &agent_client_protocol::schema::v1::SessionId,
+        acp_session_id: &agent_client_protocol::v1::schema::SessionId,
     ) {
         if let Some(handle) = self.terminal_client_handle() {
             self.registered_terminal
@@ -310,7 +311,7 @@ async fn initialize_and_prompt_emits_text_chunks_and_end_turn() {
                 Arc::new(AsyncMutex::new(Vec::new()));
             let updates_capture = updates.clone();
 
-            let client = agent_client_protocol::Client.builder().on_receive_notification(
+            let client = agent_client_protocol::Client.v1().on_receive_notification(
                 async move |notif: SessionNotification, _cx| {
                     updates_capture.lock().await.push(notif);
                     Ok(())
@@ -388,7 +389,7 @@ async fn prompt_channel_close_without_completion_returns_scrubbed_internal_error
                 .await;
             });
 
-            let client = agent_client_protocol::Client.builder();
+            let client = agent_client_protocol::Client.v1();
             let result = client
                 .connect_with(client_transport, async |cx: ConnectionTo<agent_client_protocol::Agent>| -> Result<(), agent_client_protocol::Error> {
                     let _: InitializeResponse =
@@ -408,7 +409,7 @@ async fn prompt_channel_close_without_completion_returns_scrubbed_internal_error
                     );
                     assert_eq!(
                         error.code,
-                        agent_client_protocol::ErrorCode::InternalError
+                        agent_client_protocol::ErrorCode::INTERNAL_ERROR
                     );
                     assert_eq!(
                         error.data,
@@ -459,7 +460,7 @@ async fn prompt_after_cancel_returns_end_turn() {
                 .await;
             });
 
-            let client = agent_client_protocol::Client.builder();
+            let client = agent_client_protocol::Client.v1();
             let result = client
                 .connect_with(client_transport, async |cx: ConnectionTo<agent_client_protocol::Agent>| -> Result<(), agent_client_protocol::Error> {
                     let _: InitializeResponse =
@@ -530,7 +531,7 @@ async fn cancel_mid_turn_stops_the_kernel_run() {
                 .await;
             });
 
-            let client = agent_client_protocol::Client.builder();
+            let client = agent_client_protocol::Client.v1();
             let result = client
                 .connect_with(client_transport, async |cx: ConnectionTo<agent_client_protocol::Agent>| -> Result<(), agent_client_protocol::Error> {
                     let _: InitializeResponse =
@@ -599,7 +600,7 @@ async fn permission_round_trip_resolves_kernel_approval() {
             });
 
             let client = agent_client_protocol::Client
-                .builder()
+                .v1()
                 .on_receive_request(
                     async move |req: RequestPermissionRequest, responder: Responder<RequestPermissionResponse>, _cx| {
                         // Always pick allow_once — the test asserts the
@@ -705,14 +706,14 @@ async fn unknown_session_id_returns_invalid_params() {
                 .await;
             });
 
-            let client = agent_client_protocol::Client.builder();
+            let client = agent_client_protocol::Client.v1();
             let result = client
                 .connect_with(client_transport, async |cx: ConnectionTo<agent_client_protocol::Agent>| -> Result<(), agent_client_protocol::Error> {
                     let _: InitializeResponse =
                         recv(cx.send_request(InitializeRequest::new(ProtocolVersion::LATEST)))
                             .await?;
 
-                    let bogus = agent_client_protocol::schema::v1::SessionId::new("does-not-exist");
+                    let bogus = agent_client_protocol::v1::schema::SessionId::new("does-not-exist");
                     let prompt_result = recv(cx.send_request(PromptRequest::new(
                         bogus,
                         vec![ContentBlock::Text(TextContent::new("hi"))],
@@ -765,7 +766,7 @@ async fn fs_read_text_file_round_trip() {
             // answer with a canned body when the server asks for it.
             let seen_sids: Arc<std::sync::Mutex<Vec<AcpSessionId>>> = Arc::default();
             let seen_capture = Arc::clone(&seen_sids);
-            let client = agent_client_protocol::Client.builder().on_receive_request(
+            let client = agent_client_protocol::Client.v1().on_receive_request(
                 async move |req: ReadTextFileRequest,
                             responder: Responder<ReadTextFileResponse>,
                             _cx| {
@@ -793,7 +794,7 @@ async fn fs_read_text_file_round_trip() {
                         assert!(handle.capabilities().read_text_file);
                         let content = handle
                             .read_text_file(
-                                agent_client_protocol::schema::v1::SessionId::new("test-session"),
+                                agent_client_protocol::v1::schema::SessionId::new("test-session"),
                                 PathBuf::from("/tmp/hello.txt"),
                                 None,
                                 None,
@@ -880,7 +881,7 @@ async fn terminal_run_command_round_trip() {
                 Arc::clone(&seen_sids),
             );
             let client = agent_client_protocol::Client
-                .builder()
+                .v1()
                 .on_receive_request(
                     async move |req: CreateTerminalRequest,
                                 responder: Responder<CreateTerminalResponse>,
@@ -1025,7 +1026,7 @@ async fn session_load_replays_history_to_client() {
             let updates: Arc<AsyncMutex<Vec<SessionNotification>>> =
                 Arc::new(AsyncMutex::new(Vec::new()));
             let updates_capture = updates.clone();
-            let client = agent_client_protocol::Client.builder().on_receive_notification(
+            let client = agent_client_protocol::Client.v1().on_receive_notification(
                 async move |notif: SessionNotification, _cx| {
                     updates_capture.lock().await.push(notif);
                     Ok(())
@@ -1045,7 +1046,7 @@ async fn session_load_replays_history_to_client() {
                         // SessionState::for_acp_id derives the same
                         // LibreFang session id we'd see across restarts.
                         let session_id =
-                            agent_client_protocol::schema::v1::SessionId::new("reconnecting-session");
+                            agent_client_protocol::v1::schema::SessionId::new("reconnecting-session");
                         let _ = recv(cx.send_request(LoadSessionRequest::new(
                             session_id.clone(),
                             PathBuf::from("/tmp/proj"),
@@ -1131,7 +1132,7 @@ async fn session_resume_does_not_replay_history_to_client() {
             let updates: Arc<AsyncMutex<Vec<SessionNotification>>> =
                 Arc::new(AsyncMutex::new(Vec::new()));
             let updates_capture = updates.clone();
-            let client = agent_client_protocol::Client.builder().on_receive_notification(
+            let client = agent_client_protocol::Client.v1().on_receive_notification(
                 async move |notif: SessionNotification, _cx| {
                     updates_capture.lock().await.push(notif);
                     Ok(())
@@ -1148,7 +1149,7 @@ async fn session_resume_does_not_replay_history_to_client() {
                                 .await?;
 
                         let session_id =
-                            agent_client_protocol::schema::v1::SessionId::new("resuming-session");
+                            agent_client_protocol::v1::schema::SessionId::new("resuming-session");
                         let _: ResumeSessionResponse = recv(cx.send_request(
                             ResumeSessionRequest::new(session_id, PathBuf::from("/tmp/proj")),
                         ))
