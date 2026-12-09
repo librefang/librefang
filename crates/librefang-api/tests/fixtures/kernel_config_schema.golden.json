@@ -77,6 +77,18 @@
         }
       ]
     },
+    "artifacts": {
+      "description": "Session artifact store (content-addressed blobs plus versioned rows).",
+      "default": {
+        "retention_days": 90,
+        "blob_dir": null
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/ArtifactConfig"
+        }
+      ]
+    },
     "audit": {
       "description": "Audit log configuration.",
       "default": {
@@ -1936,6 +1948,27 @@
         "tool_pattern": {
           "description": "Tool name glob pattern (e.g. \"shell_*\", \"file_delete\").",
           "type": "string"
+        }
+      }
+    },
+    "ArtifactConfig": {
+      "description": "Artifact store configuration (exposed in the `[artifacts]` TOML section).\n\nSession artifacts are content-addressed blobs on disk plus a versioned SQLite row per `(session, path)`. Blobs shared by several sessions are stored once, so pruning is driven by rows and only removes blobs no row references any more.",
+      "type": "object",
+      "properties": {
+        "blob_dir": {
+          "description": "Blob storage directory. `None` means `<home_dir>/artifacts`.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retention_days": {
+          "description": "Age in days after which artifacts are pruned (0 = keep everything).",
+          "default": 90,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
         }
       }
     },
@@ -4646,7 +4679,7 @@
           ]
         },
         "taint_policy": {
-          "description": "Fine-grained taint exemptions per tool and per argument path.\n\nWhen `taint_scanning = true` (the default), specific rules can be disabled for known-safe fields here rather than disabling all scanning. When `taint_scanning = false`, this field is ignored.",
+          "description": "Fine-grained taint exemptions per tool and per argument path.\n\nWhen `taint_scanning = true` (the default), specific rules can be disabled for known-safe fields here rather than disabling all scanning.\n\nStill consulted when `taint_scanning = false`: per-path `skip_rules`, a tool `default` of [`McpTaintToolAction::Skip`], and a `default` of [`McpTaintToolAction::Ask`] (which turns the always-on sensitive-key check into an approval request) all apply — only the value-content heuristic is disabled.",
           "anyOf": [
             {
               "$ref": "#/definitions/McpTaintPolicy"
@@ -4657,7 +4690,7 @@
           ]
         },
         "taint_scanning": {
-          "description": "Enable outbound taint scanning for this MCP server (default: true).\n\nSet to `false` to disable the credential/PII content heuristic for trusted local servers (e.g. browser automation, database adapters) whose tool results contain opaque session handles that would otherwise trip the scanner. Key-name blocking remains active regardless.",
+          "description": "Enable outbound taint scanning for this MCP server (default: true).\n\nSet to `false` to disable the credential/PII content heuristic for trusted local servers (e.g. browser automation, database adapters) whose tool results contain opaque session handles that would otherwise trip the scanner. Key-name blocking remains active regardless — though under a tool policy `default` of [`McpTaintToolAction::Ask`] that check returns an approval request instead of a hard block; it is still not bypassed.",
           "default": true,
           "type": "boolean"
         },
@@ -4754,6 +4787,13 @@
           ]
         },
         {
+          "description": "On a rule hit, enqueue a one-shot human approval instead of blocking. The approval is bound to the SHA-256 of the exact serialized arguments and is consumed by the single resumed call, so it authorizes that one call and nothing else. See [`crate::taint::TaintEgressRequest`].\n\nA `[[taint_rules]]` entry with `action = \"block\"` that names the fired rule still wins: an explicit hard block set by the operator is never downgraded to a prompt. `ask` applies to rules that would otherwise be blocked by the default (`scan`) disposition only.",
+          "type": "string",
+          "enum": [
+            "ask"
+          ]
+        },
+        {
           "description": "Bypass scanning entirely for this tool. Even sensitive object keys are allowed through. Use as a tool-level kill switch when a tool's arguments are by-design opaque (browser tab handles, DB session IDs, etc.).",
           "type": "string",
           "enum": [
@@ -4767,7 +4807,7 @@
       "type": "object",
       "properties": {
         "default": {
-          "description": "What to do for argument paths not matched by `paths`. Defaults to [`McpTaintToolAction::Scan`] (current behaviour).\n\nSet to [`McpTaintToolAction::Skip`] to bypass scanning for the whole tool with one line, instead of enumerating every argument path.",
+          "description": "What to do for argument paths not matched by `paths`. Defaults to [`McpTaintToolAction::Scan`] (current behaviour).\n\n- [`McpTaintToolAction::Ask`] — prompt a human once per call instead of hard-blocking; the approval is bound to the exact arguments. - [`McpTaintToolAction::Skip`] — bypass scanning for the whole tool with one line, instead of enumerating every argument path.",
           "default": "scan",
           "allOf": [
             {

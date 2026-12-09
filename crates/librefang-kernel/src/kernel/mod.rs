@@ -1716,12 +1716,33 @@ impl LibreFangKernel {
 //   - `kernel::handles::tool_policy`      — `kernel_handle::ToolPolicy`
 //   - `kernel::handles::api_auth`         — `kernel_handle::ApiAuth`
 //   - `kernel::handles::session_writer`   — `kernel_handle::SessionWriter`
+//   - `kernel::handles::skill_history`    — `kernel_handle::SkillHistory` (#8021)
 //
 // ---- END role-trait impls (#3746) ----
 
 // ---------------------------------------------------------------------------
 // Approval resolution helpers (Step 5)
 // ---------------------------------------------------------------------------
+
+/// Build the terminal (deny / timeout) message for a deferred tool.
+///
+/// When the deferred payload carried a taint-egress marker, the message is the
+/// same redacted taint violation the block path would have surfaced, plus a
+/// machine-readable reason code (`TAINT_APPROVAL_DENIED` /
+/// `TAINT_APPROVAL_TIMEOUT`). Otherwise it is the plain approval message.
+///
+/// Split out as a free function so the deny/timeout reason codes are covered by
+/// a unit test that does not need a booted kernel.
+pub(crate) fn deferred_terminal_message(
+    deferred: &librefang_types::tool::DeferredToolExecution,
+    reason_code: &str,
+    plain: String,
+) -> String {
+    match &deferred.taint_egress {
+        Some(a) => format!("{} ({reason_code})", a.violation),
+        None => plain,
+    }
+}
 
 impl LibreFangKernel {
     /// Render an agent identifier for human-facing messages: `"name" (short-id)`
@@ -1841,15 +1862,23 @@ impl LibreFangKernel {
             },
             ApprovalDecision::Denied => ToolResult::with_status(
                 deferred.tool_use_id.clone(),
-                format!(
-                    "Tool '{}' was denied by human operator.",
-                    deferred.tool_name
+                deferred_terminal_message(
+                    &deferred,
+                    "TAINT_APPROVAL_DENIED",
+                    format!(
+                        "Tool '{}' was denied by human operator.",
+                        deferred.tool_name
+                    ),
                 ),
                 ToolExecutionStatus::Denied,
             ),
             ApprovalDecision::TimedOut => ToolResult::with_status(
                 deferred.tool_use_id.clone(),
-                format!("Tool '{}' approval request expired.", deferred.tool_name),
+                deferred_terminal_message(
+                    &deferred,
+                    "TAINT_APPROVAL_TIMEOUT",
+                    format!("Tool '{}' approval request expired.", deferred.tool_name),
+                ),
                 ToolExecutionStatus::Expired,
             ),
             ApprovalDecision::ModifyAndRetry { feedback } => ToolResult::with_status(
@@ -2163,7 +2192,7 @@ impl LibreFangKernel {
         &self,
         deferred: &librefang_types::tool::DeferredToolExecution,
     ) -> Result<librefang_types::tool::ToolResult, String> {
-        use librefang_runtime::tool_runner::execute_tool_raw;
+        use librefang_runtime::tool_runner::execute_tool_raw_with_taint;
 
         // Build a kernel handle reference so tools can call back into the kernel.
         let kernel_handle: Arc<dyn librefang_runtime::kernel_handle::KernelHandle> =
@@ -2190,11 +2219,12 @@ impl LibreFangKernel {
             &resume_cfg.tts,
         );
 
-        let result = execute_tool_raw(
+        let result = execute_tool_raw_with_taint(
             &deferred.tool_use_id,
             &deferred.tool_name,
             &deferred.input,
             &ctx,
+            deferred.taint_egress.as_ref(),
         )
         .await;
 
