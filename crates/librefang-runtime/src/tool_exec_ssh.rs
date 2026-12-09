@@ -189,12 +189,8 @@ mod transport {
     use super::*;
     use russh::client;
     use russh::client::Handler;
-    // russh-keys was merged into `russh::keys` after 0.50; `ssh_key` is
-    // re-exported there. `load_secret_key` parses PEM / OpenSSH private
-    // keys; `PrivateKeyWithHashAlg` carries the negotiated RSA signature
-    // hash into publickey auth.
-    use russh::keys::ssh_key;
-    use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
+    // russh-keys was merged into `russh::keys` after 0.50. `load_secret_key` parses PEM / OpenSSH private keys; `PrivateKeyWithHashAlg` carries the negotiated RSA signature hash into publickey auth.
+    use russh::keys::{load_secret_key, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::sync::Mutex;
@@ -223,7 +219,7 @@ mod transport {
         pub(super) verdict: Arc<Mutex<Option<HostKeyVerdict>>>,
     }
 
-    // russh 0.61's `client::Handler` is a native async trait
+    // russh's `client::Handler` is a native async trait
     // (`-> impl Future + Send`), not an `#[async_trait]` one, so the impl
     // uses a plain `async fn` rather than the macro.
     impl Handler for PinningHandler {
@@ -231,8 +227,19 @@ mod transport {
 
         async fn check_server_key(
             &mut self,
-            server_key: &ssh_key::PublicKey,
+            server_key: &PublicKeyOrCertificate,
         ) -> Result<bool, Self::Error> {
+            // russh 0.63+ hands the handler either a bare host key or an OpenSSH host certificate.
+            // Pins and known-hosts entries are fingerprints of a bare key, and nothing here validates a certificate's CA chain, so a certificate fails closed instead of being accepted on its embedded key.
+            let server_key = match server_key {
+                PublicKeyOrCertificate::PublicKey { key, .. } => key,
+                PublicKeyOrCertificate::Certificate(_) => {
+                    tracing::error!(
+                        "tool_exec.ssh: server presented a host certificate; only pinned bare host keys are supported"
+                    );
+                    return Ok(false);
+                }
+            };
             // Hash the wire-form public-key bytes ourselves so we control
             // the pin format (hex SHA-256 of the SSH wire blob) — the same
             // bytes `ssh-keygen -l` fingerprints. `to_bytes()` yields the
