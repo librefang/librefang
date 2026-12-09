@@ -21,9 +21,8 @@ spdx = "0.13.5"
 # Kept xtask-local; not promoted to workspace.dependencies because no
 # production crate consumes it. Default features are disabled — we only need
 # the system probe, not disks/networks/processes.
-# Capped at 0.38: the entire sysinfo 0.39.x line requires rustc 1.95, which
-# exceeds this workspace's pinned MSRV (Cargo.toml rust-version = 1.95.0).
-# 0.38.4 needs only rustc 1.88 and exposes the same probe API we use.
+# sysinfo >= 0.39 requires rustc 1.95 (the workspace MSRV, Cargo.toml rust-version = 1.95.0).
+# 0.40 made `System::new_with_specifics` fallible; see `detect_mem_gb` in src/local_check_mode.rs.
 sysinfo = { version = "0.40.3", default-features = false, features = ["system"] }
 librefang-import = { path = "../crates/librefang-import" }
 
