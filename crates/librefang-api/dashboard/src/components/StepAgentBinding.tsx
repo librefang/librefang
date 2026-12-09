@@ -363,11 +363,10 @@ export function StepAgentBinding({
         {t("canvas.session_mode_hint")}
       </p>
 
-      <label className={CANVAS_LABEL_CLASS} htmlFor="step-required-skills">
+      <span className={CANVAS_LABEL_CLASS}>
         {t("canvas.required_skills_label")}
-      </label>
+      </span>
       <MultiSelectCmdk
-        id="step-required-skills"
         ariaLabel={t("canvas.required_skills_label")}
         options={skills}
         value={parseRequiredSkills(value.requiredSkills)}
