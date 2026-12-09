@@ -356,6 +356,7 @@ pub(super) async fn tool_file_read(
     input: &serde_json::Value,
     workspace_root: Option<&Path>,
     additional_roots: &[&Path],
+    available_tools: Option<&[librefang_types::tool::ToolDefinition]>,
 ) -> ToolResult {
     let raw_path = input["path"]
         .as_str()
@@ -413,33 +414,58 @@ pub(super) async fn tool_file_read(
     let size = buf.len();
     String::from_utf8(buf).map_err(|e| ToolError::InvalidParameter {
         name: "path",
-        reason: non_utf8_reason(&resolved, size, &e),
+        reason: non_utf8_reason(&resolved, size, &e, available_tools),
     })
 }
 
 /// Explain a text read that failed on non-UTF-8 bytes.
 ///
-/// The failure is about the *format*, not the path, so the message has to say so and name something that can read the format: `Invalid parameter 'path'` otherwise reads as "this path is unreadable" and the model concludes it has no access at all.
+/// The failure is about the *format*, not the path, so the message has to say so and point at something that can read the format: `Invalid parameter 'path'` otherwise reads as "this path is unreadable" and the model concludes it has no access at all.
+/// A tool is named only when the turn actually has it — `mcp_office_tools_pdf_read` exists only if the operator installed that MCP server under that name, and telling every other agent to call it is the same dead end one step later.
 /// Nothing is decoded here — a PDF or a DOCX is a container, and lossy decoding would hand the model replacement characters as if they were content.
-fn non_utf8_reason(path: &Path, size: usize, err: &std::string::FromUtf8Error) -> String {
+fn non_utf8_reason(
+    path: &Path,
+    size: usize,
+    err: &std::string::FromUtf8Error,
+    available_tools: Option<&[librefang_types::tool::ToolDefinition]>,
+) -> String {
     let ext = path
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let reader = match ext.as_str() {
-        "pdf" => Some("mcp_office_tools_pdf_read"),
-        "doc" | "docx" | "odt" | "rtf" | "ppt" | "pptx" | "epub" => {
-            Some("mcp_office_tools_document_read")
-        }
-        "xls" | "xlsx" | "xlsm" | "ods" => Some("mcp_office_tools_xlsx_read"),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" => {
-            Some("image_analyze or media_describe")
-        }
+    // Candidate readers, most specific first; the fallback is used when none of them is available in this turn.
+    let (candidates, fallback): (&[&str], &str) = match ext.as_str() {
+        "pdf" => (
+            &["mcp_office_tools_pdf_read"],
+            "a PDF is not text — use a PDF or office-document reader if this deployment has one",
+        ),
+        "doc" | "docx" | "odt" | "rtf" | "ppt" | "pptx" | "epub" => (
+            &["mcp_office_tools_document_read"],
+            "an office document is not text — use an office-document reader if this deployment has one",
+        ),
+        "xls" | "xlsx" | "xlsm" | "ods" => (
+            &["mcp_office_tools_xlsx_read"],
+            "a spreadsheet is not text — use a spreadsheet reader if this deployment has one",
+        ),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" => (
+            &["image_analyze", "media_describe"],
+            "an image is not text — use an image-capable tool if this turn has one",
+        ),
         "mp3" | "m4a" | "wav" | "ogg" | "oga" | "opus" | "flac" | "mp4" | "mov" | "mkv"
-        | "webm" => Some("speech_to_text or media_transcribe"),
-        _ => None,
+        | "webm" => (
+            &["speech_to_text", "media_transcribe"],
+            "audio or video is not text — use a transcription tool if this turn has one",
+        ),
+        _ => (
+            &[],
+            "the file looks binary, and no text extractor is known for this extension",
+        ),
     };
+
+    let named_reader = candidates.iter().copied().find(|name| {
+        available_tools.is_some_and(|tools| tools.iter().any(|tool| tool.name == *name))
+    });
 
     let described_as = if ext.is_empty() {
         String::new()
@@ -450,12 +476,14 @@ fn non_utf8_reason(path: &Path, size: usize, err: &std::string::FromUtf8Error) -
         "File '{}' is not UTF-8 text ({described_as}{size} bytes) — this tool reads text only ({err})",
         path.display()
     );
-    match reader {
+    match named_reader {
         Some(reader) => reason.push_str(&format!(
             "; read this format with {reader} instead of file_read"
         )),
-        None => reason
-            .push_str("; the file looks binary, and no text extractor is known for this extension"),
+        None => {
+            reason.push_str("; ");
+            reason.push_str(fallback);
+        }
     }
     reason
 }
@@ -802,7 +830,7 @@ mod toolerror_tests {
 
     #[tokio::test]
     async fn file_read_missing_path_is_missing_parameter() {
-        let r = tool_file_read(&json!({}), None, &[]).await;
+        let r = tool_file_read(&json!({}), None, &[], None).await;
         assert!(matches!(r, Err(ToolError::MissingParameter("path"))));
     }
 
@@ -826,29 +854,63 @@ mod toolerror_tests {
         }
     }
 
-    async fn read_binary_as_text(path: &str, bytes: &[u8]) -> String {
+    fn tool_def(name: &str) -> librefang_types::tool::ToolDefinition {
+        librefang_types::tool::ToolDefinition {
+            name: name.to_string(),
+            description: String::new(),
+            input_schema: json!({"type": "object"}),
+        }
+    }
+
+    async fn read_binary_as_text(
+        path: &str,
+        bytes: &[u8],
+        available: Option<&[librefang_types::tool::ToolDefinition]>,
+    ) -> String {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(path), bytes).unwrap();
-        let r = tool_file_read(&json!({"path": path}), Some(dir.path()), &[]).await;
+        let r = tool_file_read(&json!({"path": path}), Some(dir.path()), &[], available).await;
         r.expect_err("binary content must not decode as text")
             .to_string()
     }
 
     #[tokio::test]
-    async fn binary_read_names_the_reader_for_the_format() {
-        let cases = [
-            ("scan.pdf", b"%PDF-1.4\n\xff\xfe".as_slice(), "pdf_read"),
-            ("report.docx", b"PK\x03\x04\xff".as_slice(), "document_read"),
-            ("sheet.xlsx", b"PK\x03\x04\xfe".as_slice(), "xlsx_read"),
+    async fn binary_read_names_a_reader_that_the_turn_actually_has() {
+        let pdf = [tool_def("mcp_office_tools_pdf_read")];
+        let docx = [tool_def("mcp_office_tools_document_read")];
+        let xlsx = [tool_def("mcp_office_tools_xlsx_read")];
+        let image = [tool_def("image_analyze")];
+        let audio = [tool_def("speech_to_text")];
+
+        let cases: [(&str, &[u8], &[librefang_types::tool::ToolDefinition], &str); 5] = [
+            (
+                "scan.pdf",
+                b"%PDF-1.4\n\xff\xfe",
+                &pdf,
+                "mcp_office_tools_pdf_read",
+            ),
+            (
+                "report.docx",
+                b"PK\x03\x04\xff",
+                &docx,
+                "mcp_office_tools_document_read",
+            ),
+            (
+                "sheet.xlsx",
+                b"PK\x03\x04\xfe",
+                &xlsx,
+                "mcp_office_tools_xlsx_read",
+            ),
             (
                 "photo.png",
-                b"\x89PNG\r\n\x1a\n\xff".as_slice(),
+                b"\x89PNG\r\n\x1a\n\xff",
+                &image,
                 "image_analyze",
             ),
-            ("voice.oga", b"OggS\x00\xff".as_slice(), "speech_to_text"),
+            ("voice.oga", b"OggS\x00\xff", &audio, "speech_to_text"),
         ];
-        for (name, bytes, expected) in cases {
-            let msg = read_binary_as_text(name, bytes).await;
+        for (name, bytes, tools, expected) in cases {
+            let msg = read_binary_as_text(name, bytes, Some(tools)).await;
             assert!(
                 msg.contains("reads text only"),
                 "[{name}] must say the tool is a text reader: {msg}"
@@ -862,17 +924,69 @@ mod toolerror_tests {
     }
 
     #[tokio::test]
+    async fn binary_read_never_names_a_reader_the_turn_does_not_have() {
+        // `mcp_office_tools_pdf_read` exists only where the operator installed
+        // that MCP server. Naming it to everyone else is the same dead end one
+        // step later, so the message has to stay generic.
+        let only_builtins = [tool_def("file_read"), tool_def("web_search")];
+        let cases = [
+            (
+                "scan.pdf",
+                b"%PDF-1.4\n\xff\xfe".as_slice(),
+                "PDF or office-document reader",
+            ),
+            (
+                "report.docx",
+                b"PK\x03\x04\xff".as_slice(),
+                "office-document reader",
+            ),
+            (
+                "sheet.xlsx",
+                b"PK\x03\x04\xfe".as_slice(),
+                "spreadsheet reader",
+            ),
+            (
+                "photo.png",
+                b"\x89PNG\r\n\x1a\n\xff".as_slice(),
+                "image-capable tool",
+            ),
+            (
+                "voice.oga",
+                b"OggS\x00\xff".as_slice(),
+                "transcription tool",
+            ),
+        ];
+        for (name, bytes, expected) in cases {
+            let msg = read_binary_as_text(name, bytes, Some(&only_builtins)).await;
+            assert!(
+                msg.contains(expected),
+                "[{name}] must fall back to the generic wording: {msg}"
+            );
+            assert!(
+                !msg.contains("mcp_office_tools") && !msg.contains("image_analyze"),
+                "[{name}] invented a tool the turn does not have: {msg}"
+            );
+        }
+
+        // No list at all (callers that do not know the turn) must behave the same.
+        let msg = read_binary_as_text("scan.pdf", b"%PDF-1.4\n\xff", None).await;
+        assert!(!msg.contains("mcp_office_tools"), "got: {msg}");
+        assert!(msg.contains("reader"), "got: {msg}");
+    }
+
+    #[tokio::test]
     async fn binary_read_without_a_known_extension_says_binary() {
-        let msg = read_binary_as_text("payload.bin", b"\x00\x01\xff\xfe").await;
+        let msg = read_binary_as_text("payload.bin", b"\x00\x01\xff\xfe", None).await;
         assert!(msg.contains("looks binary"), "got: {msg}");
         assert!(!msg.contains("mcp_office_tools"), "got: {msg}");
+        assert!(!msg.contains("image_analyze"), "got: {msg}");
     }
 
     #[tokio::test]
     async fn utf8_files_still_read_unchanged() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("note.md"), "обычный текст\n").unwrap();
-        let out = tool_file_read(&json!({"path": "note.md"}), Some(dir.path()), &[])
+        let out = tool_file_read(&json!({"path": "note.md"}), Some(dir.path()), &[], None)
             .await
             .expect("a UTF-8 file reads");
         assert_eq!(out, "обычный текст\n");
@@ -956,6 +1070,7 @@ mod toolerror_tests {
             &json!({"path": "pipe", "max_bytes": 1024}),
             Some(dir.path()),
             &[],
+            None,
         )
         .await;
         writer.join().unwrap();
@@ -979,6 +1094,7 @@ mod toolerror_tests {
             &json!({"path": "a.txt", "max_bytes": 5}),
             Some(dir.path()),
             &[],
+            None,
         )
         .await
         .unwrap();
