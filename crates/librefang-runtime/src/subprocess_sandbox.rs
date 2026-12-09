@@ -2718,6 +2718,7 @@ mod tests {
             workspace_root: None,
             force_human: false,
             session_id: None,
+            taint_egress: None,
         };
 
         // Cross the restart boundary: persist and reload.

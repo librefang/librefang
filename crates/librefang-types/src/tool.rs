@@ -206,6 +206,13 @@ pub struct DeferredToolExecution {
     ///    routing on resume, which is the historical behaviour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<crate::agent::SessionId>,
+    /// One-shot taint-egress approval attached to this deferred call, set
+    /// when the call was routed through the `ask` taint policy action. The
+    /// resumed call carries the [`crate::taint::TaintEgressApproval`] back
+    /// into the MCP scanner, which lets the exact-argument call through once
+    /// and re-prompts if the arguments changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taint_egress: Option<crate::taint::TaintEgressApproval>,
 }
 
 #[inline]
@@ -1464,6 +1471,7 @@ mod tests {
             workspace_root: Some(std::path::PathBuf::from("/tmp")),
             force_human: false,
             session_id: None,
+            taint_egress: None,
         };
         let json = serde_json::to_string(&deferred).unwrap();
         let deserialized: DeferredToolExecution = serde_json::from_str(&json).unwrap();
