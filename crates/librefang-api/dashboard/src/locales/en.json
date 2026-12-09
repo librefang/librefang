@@ -4900,6 +4900,7 @@
       "title": "Engine Configuration",
       "engine": "Engine",
       "plugin": "Plugin",
+      "hooks_from_plugin": "Hook settings come from the active plugin's manifest; see the Sandbox card for its values.",
       "timeout": "Hook timeout",
       "on_failure": "On hook failure",
       "max_retries": "Max retries",

@@ -308,12 +308,10 @@ describe("ContextEnginePage", () => {
     expect(within(rows[0]).getByText(longInput)).toBeInTheDocument();
   });
 
-  it("renders the read-only configuration summary", async () => {
+  it("renders the read-only configuration summary for manual hooks", async () => {
     configMock.mockResolvedValue({
       ...defaultConfig,
       engine: "scriptable",
-      plugin: "unused-single-plugin",
-      plugin_stack: ["policy-plugin", "recall-plugin"],
       hook_timeout_secs: 45,
       on_hook_failure: "abort",
       max_retries: 2,
@@ -329,8 +327,7 @@ describe("ContextEnginePage", () => {
 
     const card = await screen.findByTestId("context-engine-config");
     expect(within(card).getByText("scriptable")).toBeInTheDocument();
-    expect(within(card).getByText("policy-plugin, recall-plugin")).toBeInTheDocument();
-    expect(within(card).queryByText("unused-single-plugin")).toBeNull();
+    expect(within(card).queryByTestId("context-engine-hooks-from-plugin")).toBeNull();
     expect(within(card).getByText("45s")).toBeInTheDocument();
     expect(within(card).getByText("abort")).toBeInTheDocument();
     expect(within(card).getByText("2")).toBeInTheDocument();
@@ -343,10 +340,40 @@ describe("ContextEnginePage", () => {
     expect(within(card).getByText("Official")).toBeInTheDocument();
   });
 
-  it("marks the runtime default when the hook timeout is null", async () => {
+  it("shows a two-entry stack and defers hook settings to the plugin manifests", async () => {
+    configMock.mockResolvedValue({
+      ...defaultConfig,
+      engine: "scriptable",
+      plugin: "unused-single-plugin",
+      plugin_stack: ["policy-plugin", "recall-plugin"],
+      hook_timeout_secs: 45,
+    });
+    renderPage();
+
+    const card = await screen.findByTestId("context-engine-config");
+    expect(within(card).getByText("policy-plugin, recall-plugin")).toBeInTheDocument();
+    expect(within(card).queryByText("unused-single-plugin")).toBeNull();
+    expect(within(card).getByTestId("context-engine-hooks-from-plugin")).toBeInTheDocument();
+    expect(within(card).queryByText("45s")).toBeNull();
+  });
+
+  it("names `plugin` when the stack has a single entry, as the runtime does", async () => {
     configMock.mockResolvedValue({
       ...defaultConfig,
       plugin: "policy-plugin",
+      plugin_stack: ["lonely-plugin"],
+    });
+    renderPage();
+
+    const card = await screen.findByTestId("context-engine-config");
+    expect(within(card).getByText("policy-plugin")).toBeInTheDocument();
+    expect(within(card).queryByText("lonely-plugin")).toBeNull();
+    expect(within(card).getByTestId("context-engine-hooks-from-plugin")).toBeInTheDocument();
+  });
+
+  it("marks the runtime default when the hook timeout is null", async () => {
+    configMock.mockResolvedValue({
+      ...defaultConfig,
       hook_timeout_secs: null,
     });
     renderPage();
@@ -354,7 +381,6 @@ describe("ContextEnginePage", () => {
     const card = await screen.findByTestId("context-engine-config");
     expect(within(card).getByText("30s")).toBeInTheDocument();
     expect(within(card).getByText("context_engine.chain.mode_default")).toBeInTheDocument();
-    expect(within(card).getByText("policy-plugin")).toBeInTheDocument();
   });
 
   it("renders the no-engine state when the sandbox policy returns 204", async () => {

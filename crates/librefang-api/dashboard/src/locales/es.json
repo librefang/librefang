@@ -4906,6 +4906,7 @@
       "title": "Configuración del motor",
       "engine": "Motor",
       "plugin": "Plugin",
+      "hooks_from_plugin": "La configuración de hooks proviene del manifiesto del plugin activo; consulta la tarjeta Sandbox para ver sus valores.",
       "timeout": "Tiempo límite de gancho",
       "on_failure": "Si falla un gancho",
       "max_retries": "Reintentos máximos",

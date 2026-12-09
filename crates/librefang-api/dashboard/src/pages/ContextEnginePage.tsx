@@ -405,12 +405,14 @@ function TracesCard() {
 
 function ConfigCard({ config }: { config: ContextEngineConfigSnapshot }) {
   const { t } = useTranslation();
-  // The runtime runs the stack when one is configured; `plugin` would name a
-  // plugin that is not in the active chain.
+  // The runtime only runs the stack when it has two or more entries (`build_context_engine`); a one-entry stack falls through to `plugin`.
   const stack = config.plugin_stack ?? [];
-  const plugins = stack.length > 0
+  const stackActive = stack.length >= 2;
+  const plugins = stackActive
     ? stack.join(", ")
     : (config.plugin ?? t("common.none"));
+  // With a plugin or stack active, the runtime takes every hook setting from the plugin manifest, so the `[context_engine.hooks]` values below would not be the ones in effect.
+  const pluginActive = stackActive || Boolean(config.plugin);
 
   return (
     <Card padding="lg" data-testid="context-engine-config">
@@ -421,45 +423,53 @@ function ConfigCard({ config }: { config: ContextEngineConfigSnapshot }) {
       <div className="grid gap-x-8 md:grid-cols-2">
         <ValueRow label={t("context_engine.config.engine")} mono>{config.engine}</ValueRow>
         <ValueRow label={t("context_engine.config.plugin")} mono>{plugins}</ValueRow>
-        <ValueRow label={t("context_engine.config.timeout")}>
-          {config.hook_timeout_secs === null ? (
-            <span className="flex items-center justify-end gap-1.5">
-              30s <Badge variant="default">{t("context_engine.chain.mode_default")}</Badge>
-            </span>
-          ) : (
-            `${config.hook_timeout_secs}s`
-          )}
-        </ValueRow>
-        <ValueRow label={t("context_engine.config.on_failure")}>{config.on_hook_failure}</ValueRow>
-        <ValueRow label={t("context_engine.config.max_retries")}>{config.max_retries}</ValueRow>
-        <ValueRow label={t("context_engine.config.retry_delay")}>{config.retry_delay_ms} ms</ValueRow>
-        <ValueRow label={t("context_engine.config.hook_cache_ttl")}>
-          {config.hook_cache_ttl_secs ? `${config.hook_cache_ttl_secs}s` : t("common.none")}
-        </ValueRow>
-        <ValueRow label={t("context_engine.config.assemble_cache_ttl")}>
-          {config.assemble_cache_ttl_secs ? `${config.assemble_cache_ttl_secs}s` : t("common.none")}
-        </ValueRow>
-        <ValueRow label={t("context_engine.config.compact_cache_ttl")}>
-          {config.compact_cache_ttl_secs ? `${config.compact_cache_ttl_secs}s` : t("common.none")}
-        </ValueRow>
-        <ValueRow label={t("context_engine.config.allow_network")}>
-          <Badge variant={config.allow_network ? "success" : "default"}>
-            {config.allow_network ? t("runtime.enabled") : t("runtime.disabled")}
-          </Badge>
-        </ValueRow>
-        <ValueRow label={t("context_engine.config.allow_filesystem")}>
-          <Badge variant={config.allow_filesystem ? "success" : "default"}>
-            {config.allow_filesystem ? t("runtime.enabled") : t("runtime.disabled")}
-          </Badge>
-        </ValueRow>
-        <ValueRow label={t("context_engine.config.max_memory")}>
-          {config.max_memory_mb ? `${config.max_memory_mb} MB` : t("context_engine.sandbox.unlimited")}
-        </ValueRow>
-        <ValueRow label={t("context_engine.config.circuit_breaker")}>
-          {config.circuit_breaker
-            ? `${config.circuit_breaker.max_failures} / ${config.circuit_breaker.reset_secs}s`
-            : t("common.none")}
-        </ValueRow>
+        {pluginActive ? (
+          <p className="py-1.5 text-xs text-text-dim md:col-span-2" data-testid="context-engine-hooks-from-plugin">
+            {t("context_engine.config.hooks_from_plugin")}
+          </p>
+        ) : (
+          <>
+          <ValueRow label={t("context_engine.config.timeout")}>
+            {config.hook_timeout_secs === null ? (
+              <span className="flex items-center justify-end gap-1.5">
+                30s <Badge variant="default">{t("context_engine.chain.mode_default")}</Badge>
+              </span>
+            ) : (
+              `${config.hook_timeout_secs}s`
+            )}
+          </ValueRow>
+          <ValueRow label={t("context_engine.config.on_failure")}>{config.on_hook_failure}</ValueRow>
+          <ValueRow label={t("context_engine.config.max_retries")}>{config.max_retries}</ValueRow>
+          <ValueRow label={t("context_engine.config.retry_delay")}>{config.retry_delay_ms} ms</ValueRow>
+          <ValueRow label={t("context_engine.config.hook_cache_ttl")}>
+            {config.hook_cache_ttl_secs ? `${config.hook_cache_ttl_secs}s` : t("common.none")}
+          </ValueRow>
+          <ValueRow label={t("context_engine.config.assemble_cache_ttl")}>
+            {config.assemble_cache_ttl_secs ? `${config.assemble_cache_ttl_secs}s` : t("common.none")}
+          </ValueRow>
+          <ValueRow label={t("context_engine.config.compact_cache_ttl")}>
+            {config.compact_cache_ttl_secs ? `${config.compact_cache_ttl_secs}s` : t("common.none")}
+          </ValueRow>
+          <ValueRow label={t("context_engine.config.allow_network")}>
+            <Badge variant={config.allow_network ? "success" : "default"}>
+              {config.allow_network ? t("runtime.enabled") : t("runtime.disabled")}
+            </Badge>
+          </ValueRow>
+          <ValueRow label={t("context_engine.config.allow_filesystem")}>
+            <Badge variant={config.allow_filesystem ? "success" : "default"}>
+              {config.allow_filesystem ? t("runtime.enabled") : t("runtime.disabled")}
+            </Badge>
+          </ValueRow>
+          <ValueRow label={t("context_engine.config.max_memory")}>
+            {config.max_memory_mb ? `${config.max_memory_mb} MB` : t("context_engine.sandbox.unlimited")}
+          </ValueRow>
+          <ValueRow label={t("context_engine.config.circuit_breaker")}>
+            {config.circuit_breaker
+              ? `${config.circuit_breaker.max_failures} / ${config.circuit_breaker.reset_secs}s`
+              : t("common.none")}
+          </ValueRow>
+          </>
+        )}
         <ValueRow label={t("context_engine.config.registries")}>
           {config.registries.length > 0
             ? config.registries.map((registry) => registry.name).join(", ")

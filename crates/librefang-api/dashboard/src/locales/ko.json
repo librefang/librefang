@@ -4895,6 +4895,7 @@
       "title": "엔진 구성",
       "engine": "엔진",
       "plugin": "플러그인",
+      "hooks_from_plugin": "훅 설정은 활성 플러그인의 매니페스트에서 가져옵니다. 값은 샌드박스 카드를 참조하세요.",
       "timeout": "훅 제한 시간",
       "on_failure": "훅 실패 시",
       "max_retries": "최대 재시도",

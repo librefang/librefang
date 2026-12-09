@@ -4898,6 +4898,7 @@
       "title": "引擎配置",
       "engine": "引擎",
       "plugin": "插件",
+      "hooks_from_plugin": "钩子设置来自当前插件的清单；具体值请查看沙箱卡片。",
       "timeout": "钩子超时",
       "on_failure": "钩子失败时",
       "max_retries": "最大重试次数",

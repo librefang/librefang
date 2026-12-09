@@ -4920,6 +4920,7 @@
       "title": "Konfiguracja silnika",
       "engine": "Silnik",
       "plugin": "Wtyczka",
+      "hooks_from_plugin": "Ustawienia hooków pochodzą z manifestu aktywnej wtyczki; ich wartości znajdziesz na karcie Piaskownica.",
       "timeout": "Limit czasu hooka",
       "on_failure": "Przy błędzie hooka",
       "max_retries": "Maks. ponowień",
