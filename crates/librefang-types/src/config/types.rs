@@ -769,9 +769,7 @@ pub enum SearchProvider {
     DuckDuckGo,
     /// SearXNG self-hosted search (no API key needed).
     Searxng,
-    /// Auto-select based on available API keys
-    /// (Tavily → Brave → Jina → Keenable → Perplexity → Searxng → DuckDuckGo;
-    /// Keenable only when its API key is set).
+    /// Auto-select based on available API keys (Tavily → Brave → Jina → Keenable → Perplexity → Searxng → DuckDuckGo; Keenable only when its API key is set).
     #[default]
     Auto,
 }
@@ -899,8 +897,7 @@ impl Default for PerplexitySearchConfig {
 
 /// Keenable Search API configuration.
 ///
-/// Keenable works without an API key through its public endpoint; when the
-/// env var named by `api_key_env` is set, the keyed endpoint is used instead.
+/// Keenable works without an API key through its public endpoint; when the env var named by `api_key_env` is set, the keyed endpoint is used instead.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct KeenableSearchConfig {

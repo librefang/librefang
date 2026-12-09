@@ -351,8 +351,8 @@ impl WebSearchEngine {
         Ok(wrap_external_content("tavily-search", &output))
     }
 
-    /// Search via Keenable. Uses the keyed endpoint when the API key env var is
-    /// set, otherwise Keenable's key-free public endpoint.
+    /// Search via Keenable.
+    /// Uses the keyed endpoint when the API key env var is set, otherwise Keenable's key-free public endpoint.
     async fn search_keenable(&self, query: &str, max_results: usize) -> Result<String, ToolError> {
         let api_key = resolve_api_key(&self.config.keenable.api_key_env);
         let resp = keenable_request(
@@ -902,8 +902,7 @@ fn resolve_api_key(env_var: &str) -> Option<Zeroizing<String>> {
 /// App name sent to Keenable's key-free endpoint.
 const KEENABLE_APP_TITLE: &str = "LibreFang";
 
-/// Builds a Keenable search request: keyed `/v1/search` with `X-API-Key`, or
-/// the key-free `/v1/search/public` with `X-Keenable-Title`.
+/// Builds a Keenable search request: keyed `/v1/search` with `X-API-Key`, or the key-free `/v1/search/public` with `X-Keenable-Title`.
 fn keenable_request(
     client: &reqwest::Client,
     api_key: Option<&str>,
@@ -922,8 +921,8 @@ fn keenable_request(
     req.json(&body)
 }
 
-/// Formats Keenable results; `None` when there are none. `description` is
-/// often empty, so the `snippet` excerpt is preferred.
+/// Formats Keenable results; `None` when there are none.
+/// `description` is often empty, so the `snippet` excerpt is preferred.
 fn format_keenable_results(
     query: &str,
     data: &serde_json::Value,
