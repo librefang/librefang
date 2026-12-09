@@ -15,12 +15,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     PermissionOption, PermissionOptionKind, RequestPermissionOutcome, RequestPermissionRequest,
     RequestPermissionResponse, ToolCallId, ToolCallUpdate, ToolCallUpdateFields,
 };
+use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::Client;
-use agent_client_protocol::ConnectionTo;
 use librefang_types::agent::SessionId as LfSessionId;
 use librefang_types::approval::{ApprovalDecision, ApprovalEvent, ApprovalRequest};
 use tokio::sync::broadcast;
@@ -342,7 +342,7 @@ fn is_high_risk_tool(tool: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_client_protocol::schema::v1::{PermissionOptionId, SelectedPermissionOutcome};
+    use agent_client_protocol::v1::schema::{PermissionOptionId, SelectedPermissionOutcome};
     use async_trait::async_trait;
     use librefang_llm_driver::StreamEvent;
     use librefang_types::agent::AgentId;
