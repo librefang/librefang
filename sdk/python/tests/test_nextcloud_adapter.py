@@ -1108,9 +1108,7 @@ def test_on_send_non_text_content_fails_loudly(monkeypatch):
         user={"platform_id": "ROOM1"},
     )))
     parsed = dict(urllib.parse.parse_qsl(fake.calls[0]["body_raw"]))
-    assert parsed["message"] == (
-        "[clawbster: outbound media failed — unsupported content shape]"
-    )
+    assert parsed["message"] == nc.MEDIA_FAILURE_NOTICE
     assert "(Unsupported content type)" not in parsed["message"]
 
 
@@ -1897,6 +1895,17 @@ def test_poll_once_rejected_media_still_advances_watermark(monkeypatch):
 # ---- on_send: Phase 2 outbound media (upload + share) ------------
 
 
+def _media_adapter(monkeypatch, **env):
+    """An adapter ready for outbound media tests that are not about the
+    upload-dir MKCOL or the unique stored name: the upload dir counts as
+    created and the stored name is the display name."""
+    a = _adapter(**env)
+    a.own_user_id = "librefang-bot"
+    a._upload_dir_ready = True
+    monkeypatch.setattr(nc, "_stored_filename", lambda name: name)
+    return a
+
+
 def _media_ok_ocs():
     return {"ocs": {"meta": {"status": "ok"}, "data": {}}}
 
@@ -1921,8 +1930,7 @@ def test_on_send_file_data_uploads_then_shares(monkeypatch):
     are ALL strings — the rich-object validator rejects non-string
     values). The daemon's JSON flattening of the content into `text`
     must NOT be posted as a caption."""
-    a = _adapter()
-    a.own_user_id = "librefang-bot"
+    a = _media_adapter(monkeypatch)
     fake = _FakeUrlopen([
         (201, b"", {"OC-FileId": "12345"}),
         (201, _media_ok_ocs()),
@@ -1967,8 +1975,7 @@ def test_on_send_file_data_caption_after_share(monkeypatch):
     """A caption riding with the media (text that is NOT the JSON
     flattening of the content object) rides in the share's metaData
     AND is delivered as a separate text message AFTER the share."""
-    a = _adapter()
-    a.own_user_id = "librefang-bot"
+    a = _media_adapter(monkeypatch)
     fake = _FakeUrlopen([
         (201, b"", {"OC-FileId": "12345"}),
         (201, _media_ok_ocs()),
@@ -2009,9 +2016,7 @@ def test_on_send_file_data_malformed_rejected_loudly(monkeypatch):
     call = fake.calls[0]
     assert "remote.php/dav" not in call["url"]
     parsed = dict(urllib.parse.parse_qsl(call["body_raw"]))
-    assert parsed["message"] == (
-        "[clawbster: outbound media failed — malformed byte array]"
-    )
+    assert parsed["message"] == nc.MEDIA_FAILURE_NOTICE
     assert "(Unsupported content type)" not in parsed["message"]
 
 
@@ -2034,9 +2039,7 @@ def test_on_send_file_data_bool_in_array_rejected(monkeypatch):
     assert len(fake.calls) == 1
     assert "remote.php/dav" not in fake.calls[0]["url"]
     parsed = dict(urllib.parse.parse_qsl(fake.calls[0]["body_raw"]))
-    assert parsed["message"] == (
-        "[clawbster: outbound media failed — malformed byte array]"
-    )
+    assert parsed["message"] == nc.MEDIA_FAILURE_NOTICE
 
 
 def test_on_send_file_data_above_cap_rejected_before_http(monkeypatch):
@@ -2058,10 +2061,7 @@ def test_on_send_file_data_above_cap_rejected_before_http(monkeypatch):
     assert len(fake.calls) == 1
     assert "remote.php/dav" not in fake.calls[0]["url"]
     parsed = dict(urllib.parse.parse_qsl(fake.calls[0]["body_raw"]))
-    assert parsed["message"] == (
-        f"[clawbster: outbound media failed — payload above "
-        f"{nc.MAX_UPLOAD_BYTES}-byte upload limit]"
-    )
+    assert parsed["message"] == nc.MEDIA_FAILURE_NOTICE
 
 
 def test_on_send_file_data_oc_fileid_padded_instance_suffix(monkeypatch):
@@ -2069,8 +2069,7 @@ def test_on_send_file_data_oc_fileid_padded_instance_suffix(monkeypatch):
     zero-padded numeric id + 'oc' + instance id, e.g.
     '02861982octccaigsouv' → numeric 2861982. The share must be
     posted with the unpadded numeric id and NO PROPFIND fallback."""
-    a = _adapter()
-    a.own_user_id = "librefang-bot"
+    a = _media_adapter(monkeypatch)
     fake = _FakeUrlopen([
         (201, b"", {"OC-FileId": "02861982octccaigsouv"}),
         (201, _media_ok_ocs()),
@@ -2096,8 +2095,7 @@ def test_on_send_file_data_oc_fileid_unparseable_propfind_fallback(monkeypatch):
     """Header present but unparseable → PROPFIND oc:fileid on the
     uploaded path (Depth 0) resolves the numeric id → share still
     posted."""
-    a = _adapter()
-    a.own_user_id = "librefang-bot"
+    a = _media_adapter(monkeypatch)
     propfind_xml = (
         '<?xml version="1.0"?>'
         '<d:multistatus xmlns:d="DAV:" '
@@ -2137,8 +2135,7 @@ def test_on_send_file_data_file_id_unresolvable_no_share(monkeypatch):
     """PUT succeeds but the OC-FileId header is missing AND the
     PROPFIND fallback fails (404 — no DAV entry) → failure path:
     no share POST, loud notice instead."""
-    a = _adapter()
-    a.own_user_id = "librefang-bot"
+    a = _media_adapter(monkeypatch)
     fake = _FakeUrlopen([
         (201, b"", {}),  # PUT ok but no OC-FileId header
         (404, '<?xml version="1.0" encoding="utf-8"?><d:error xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns"><s:exception>Sabre\\DAV\\Exception\\NotFound</s:exception></d:error>', {}),  # PROPFIND fallback fails
@@ -2151,18 +2148,13 @@ def test_on_send_file_data_file_id_unresolvable_no_share(monkeypatch):
     assert fake.calls[1]["method"] == "PROPFIND"
     assert "/share" not in fake.calls[2]["url"]
     parsed = dict(urllib.parse.parse_qsl(fake.calls[2]["body_raw"]))
-    assert parsed["message"] == (
-        "[clawbster: outbound media failed — file id unresolvable: "
-        "OC-FileId header None, DAV PROPFIND oc:fileid fallback "
-        "failed]"
-    )
+    assert parsed["message"] == nc.MEDIA_FAILURE_NOTICE
 
 
 def test_on_send_file_data_dav_put_error_no_share(monkeypatch):
     """DAV PUT fails (409) → failure path: no share POST, loud
     notice carrying the status."""
-    a = _adapter()
-    a.own_user_id = "librefang-bot"
+    a = _media_adapter(monkeypatch)
     fake = _FakeUrlopen([
         (409, "conflict"),
         (201, _media_ok_ocs()),
@@ -2173,9 +2165,7 @@ def test_on_send_file_data_dav_put_error_no_share(monkeypatch):
     assert len(fake.calls) == 2
     assert "/share" not in fake.calls[1]["url"]
     parsed = dict(urllib.parse.parse_qsl(fake.calls[1]["body_raw"]))
-    assert parsed["message"].startswith(
-        "[clawbster: outbound media failed — DAV PUT error 409"
-    )
+    assert parsed["message"] == nc.MEDIA_FAILURE_NOTICE
 
 
 def test_on_send_file_url_not_implemented_notice(monkeypatch):
@@ -2199,7 +2189,7 @@ def test_on_send_file_url_not_implemented_notice(monkeypatch):
     assert "/share" not in call["url"]
     parsed = dict(urllib.parse.parse_qsl(call["body_raw"]))
     assert parsed["message"] == (
-        "[clawbster: outbound media by URL is not implemented yet]"
+        "[outbound media by URL is not implemented yet]"
     )
     assert "(Unsupported content type)" not in parsed["message"]
 
@@ -2219,17 +2209,14 @@ def test_on_send_unknown_content_shape_fails_loudly(monkeypatch):
     )))
     assert len(fake.calls) == 1
     parsed = dict(urllib.parse.parse_qsl(fake.calls[0]["body_raw"]))
-    assert parsed["message"] == (
-        "[clawbster: outbound media failed — unsupported content shape]"
-    )
+    assert parsed["message"] == nc.MEDIA_FAILURE_NOTICE
     assert "(Unsupported content type)" not in parsed["message"]
 
 
 def test_on_send_file_data_mime_fallback_octet_stream(monkeypatch):
     """Missing / non-string mime_type → Content-Type falls back to
     application/octet-stream on the DAV PUT."""
-    a = _adapter()
-    a.own_user_id = "librefang-bot"
+    a = _media_adapter(monkeypatch)
     fake = _FakeUrlopen([
         (201, b"", {"OC-FileId": "7"}),
         (201, _media_ok_ocs()),
@@ -2260,17 +2247,13 @@ def test_on_send_file_data_no_own_user_fails(monkeypatch):
     assert len(fake.calls) == 1
     assert "remote.php/dav" not in fake.calls[0]["url"]
     parsed = dict(urllib.parse.parse_qsl(fake.calls[0]["body_raw"]))
-    assert parsed["message"] == (
-        "[clawbster: outbound media failed — "
-        "own user id unknown (credential discovery failed)]"
-    )
+    assert parsed["message"] == nc.MEDIA_FAILURE_NOTICE
 
 
 def test_on_send_file_data_filename_sanitised(monkeypatch):
     """A path-y / NUL-laden filename is sanitised to its basename
     before it reaches the DAV URI (no smuggled URI segments)."""
-    a = _adapter()
-    a.own_user_id = "librefang-bot"
+    a = _media_adapter(monkeypatch)
     fake = _FakeUrlopen([
         (201, b"", {"OC-FileId": "9"}),
         (201, _media_ok_ocs()),
@@ -2294,3 +2277,81 @@ def test_on_send_file_data_filename_sanitised(monkeypatch):
     meta = json.loads(form["metaData"])
     assert meta["name"] == "passwd.png"
     assert meta["path"] == "LibreFang/passwd.png"
+
+
+def test_on_send_file_data_creates_upload_dir_once(monkeypatch):
+    """A fresh bot account has no upload folder, and WebDAV refuses a PUT
+    into a missing collection. Each segment of the upload dir is created
+    with MKCOL before the first PUT (405 = already exists), and only once
+    per adapter."""
+    a = _adapter(NEXTCLOUD_MEDIA_UPLOAD_DIR="Bots/LibreFang")
+    a.own_user_id = "librefang-bot"
+    monkeypatch.setattr(nc, "_stored_filename", lambda name: name)
+    fake = _FakeUrlopen([
+        (405, b"", {}),  # MKCOL Bots — already exists
+        (201, b"", {}),  # MKCOL Bots/LibreFang — created
+        (201, b"", {"OC-FileId": "1"}),
+        (201, _media_ok_ocs()),
+        (201, b"", {"OC-FileId": "2"}),
+        (201, _media_ok_ocs()),
+    ])
+    monkeypatch.setattr(nc.urllib.request, "urlopen", fake)
+    import asyncio as _asyncio
+    _asyncio.run(a.on_send(_file_data_cmd(list(b"PNGDATA"))))
+    _asyncio.run(a.on_send(_file_data_cmd(list(b"PNGDATA"))))
+    methods = [c["method"] for c in fake.calls]
+    assert methods == ["MKCOL", "MKCOL", "PUT", "POST", "PUT", "POST"]
+    base = "https://cloud.example.com/remote.php/dav/files/librefang-bot"
+    assert fake.calls[0]["url"] == f"{base}/Bots"
+    assert fake.calls[1]["url"] == f"{base}/Bots/LibreFang"
+    # Nested dir: separators survive, each segment encoded on its own.
+    assert fake.calls[2]["url"] == f"{base}/Bots/LibreFang/photo.png"
+    form = dict(urllib.parse.parse_qsl(fake.calls[3]["body_raw"]))
+    assert json.loads(form["metaData"])["path"] == "Bots/LibreFang/photo.png"
+
+
+def test_on_send_file_data_upload_dir_failure_is_loud(monkeypatch):
+    """A MKCOL that fails for any reason other than "exists" stops the
+    send before the PUT, with the neutral notice in the room."""
+    a = _adapter()
+    a.own_user_id = "librefang-bot"
+    fake = _FakeUrlopen([
+        (403, "forbidden"),
+        (201, _media_ok_ocs()),
+    ])
+    monkeypatch.setattr(nc.urllib.request, "urlopen", fake)
+    import asyncio as _asyncio
+    _asyncio.run(a.on_send(_file_data_cmd(list(b"PNGDATA"))))
+    assert [c["method"] for c in fake.calls] == ["MKCOL", "POST"]
+    parsed = dict(urllib.parse.parse_qsl(fake.calls[1]["body_raw"]))
+    assert parsed["message"] == nc.MEDIA_FAILURE_NOTICE
+    assert a._upload_dir_ready is False
+
+
+def test_on_send_file_data_same_filename_gets_distinct_stored_names(monkeypatch):
+    """Two sends of the same filename must not overwrite each other: the
+    stored DAV name is unique, while the share keeps the original as its
+    display name."""
+    a = _adapter()
+    a.own_user_id = "librefang-bot"
+    a._upload_dir_ready = True
+    fake = _FakeUrlopen([
+        (201, b"", {"OC-FileId": "1"}),
+        (201, _media_ok_ocs()),
+        (201, b"", {"OC-FileId": "2"}),
+        (201, _media_ok_ocs()),
+    ])
+    monkeypatch.setattr(nc.urllib.request, "urlopen", fake)
+    import asyncio as _asyncio
+    _asyncio.run(a.on_send(_file_data_cmd(list(b"ONE"), filename="chart.png")))
+    _asyncio.run(a.on_send(_file_data_cmd(list(b"TWO"), filename="chart.png")))
+    put_urls = [c["url"] for c in fake.calls if c["method"] == "PUT"]
+    assert len(put_urls) == 2 and put_urls[0] != put_urls[1]
+    assert all(u.endswith("-chart.png") for u in put_urls)
+    metas = [
+        json.loads(dict(urllib.parse.parse_qsl(c["body_raw"]))["metaData"])
+        for c in fake.calls if c["url"].endswith("/share")
+    ]
+    assert [m["name"] for m in metas] == ["chart.png", "chart.png"]
+    assert metas[0]["path"] != metas[1]["path"]
+    assert all(m["path"].startswith("LibreFang/") for m in metas)

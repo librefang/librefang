@@ -89,8 +89,9 @@ host — the URL is always built from ``server_url``, never
 member-chosen). Gated by ``NEXTCLOUD_MEDIA_MAX_BYTES`` (0 = off)
 and ``NEXTCLOUD_MEDIA_MIME_ALLOWLIST``; rejected files drop the
 message rather than emitting the bare ``{file}`` placeholder as
-text. ``NEXTCLOUD_MEDIA_UPLOAD_DIR`` is parsed + validated now for
-Phase 2 (outbound media) but unused yet.
+text. Outbound media (Phase 2): structured ``FileData`` sends are
+uploaded to ``NEXTCLOUD_MEDIA_UPLOAD_DIR`` in the bot's DAV files
+namespace and shared into the room via the chat ``/share`` endpoint.
 
 Stdlib-only (the SDK has zero runtime deps): HTTP via
 ``urllib.request``, polling on a worker thread.
@@ -109,7 +110,7 @@ Configure via ``[[sidecar_channels]]``:
     # NEXTCLOUD_POLL_INTERVAL_SECS = "3"          # optional, default 3, floor 1
     # NEXTCLOUD_MEDIA_MAX_BYTES = "10485760"      # optional, 0 = off
     # NEXTCLOUD_MEDIA_MIME_ALLOWLIST = "image/*,audio/*,video/*,application/pdf"
-    # NEXTCLOUD_MEDIA_UPLOAD_DIR = "LibreFang"    # optional (Phase 2, unused)
+    # NEXTCLOUD_MEDIA_UPLOAD_DIR = "LibreFang"    # optional, outbound media folder
 
 The Nextcloud app password / OAuth bearer belongs in
 ``~/.librefang/secrets.env`` as ``NEXTCLOUD_TOKEN`` (the dashboard's
@@ -123,6 +124,7 @@ import json
 import os
 import re
 import time
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -167,13 +169,16 @@ SEEN_MESSAGES_EVICT = 5000
 # (spreed SystemMessage.php::getFileFromShare), so for the bot the
 # object's `path` is relative to the bot's own files root — the same
 # account-DAV namespace every official client downloads from
-# (`<server>/remote.php/dav/files/<user>/<path>`). Phase 1 is
-# receive-only; the upload dir is parsed + validated now so a bad
-# value fails at startup, but outbound media (Phase 2) is not
-# implemented yet.
+# (`<server>/remote.php/dav/files/<user>/<path>`). Outbound media
+# uploads into the bot's own upload dir in the same namespace.
 DEFAULT_MEDIA_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_MEDIA_MIME_ALLOWLIST = "image/*,audio/*,video/*,application/pdf"
 DEFAULT_MEDIA_UPLOAD_DIR = "LibreFang"
+# The only text posted into a room when an outbound media send fails.
+# The reason (which can carry raw server response bodies with exception
+# class names and paths) stays in the adapter's stderr log, in keeping
+# with `suppress_error_responses`.
+MEDIA_FAILURE_NOTICE = "[outbound media failed — see the adapter log for details]"
 # Outbound media cap: reject payloads above 64 MiB before any
 # HTTP traffic (matches the daemon-side cap; Nextcloud would
 # reject far larger bodies anyway).
@@ -289,6 +294,14 @@ def _find_file_parameter(params: Any) -> dict | None:
     return None
 
 
+def _stored_filename(filename: str) -> str:
+    """Unique on-disk name for an outbound upload. Without it a second
+    send of the same filename would overwrite the first via DAV, and
+    because Nextcloud keeps the file id on overwrite, the earlier share
+    in the room would silently start showing the new content."""
+    return f"{uuid.uuid4().hex[:12]}-{filename}"
+
+
 def _safe_filename(raw: Any) -> str:
     """Sanitise a wire-supplied filename for the DAV upload URI and
     the share metaData (slack #7087 pattern): keep only the basename
@@ -398,7 +411,7 @@ class NextcloudAdapter(SidecarAdapter):
                   placeholder=DEFAULT_MEDIA_MIME_ALLOWLIST,
                   advanced=True),
             Field("NEXTCLOUD_MEDIA_UPLOAD_DIR",
-                  "Upload dir for outbound media (Phase 2, unused)",
+                  "Upload dir for outbound media",
                   "text",
                   placeholder=DEFAULT_MEDIA_UPLOAD_DIR,
                   advanced=True),
@@ -484,6 +497,8 @@ class NextcloudAdapter(SidecarAdapter):
             ),
             upload_dir=upload_dir,
         )
+        # Set once `_ensure_upload_dir` has created (or found) the upload dir.
+        self._upload_dir_ready = False
 
         missing: list[str] = []
         if not self.server_url:
@@ -1394,8 +1409,11 @@ class NextcloudAdapter(SidecarAdapter):
         is percent-encoded like ``_dav_file_url`` so a hostile
         filename can't smuggle extra URI segments."""
         user = urllib.parse.quote(self.own_user_id, safe="")
-        upload_dir = urllib.parse.quote(
-            self.media_policy.upload_dir, safe="",
+        # Per segment, so a nested dir (`Bots/LibreFang`) keeps its
+        # separators instead of becoming one `Bots%2FLibreFang` folder.
+        upload_dir = "/".join(
+            urllib.parse.quote(seg, safe="")
+            for seg in self.media_policy.upload_dir.split("/")
         )
         name = urllib.parse.quote(filename, safe="")
         return (
@@ -1403,20 +1421,43 @@ class NextcloudAdapter(SidecarAdapter):
             f"{user}/{upload_dir}/{name}"
         )
 
+    def _ensure_upload_dir(self) -> bool:
+        """Create each segment of the upload dir once (``MKCOL``), so the
+        first send on a fresh bot account does not fail with a WebDAV 409
+        for a missing parent collection. ``405 Method Not Allowed`` means
+        the collection already exists. The result is cached per adapter."""
+        if self._upload_dir_ready:
+            return True
+        user = urllib.parse.quote(self.own_user_id, safe="")
+        base = f"{self.server_url}/remote.php/dav/files/{user}"
+        for seg in self.media_policy.upload_dir.split("/"):
+            base += "/" + urllib.parse.quote(seg, safe="")
+            status, _parsed, _raw, _hdrs = self._http(
+                base,
+                method="MKCOL",
+                headers={"Authorization": f"Bearer {self.token}"},
+            )
+            if status not in (201, 405):
+                log.error(
+                    "nextcloud upload dir MKCOL failed",
+                    status=status,
+                    upload_dir=self.media_policy.upload_dir,
+                )
+                return False
+        self._upload_dir_ready = True
+        return True
+
     def _media_failure(
         self, room_token: str, reply_to: "Optional[str]", reason: str,
     ) -> None:
-        """Loud failure: stderr log + an explicit chat notice. Never a
-        silent drop, and never the old placeholder string."""
+        """Loud failure: the reason goes to the stderr log, and the room
+        gets a neutral notice. Never a silent drop, never the old
+        placeholder string, and never server error detail in the chat."""
         log.error(
             "nextcloud outbound media failed",
             room_token=room_token, reason=reason,
         )
-        self._post_message(
-            room_token,
-            f"[clawbster: outbound media failed — {reason}]",
-            reply_to,
-        )
+        self._post_message(room_token, MEDIA_FAILURE_NOTICE, reply_to)
 
     def _resolve_file_id(
         self, filename: str, header_value: Any,
@@ -1484,7 +1525,7 @@ class NextcloudAdapter(SidecarAdapter):
             )
             self._post_message(
                 room_token,
-                "[clawbster: outbound media by URL is not "
+                "[outbound media by URL is not "
                 "implemented yet]",
                 reply_to,
             )
@@ -1521,9 +1562,17 @@ class NextcloudAdapter(SidecarAdapter):
             )
             return
 
-        # 1) DAV PUT into the bot's own files namespace.
+        if not self._ensure_upload_dir():
+            self._media_failure(
+                room_token, reply_to, "could not create the upload dir",
+            )
+            return
+
+        # 1) DAV PUT into the bot's own files namespace, under a unique
+        # stored name; `filename` stays the display name.
+        stored_name = _stored_filename(filename)
         put_status, _parsed, raw, resp_headers = self._http(
-            self._dav_upload_url(filename),
+            self._dav_upload_url(stored_name),
             method="PUT",
             body=data,
             headers={
@@ -1539,7 +1588,7 @@ class NextcloudAdapter(SidecarAdapter):
             )
             return
         numeric_file_id = self._resolve_file_id(
-            filename, resp_headers.get("oc-fileid"),
+            stored_name, resp_headers.get("oc-fileid"),
         )
         if numeric_file_id is None:
             self._media_failure(
@@ -1576,7 +1625,7 @@ class NextcloudAdapter(SidecarAdapter):
         meta_data = {
             "name": filename,
             "path": "/".join(
-                (self.media_policy.upload_dir, filename),
+                (self.media_policy.upload_dir, stored_name),
             ),
             "size": str(len(data)),
             "mimetype": mime,
