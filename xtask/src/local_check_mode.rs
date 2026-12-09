@@ -74,10 +74,13 @@ fn detect_cpus() -> usize {
 
 fn detect_mem_gb() -> u64 {
     // Only refresh RAM — skip processes / disks / networks for a fast probe.
-    let sys = sysinfo::System::new_with_specifics(
+    // A failed probe reports 0 GB, which lands in the conservative throttled mode.
+    let Ok(sys) = sysinfo::System::new_with_specifics(
         sysinfo::RefreshKind::nothing()
             .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
-    );
+    ) else {
+        return 0;
+    };
     // sysinfo reports bytes; convert to GB rounding down so a 15.9 GB
     // machine is correctly treated as "below 16".
     sys.total_memory() / (1024 * 1024 * 1024)
