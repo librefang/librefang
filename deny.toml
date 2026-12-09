@@ -67,6 +67,9 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained, merged into zbus 6; transitive via zbus 5 (ksni, notify-rust, tauri-plugin-single-instance), none of which has moved to zbus 6. https://rustsec.org/advisories/RUSTSEC-2026-0370" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained, merged into zbus 6; transitive via zbus 5 (ksni, notify-rust, tauri-plugin-single-instance), none of which has moved to zbus 6. https://rustsec.org/advisories/RUSTSEC-2026-0371" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained, merged into zbus 6; transitive via zbus 5 (ksni, notify-rust, tauri-plugin-single-instance), none of which has moved to zbus 6. https://rustsec.org/advisories/RUSTSEC-2026-0372" },
+    # chrono / chrono-tz are used across nearly every crate (timestamps in types, cron scheduling, channel adapters); migrating off them is a workspace-wide change with no drop-in replacement, and the advisory reports no vulnerability.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; direct workspace dependency with no drop-in successor, no vulnerability reported. https://rustsec.org/advisories/RUSTSEC-2026-0543" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained; used for cron time zones alongside chrono, no vulnerability reported. https://rustsec.org/advisories/RUSTSEC-2026-0555" },
 ]
 
 # ─────────────────────────────────────────────────────────────────────────────
