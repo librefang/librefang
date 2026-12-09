@@ -535,11 +535,8 @@ async fn test_post_approval_reply_routes_to_account_qualified_adapter_6492() {
     kernel.shutdown();
 }
 
-/// #8709: a REST/API turn has no channel or sender, so the post-approval wake
-/// path used to return early and leave its session stuck on `WaitingApproval`.
-/// This drives the aftermath end to end: the resolution patches the session the
-/// deferred tool actually ran in, wakes the idle agent, and the continuation
-/// turn is persisted there instead of in the registry's canonical session.
+/// #8709: a REST/API turn has no channel or sender, so the post-approval wake path used to return early and leave its session stuck on `WaitingApproval`.
+/// This drives the aftermath end to end: the resolution patches the session the deferred tool actually ran in, wakes the idle agent, and the continuation turn is persisted there instead of in the registry's canonical session.
 #[tokio::test(flavor = "multi_thread")]
 async fn approval_resolution_without_channel_resumes_the_originating_session_8709() {
     use librefang_memory::session::Session as MemSession;
@@ -697,6 +694,84 @@ async fn approval_resolution_without_channel_resumes_the_originating_session_870
             .len(),
         1,
         "the wake path must actually run a continuation turn"
+    );
+
+    kernel.shutdown();
+}
+
+/// #8709: when the deferred tool's session no longer exists (deleted or reset while the approval was pending), the patch cannot land.
+/// The session wake must then be skipped, because `send_message_full` would otherwise create a fresh session holding only the synthetic continuation and bill an LLM turn for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn approval_resolution_for_a_missing_session_does_not_wake_8709() {
+    use librefang_types::approval::ApprovalDecision;
+    use librefang_types::tool::DeferredToolExecution;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let backend = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&backend)
+        .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().to_path_buf();
+    std::fs::create_dir_all(home_dir.join("data")).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        mode: librefang_types::config::KernelMode::Stable,
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel should boot"));
+    kernel.set_self_handle();
+
+    let mut manifest = test_manifest("rest-approval-gone", "REST approval, session gone", vec![]);
+    manifest.model.provider = "ollama".to_string();
+    manifest.model.model = "llama3.2".to_string();
+    manifest.model.base_url = Some(backend.uri());
+    let agent_id = kernel.spawn_agent(manifest).expect("spawn should succeed");
+
+    // Never seeded: the session the deferred tool ran in is gone.
+    let missing_session = librefang_types::agent::SessionId::new();
+    let deferred = DeferredToolExecution {
+        agent_id: agent_id.0.to_string(),
+        tool_use_id: "toolu-rest-gone".to_string(),
+        tool_name: "file_write".to_string(),
+        input: serde_json::json!({}),
+        allowed_tools: None,
+        allowed_env_vars: None,
+        exec_policy: None,
+        sender_id: None,
+        channel: None,
+        chat_id: None,
+        account_id: None,
+        workspace_root: None,
+        force_human: false,
+        session_id: Some(missing_session),
+    };
+
+    kernel
+        .handle_approval_resolution(uuid::Uuid::new_v4(), ApprovalDecision::Denied, deferred)
+        .await;
+
+    assert!(
+        backend
+            .received_requests()
+            .await
+            .expect("requests recorded")
+            .is_empty(),
+        "no continuation turn may run when the originating session was not patched"
+    );
+    assert!(
+        kernel
+            .memory
+            .substrate
+            .get_session(missing_session)
+            .expect("read the missing session")
+            .is_none(),
+        "the skipped wake must not create the missing session"
     );
 
     kernel.shutdown();

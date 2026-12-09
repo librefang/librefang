@@ -1,1 +1,2 @@
-A tool approval resolved after a REST-started turn now wakes the agent in the originating session and persists the continuation, instead of leaving the result as a stalled `waiting_approval` with no follow-up (#8709) (@DaBlitzStein).
+A tool approval resolved after a turn with no channel (the REST `POST /api/agents/{id}/message` path, and also cron, trigger, `agent_send` and ACP turns) now wakes the agent in the originating session and persists the continuation, instead of leaving the result as a stalled `waiting_approval` with no follow-up.
+The wake is skipped when that session no longer exists or belongs to another agent, so a deleted session is not recreated just to hold the continuation (#8709, #8829) (@DaBlitzStein)
