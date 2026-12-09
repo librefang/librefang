@@ -441,6 +441,7 @@ async fn test_post_approval_reply_routes_to_account_qualified_adapter_6492() {
         workspace_root: None,
         force_human: false,
         session_id: None,
+        taint_egress: None,
     };
     // Recipient + account resolution mirror `wake_agent_after_approval`: prefer
     // chat_id over sender_id, and forward account_id verbatim.
@@ -23393,7 +23394,7 @@ fn shutdown_publishes_kernel_stopping() {
 /// through the boot-level wrapper, so this covers the kernel wiring and not
 /// just `realign_reasoning`.
 #[tokio::test(flavor = "multi_thread")]
-async fn failover_to_an_uncatalogued_provider_drops_the_primary_rung() {
+async fn failover_to_an_uncatalogued_provider_coerces_the_primary_rung() {
     use librefang_runtime::llm_driver::{
         CompletionRequest, CompletionResponse, LlmDriver, LlmError,
     };
@@ -23505,8 +23506,8 @@ async fn failover_to_an_uncatalogued_provider_drops_the_primary_rung() {
             .as_ref()
             .and_then(|t| t.reasoning_effort.as_ref())
             .map(|m| m.as_str()),
-        None,
-        "xhigh must not be forwarded to uncatalogued customgw:m"
+        Some("high"),
+        "xhigh is coerced for uncatalogued customgw:m, as it would be on the primary path"
     );
     assert_eq!(seen[0].reasoning_policy, ReasoningEffortPolicy::default());
 }
@@ -23690,5 +23691,58 @@ fn reasoning_policy_lookup_treats_the_default_sentinel_as_providerless() {
             .supported_efforts,
         vec!["low".to_string(), "xhigh".to_string()],
         "the default sentinel must resolve by model id, not drop the declaration"
+    );
+}
+
+fn taint_test_deferred() -> librefang_types::tool::DeferredToolExecution {
+    librefang_types::tool::DeferredToolExecution {
+        agent_id: "agent-1".to_string(),
+        tool_use_id: "tu-taint".to_string(),
+        tool_name: "mcp_srv_send".to_string(),
+        input: serde_json::json!({ "notes": "x" }),
+        allowed_tools: None,
+        allowed_env_vars: None,
+        exec_policy: None,
+        sender_id: None,
+        channel: None,
+        chat_id: None,
+        account_id: None,
+        workspace_root: None,
+        force_human: true,
+        session_id: None,
+        taint_egress: None,
+    }
+}
+
+#[test]
+fn taint_egress_deny_and_timeout_carry_reason_codes() {
+    let mut deferred = taint_test_deferred();
+    deferred.taint_egress = Some(librefang_types::taint::TaintEgressApproval {
+        args_sha256: "abc123".to_string(),
+        violation: "taint violation: sensitive value in MCP argument '$.notes'".to_string(),
+    });
+
+    let denied =
+        deferred_terminal_message(&deferred, "TAINT_APPROVAL_DENIED", "plain deny".to_string());
+    assert_eq!(
+        denied,
+        "taint violation: sensitive value in MCP argument '$.notes' (TAINT_APPROVAL_DENIED)"
+    );
+
+    let timed_out = deferred_terminal_message(
+        &deferred,
+        "TAINT_APPROVAL_TIMEOUT",
+        "plain timeout".to_string(),
+    );
+    assert_eq!(
+        timed_out,
+        "taint violation: sensitive value in MCP argument '$.notes' (TAINT_APPROVAL_TIMEOUT)"
+    );
+
+    // No taint marker => the plain message is used unchanged.
+    deferred.taint_egress = None;
+    assert_eq!(
+        deferred_terminal_message(&deferred, "TAINT_APPROVAL_DENIED", "plain deny".to_string()),
+        "plain deny"
     );
 }
