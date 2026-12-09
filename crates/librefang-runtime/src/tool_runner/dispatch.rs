@@ -427,7 +427,7 @@ async fn dispatch_tool_call(
     let ToolExecContext {
         kernel,
         allowed_tools,
-        available_tools: _,
+        available_tools,
         caller_agent_id,
         skill_registry,
         allowed_skills,
@@ -622,7 +622,7 @@ async fn dispatch_tool_call(
             let resolved_for_dedup = raw_input_path
                 .and_then(|p| resolve_file_path_ext(p, *workspace_root, &extra_refs).ok());
 
-            tool_file_read(input, *workspace_root, &extra_refs)
+            tool_file_read(input, *workspace_root, &extra_refs, *available_tools)
                 .await
                 .map(|content| match resolved_for_dedup {
                     Some(resolved) => {
@@ -1462,20 +1462,26 @@ async fn dispatch_tool_call(
 
         // Skill evolution tools
         "skill_evolve_create" => {
-            tool_skill_evolve_create(input, *skill_registry, *caller_agent_id).await
+            tool_skill_evolve_create(input, *skill_registry, *caller_agent_id, *kernel).await
         }
         "skill_evolve_update" => {
-            tool_skill_evolve_update(input, *skill_registry, *caller_agent_id).await
+            tool_skill_evolve_update(input, *skill_registry, *caller_agent_id, *kernel).await
         }
         "skill_evolve_patch" => {
-            tool_skill_evolve_patch(input, *skill_registry, *caller_agent_id).await
+            tool_skill_evolve_patch(input, *skill_registry, *caller_agent_id, *kernel).await
         }
-        "skill_evolve_delete" => tool_skill_evolve_delete(input, *skill_registry).await,
+        "skill_evolve_delete" => {
+            tool_skill_evolve_delete(input, *skill_registry, *caller_agent_id, *kernel).await
+        }
         "skill_evolve_rollback" => {
-            tool_skill_evolve_rollback(input, *skill_registry, *caller_agent_id).await
+            tool_skill_evolve_rollback(input, *skill_registry, *caller_agent_id, *kernel).await
         }
-        "skill_evolve_write_file" => tool_skill_evolve_write_file(input, *skill_registry).await,
-        "skill_evolve_remove_file" => tool_skill_evolve_remove_file(input, *skill_registry).await,
+        "skill_evolve_write_file" => {
+            tool_skill_evolve_write_file(input, *skill_registry, *caller_agent_id, *kernel).await
+        }
+        "skill_evolve_remove_file" => {
+            tool_skill_evolve_remove_file(input, *skill_registry, *caller_agent_id, *kernel).await
+        }
 
         // Cron scheduling tools.
         "cron_create" => {
