@@ -1669,13 +1669,10 @@ mod tests {
         assert!(matches!(err, LlmError::Api { status: 500, .. }));
     }
 
-    /// #8616 review: a failover rewrites `req.model`, so a rung that only the
-    /// primary model declared must not travel to a different provider/model.
-    /// Without a catalog resolver the undeclared policy applies: the four
-    /// pre-#8591 rungs survive, `xhigh` is dropped so the fallback keeps its
-    /// provider default, and the primary's echo policy is reset.
+    /// #8616 review: a failover rewrites `req.model`, so a rung that only the primary model declared must not travel to a different provider/model.
+    /// Without a catalog resolver the undeclared policy applies: the four pre-#8591 rungs survive, `xhigh` is coerced to `high` as it would be for an undeclared primary, and the primary's echo policy is reset.
     #[tokio::test]
-    async fn failover_drops_a_rung_only_the_primary_model_declared() {
+    async fn failover_coerces_a_rung_only_the_primary_model_declared() {
         use librefang_types::config::{ReasoningEffortPolicy, ReasoningMode, ThinkingConfig};
         use librefang_types::model_catalog::ReasoningEchoPolicy;
 
@@ -1723,8 +1720,8 @@ mod tests {
                 .as_ref()
                 .and_then(|t| t.reasoning_effort.as_ref())
                 .map(|m| m.as_str()),
-            None,
-            "xhigh must not be forwarded to a model that never declared it",
+            Some("high"),
+            "xhigh must be coerced for a model that never declared it, as on the primary path",
         );
         assert_eq!(
             seen[0].reasoning_policy,

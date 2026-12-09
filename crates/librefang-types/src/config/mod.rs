@@ -1875,9 +1875,8 @@ admin_role = "admin"
         assert_eq!(parsed, ReasoningMode::high());
     }
 
-    /// Switching a request to another model must not carry a rung the target
-    /// never declared (#8616 review): a declared policy coerces, an undeclared
-    /// one keeps only the pre-#8591 spellings every driver can put on a wire.
+    /// Switching a request to another model must not carry a rung the target never declared (#8616 review).
+    /// A declared policy coerces to its own set, and an undeclared one coerces to the pre-#8591 rungs, exactly as the primary path does.
     #[test]
     fn test_reasoning_policy_resolve_for_model_switch() {
         use crate::config::ReasoningEffortPolicy;
@@ -1889,25 +1888,31 @@ admin_role = "admin"
         assert_eq!(
             declared
                 .resolve_for_model_switch(&ReasoningMode::new("xhigh").unwrap())
-                .map(|m| m.as_str().to_string()),
-            Some("high".to_string())
+                .as_str(),
+            "high"
         );
 
         let undeclared = ReasoningEffortPolicy::default();
-        for legacy in ["none", "low", "high", "max"] {
+        for legacy in ["low", "high", "max"] {
             assert_eq!(
                 undeclared
                     .resolve_for_model_switch(&ReasoningMode::new(legacy).unwrap())
-                    .map(|m| m.as_str().to_string()),
-                Some(legacy.to_string()),
+                    .as_str(),
+                legacy,
                 "{legacy} is a pre-#8591 rung every driver knows"
             );
         }
-        for catalog_only in ["minimal", "medium", "xhigh"] {
+        for (catalog_only, expected) in [("minimal", "low"), ("medium", "low"), ("xhigh", "high")] {
+            let requested = ReasoningMode::new(catalog_only).unwrap();
             assert_eq!(
-                undeclared.resolve_for_model_switch(&ReasoningMode::new(catalog_only).unwrap()),
-                None,
+                undeclared.resolve_for_model_switch(&requested).as_str(),
+                expected,
                 "{catalog_only} only exists because a model declared it"
+            );
+            assert_eq!(
+                undeclared.resolve_for_model_switch(&requested),
+                undeclared.coerce(&requested).effective,
+                "failover must agree with the primary path for {catalog_only}"
             );
         }
     }

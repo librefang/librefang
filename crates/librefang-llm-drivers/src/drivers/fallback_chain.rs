@@ -1826,12 +1826,10 @@ mod tests {
         );
     }
 
-    /// #8616 review: `try_entry` rewrites `req.model`, so the primary model's
-    /// declared rung must be re-resolved against the entry's own model. With
-    /// no resolver attached the undeclared policy drops `xhigh` rather than
-    /// forwarding it to a model that never declared it.
+    /// #8616 review: `try_entry` rewrites `req.model`, so the primary model's declared rung must be re-resolved against the entry's own model.
+    /// With no resolver attached the undeclared policy coerces `xhigh` to `high` rather than forwarding it to a model that never declared it.
     #[tokio::test]
-    async fn failover_drops_a_rung_only_the_primary_model_declared() {
+    async fn failover_coerces_a_rung_only_the_primary_model_declared() {
         use librefang_types::config::{ReasoningEffortPolicy, ReasoningMode, ThinkingConfig};
         use librefang_types::model_catalog::ReasoningEchoPolicy;
 
@@ -1886,8 +1884,8 @@ mod tests {
                 .as_ref()
                 .and_then(|t| t.reasoning_effort.as_ref())
                 .map(|m| m.as_str()),
-            None,
-            "xhigh must not be forwarded to a model that never declared it",
+            Some("high"),
+            "xhigh must be coerced for a model that never declared it, as on the primary path",
         );
         assert_eq!(
             seen[0].reasoning_policy,
