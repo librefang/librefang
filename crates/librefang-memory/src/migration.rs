@@ -5,7 +5,7 @@
 use rusqlite::Connection;
 
 /// Current schema version.
-const SCHEMA_VERSION: u32 = 67;
+const SCHEMA_VERSION: u32 = 68;
 
 /// Run all migrations to bring the database up to date.
 pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -373,6 +373,7 @@ pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
     // caller-supplied path for a session; the bytes live once in a
     // content-addressed blob store shared across sessions.
     run_step!(67, migrate_v67);
+    run_step!(68, migrate_v68);
 
     // Audit-trail consistency (#3538): user_version must match the count
     // of distinct rows in `migrations`. Drift means an earlier migration
@@ -1806,6 +1807,45 @@ fn migrate_v65(conn: &Connection) -> Result<(), rusqlite::Error> {
 /// identical bytes is a read of the latest row rather than a new version.
 /// `message_id` is the message that produced the write (nullable: crons and
 /// triggers have none). Purely additive.
+/// v68: the durable per-conversation turn queue.
+///
+/// A message sent while a session is already working on a turn is queued here
+/// instead of being dropped or starting a second concurrent turn; `TurnQueueStore`
+/// in `turn_queue.rs` owns every query over these tables. Pause lives in its own
+/// table because it is a property of the lane (the operator's "hold these"), not
+/// of any row.
+fn migrate_v68(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS turn_queue (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            admission_id    TEXT NOT NULL UNIQUE,
+            agent_id        TEXT NOT NULL,
+            session_id      TEXT NOT NULL,
+            sender_id       TEXT NOT NULL DEFAULT '',
+            channel         TEXT NOT NULL DEFAULT '',
+            body            TEXT NOT NULL,
+            state           TEXT NOT NULL DEFAULT 'pending'
+                            CHECK (state IN ('pending', 'in_flight', 'lost')),
+            created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+            claimed_at      TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_turn_queue_lane
+            ON turn_queue(agent_id, session_id, state, id);
+        CREATE TABLE IF NOT EXISTS turn_queue_pauses (
+            agent_id        TEXT NOT NULL,
+            session_id      TEXT NOT NULL,
+            paused_at       TEXT NOT NULL DEFAULT (datetime('now')),
+            PRIMARY KEY (agent_id, session_id)
+        );",
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO migrations (version, applied_at, description) \
+         VALUES (68, datetime('now'), 'Durable turn queue and lane pauses')",
+        [],
+    )?;
+    Ok(())
+}
+
 fn migrate_v67(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS artifacts (

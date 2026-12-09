@@ -49,6 +49,13 @@ pub const AGENT_SCOPED_TABLES: &[(AgentTableGroup, &str, &str)] = &[
     (AgentTableGroup::Structured, "entities", "agent_id"),
     (AgentTableGroup::Structured, "relations", "agent_id"),
     (AgentTableGroup::Structured, "events", "source_agent"),
+    // turn_queue (v68) holds turns that were never answered. Deleting the
+    // agent must drop its lanes, or the rows outlive the only worker that
+    // could ever drain them.
+    (AgentTableGroup::Structured, "turn_queue", "agent_id"),
+    // The pause flag is part of the same lane; an orphan row here would make a
+    // re-created agent start paused for no reason.
+    (AgentTableGroup::Structured, "turn_queue_pauses", "agent_id"),
     // pending_approvals (v26 — #3611) was missing from this cascade; the audit
     // found that on `remove_agent` the table would retain rows for the deleted
     // agent and a stale approval could fail-open on restart recovery.
