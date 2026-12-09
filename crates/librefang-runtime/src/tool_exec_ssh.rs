@@ -230,16 +230,14 @@ mod transport {
             server_key: &PublicKeyOrCertificate,
         ) -> Result<bool, Self::Error> {
             // russh 0.63+ hands the handler either a bare host key or an OpenSSH host certificate.
-            // Pins and known-hosts entries are fingerprints of a bare key, and nothing here validates a certificate's CA chain, so a certificate fails closed instead of being accepted on its embedded key.
-            let server_key = match server_key {
-                PublicKeyOrCertificate::PublicKey { key, .. } => key,
-                PublicKeyOrCertificate::Certificate(_) => {
-                    tracing::error!(
-                        "tool_exec.ssh: server presented a host certificate; only pinned bare host keys are supported"
-                    );
-                    return Ok(false);
+            // Pins and known-hosts entries are fingerprints of the bare key, so a certificate is checked through the key it certifies: the handshake already proved the server holds that key's private half, and the certificate's CA chain adds nothing the pin relies on.
+            let host_key = match server_key {
+                PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
+                PublicKeyOrCertificate::Certificate(cert) => {
+                    russh::keys::ssh_key::PublicKey::from(cert.public_key().clone())
                 }
             };
+            let server_key = &host_key;
             // Hash the wire-form public-key bytes ourselves so we control
             // the pin format (hex SHA-256 of the SSH wire blob) — the same
             // bytes `ssh-keygen -l` fingerprints. `to_bytes()` yields the
