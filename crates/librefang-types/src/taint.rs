@@ -40,6 +40,78 @@ pub enum TaintRuleId {
     SensitiveKeyName,
 }
 
+/// Secret-free description of a taint-egress violation that requires human
+/// approval before the outbound MCP call may proceed.
+///
+/// This is the payload handed to the approval queue (and shown to the
+/// operator) when a tool's taint policy action is `ask`. It deliberately
+/// carries no argument content: the offending value is reduced to a
+/// length-only redaction and the arguments themselves are represented only
+/// by their SHA-256, so the secret never enters the request, the audit
+/// trail, the notification, or any log line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TaintEgressRequest {
+    /// MCP tool name (un-prefixed, e.g. `send_message`).
+    pub tool_name: String,
+    /// Display path of the offending argument leaf. Plain field names are kept
+    /// (e.g. `$.notes`), as are known credential *key names* (`api-key`, …); a
+    /// key segment that looks like a credential (a well-known prefix such as
+    /// `ghp_`, or an opaque-token shape) or is not a plain identifier is
+    /// replaced with `••••`. This is a human-facing label and NOT a valid
+    /// `taint_policy` / `skip_rules` pattern (policy matching uses the real
+    /// path internally).
+    pub json_path: String,
+    /// The taint rule that fired.
+    pub rule_id: TaintRuleId,
+    /// Length-only redaction of the offending value — never its content.
+    pub redacted_snippet: String,
+    /// Hex SHA-256 of the exact serialized tool arguments.
+    pub args_sha256: String,
+    /// Redacted taint-violation message (same shape as the block path).
+    /// Reused as the base of the deny / timeout result surfaced to the agent.
+    pub violation: String,
+}
+
+/// One-shot authorization to let a single, exact-argument MCP call proceed
+/// despite a taint-egress violation.
+///
+/// Stored on [`crate::tool::DeferredToolExecution`] and consumed by the
+/// single resumed call. Bound to the SHA-256 of the serialized arguments:
+/// a different argument string invalidates it and re-prompts (fail closed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaintEgressApproval {
+    /// Hex SHA-256 of the exact serialized arguments this approval covers.
+    pub args_sha256: String,
+    /// Redacted taint-violation message used to build the deny / timeout
+    /// result when the approval is not granted.
+    pub violation: String,
+}
+
+/// Hex-encoded SHA-256 of a JSON value's canonical serialization.
+///
+/// Used to bind a taint-egress approval to the exact argument bytes so that
+/// any change to the arguments after the operator approves invalidates the
+/// approval. `serde_json` is deterministic for a given in-memory `Value`,
+/// and the deferred payload round-trips through `serde_json` unchanged, so
+/// the hash computed at request time equals the one computed at resume time.
+pub fn sha256_json(value: &serde_json::Value) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    hex::encode(Sha256::digest(&bytes))
+}
+
+/// Build the operator/audit summary for a taint-egress request.
+///
+/// The args SHA-256 comes FIRST so that truncation (the approval summary is cut
+/// to [`crate::approval::MAX_ACTION_SUMMARY_LEN`]) can only drop trailing prose,
+/// never the one machine-meaningful identifier. Carries no argument content.
+pub fn taint_egress_summary(request: &TaintEgressRequest) -> String {
+    format!(
+        "taint egress args_sha256={} — rule {:?}, value {} — {}",
+        request.args_sha256, request.rule_id, request.redacted_snippet, request.violation
+    )
+}
+
 /// A classification label applied to data flowing through the system.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum TaintLabel {
@@ -1109,5 +1181,63 @@ mod tests {
     fn redact_pii_in_text_passes_through_clean_strings() {
         let text = "this string has no PII at all";
         assert_eq!(redact_pii_in_text(text, "[X]"), text);
+    }
+
+    #[test]
+    fn sha256_json_is_deterministic_and_value_sensitive() {
+        let a = serde_json::json!({ "x": 1, "y": "z" });
+        assert_eq!(sha256_json(&a), sha256_json(&a));
+        assert_eq!(sha256_json(&a).len(), 64, "sha256 hex is 64 chars");
+        let b = serde_json::json!({ "x": 1, "y": "w" });
+        assert_ne!(sha256_json(&a), sha256_json(&b));
+    }
+
+    #[test]
+    fn taint_egress_request_serde_roundtrip() {
+        let req = TaintEgressRequest {
+            tool_name: "t".to_string(),
+            json_path: "$.x".to_string(),
+            rule_id: TaintRuleId::OpaqueToken,
+            redacted_snippet: "•••• (5 chars)".to_string(),
+            args_sha256: "ab".to_string(),
+            violation: "taint violation: sensitive value in MCP argument '$.x'".to_string(),
+        };
+        let s = serde_json::to_string(&req).unwrap();
+        let back: TaintEgressRequest = serde_json::from_str(&s).unwrap();
+        assert_eq!(back, req);
+    }
+
+    #[test]
+    fn taint_egress_summary_puts_the_hash_first_and_survives_truncation() {
+        let req = TaintEgressRequest {
+            tool_name: "t".to_string(),
+            json_path: "$.x".to_string(),
+            rule_id: TaintRuleId::OpaqueToken,
+            redacted_snippet: "•••• (5 chars)".to_string(),
+            args_sha256: "a".repeat(64),
+            violation: "v".repeat(600),
+        };
+        let summary = taint_egress_summary(&req);
+        assert!(summary.starts_with("taint egress args_sha256="));
+        let truncated: String = summary
+            .chars()
+            .take(crate::approval::MAX_ACTION_SUMMARY_LEN)
+            .collect();
+        assert!(
+            truncated.contains(&req.args_sha256),
+            "the args hash must survive 512-char truncation"
+        );
+        assert!(!summary.contains("password"));
+    }
+
+    #[test]
+    fn mcp_taint_tool_action_ask_serde() {
+        use crate::config::McpTaintToolAction;
+        assert_eq!(
+            serde_json::to_string(&McpTaintToolAction::Ask).unwrap(),
+            "\"ask\""
+        );
+        let back: McpTaintToolAction = serde_json::from_str("\"ask\"").unwrap();
+        assert_eq!(back, McpTaintToolAction::Ask);
     }
 }

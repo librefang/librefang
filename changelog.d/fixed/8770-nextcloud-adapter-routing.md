@@ -1,0 +1,3 @@
+The Nextcloud Talk sidecar now identifies senders by their Talk `actorId` instead of the room token and classifies 1-to-1 rooms as DMs from the Talk room type, so `channel_dm` can resolve a member's 1-to-1 room and group messages carry the room roster for `channel_members`.
+Per-room `lastKnownMessageId` watermarks are persisted under `$LIBREFANG_HOME/sidecar-state/`, so a supervisor respawn no longer replays each room's recent history as fresh inbound.
+Files and voice messages shared into a room are forwarded as media content, outbound file sends are uploaded to the bot's DAV folder and shared into the room, and idle long-poll timeouts are treated as empty polls instead of transport errors (#8834, #8770) (@j5bart)

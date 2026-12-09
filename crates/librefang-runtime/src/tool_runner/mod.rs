@@ -57,8 +57,8 @@ use self::cron::{tool_cron_cancel, tool_cron_create, tool_cron_enable, tool_cron
 pub(crate) use self::definitions::tool_name;
 pub use self::definitions::{builtin_tool_definitions, select_native_tools, ALWAYS_NATIVE_TOOLS};
 pub use self::dispatch::{
-    current_agent_depth, execute_tool, execute_tool_raw, execute_tool_with_sender_account,
-    ToolExecContext,
+    current_agent_depth, execute_tool, execute_tool_raw, execute_tool_raw_with_taint,
+    execute_tool_with_sender_account, ToolExecContext,
 };
 #[allow(unused_imports)] // Re-exported for incremental migration of submodules (#3576).
 pub(super) use self::error::{ToolError, ToolResult as TypedToolResult};
