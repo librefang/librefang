@@ -378,9 +378,7 @@ impl LibreFangKernel {
                     .or_else(|| kernel_arc.resolve_agent_default_conversation(entry.agent_id));
                 if let Some(chat_id) = destination {
                     let body = format_task_completion_text(&event);
-                    // `channel` alone cannot address the agent's own bot when the
-                    // daemon runs several adapters of one type, so the address is
-                    // resolved inside this one call.
+                    // `channel` alone cannot address the agent's own bot when the daemon runs several adapters of one type, so the address is resolved inside this one call.
                     let _ = kernel_arc
                         .forward_to_home_channel(entry.agent_id, &chat_id, &body)
                         .await
@@ -544,19 +542,11 @@ impl LibreFangKernel {
                     // not in the call path.
                     if !result.response.is_empty() {
                         if let Some(ref peer_id) = chat_id {
-                            // Same helper as the mid-turn path: the address is
-                            // resolved once, including the adapter identity.
+                            // Same helper as the mid-turn path: the address is resolved once, including the adapter identity.
                             //
-                            // Known limitation: `chat_id` is the *inbound*
-                            // conversation, which may have arrived on a sibling
-                            // adapter of the same channel type (a binding can
-                            // route any bot to this agent). Before the adapter
-                            // identity existed this pairing failed loudly
-                            // ("ambiguous"); it now delivers through the home
-                            // bot — a different bot in the same group, or a
-                            // "chat not found" warning when that bot is not a
-                            // member. Fixing it needs the inbound account
-                            // plumbed through the async-task entry.
+                            // Known limitation: `chat_id` is the *inbound* conversation, which may have arrived on a sibling adapter of the same channel type (a binding can route any bot to this agent).
+                            // Before the adapter identity existed this pairing failed loudly ("ambiguous"); it now delivers through the home bot — a different bot in the same group, or a "chat not found" warning when that bot is not a member.
+                            // Fixing it needs the inbound account plumbed through the async-task entry.
                             let _ = kernel_arc
                                 .forward_to_home_channel(agent_id, peer_id, &result.response)
                                 .await

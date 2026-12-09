@@ -384,14 +384,9 @@ impl LibreFangKernel {
     ///
     /// Returns a synthetic `SenderContext` populated with:
     /// - `channel` — the channel type (e.g. `"telegram"`, `"discord"`)
-    /// - `account_id` — deliberately left `None`: this context describes a turn
-    ///   that arrived from nowhere (trigger dispatches, wake-idle turns), so it must not
-    ///   claim an originating account. `send_message_full` stamps it into
-    ///   `sender_account_id`, and a non-empty stamp *enables* the #6443
-    ///   cross-account guard for agents that talk to several bots — a behaviour
-    ///   change none of these callers ask for. Callers that need to *send* from
-    ///   a specific instance go through [`Self::forward_to_home_channel`], which
-    ///   resolves the instance and sends in one step.
+    /// - `account_id` — deliberately left `None`: this context describes a turn that arrived from nowhere (trigger dispatches, wake-idle turns), so it must not claim an originating account.
+    ///   `send_message_full` stamps it into `sender_account_id`, and a non-empty stamp *enables* the #6443 cross-account guard for agents that talk to several bots — a behaviour change none of these callers ask for.
+    ///   Callers that need to *send* from a specific instance go through [`Self::forward_to_home_channel`], which resolves the instance and sends in one step.
     /// - `use_canonical_session = true` — preserves the trigger's existing
     ///   `session_mode` semantics; without this the kernel would switch to a
     ///   channel-scoped `SessionId::for_channel(agent, channel)` which would
