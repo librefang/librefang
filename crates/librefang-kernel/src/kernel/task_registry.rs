@@ -388,21 +388,22 @@ impl LibreFangKernel {
             // default destination — skip the forward rather than guess a
             // recipient.
             if let Some(kernel_arc) = self.self_handle.get().and_then(|w| w.upgrade()) {
-                let destination = entry
-                    .chat_id
-                    .clone()
-                    .filter(|c| !c.is_empty())
+                let turn_conversation = entry.chat_id.clone().filter(|c| !c.is_empty());
+                let from_turn = turn_conversation.is_some();
+                let destination = turn_conversation
                     .or_else(|| kernel_arc.resolve_agent_default_conversation(entry.agent_id));
                 if let Some(chat_id) = destination {
                     let body = format_task_completion_text(&event);
+                    // The recorded account belongs to the *inbound* conversation: only that pairing may be addressed by it.
+                    // A destination that fell back to the home channel's `default_conversation` is the home adapter's conversation, so it goes through the home instance.
+                    let account = if from_turn {
+                        entry.account_id.as_deref()
+                    } else {
+                        None
+                    };
                     // `channel` alone cannot address the agent's own bot when the daemon runs several adapters of one type, so the address is resolved inside this one call.
                     let _ = kernel_arc
-                        .forward_to_channel(
-                            entry.agent_id,
-                            &chat_id,
-                            &body,
-                            entry.account_id.as_deref(),
-                        )
+                        .forward_to_channel(entry.agent_id, &chat_id, &body, account)
                         .await
                         .map_err(|e| {
                             tracing::warn!(

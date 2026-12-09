@@ -4066,6 +4066,120 @@ async fn ambiguous_recorded_account_falls_back_instead_of_guessing() {
     kernel.shutdown();
 }
 
+/// A destination that fell back to the home channel's `default_conversation` is the home adapter's conversation, so it must go out through the home instance even when the task carries an inbound account.
+#[tokio::test(flavor = "multi_thread")]
+async fn default_conversation_forward_goes_through_the_home_adapter() {
+    use crate::kernel::subsystems::events::EventSubsystemApi;
+    use librefang_types::config::SidecarChannelConfig;
+    use librefang_types::task::{TaskKind, TaskStatus};
+
+    fn sidecar(
+        name: &str,
+        agent: &str,
+        default_conversation: Option<&str>,
+    ) -> SidecarChannelConfig {
+        let mut value = serde_json::json!({
+            "name": name,
+            "command": "python3",
+            "channel_type": "telegram",
+            "agent": agent,
+        });
+        if let Some(chat) = default_conversation {
+            value["default_conversation"] = serde_json::json!(chat);
+        }
+        serde_json::from_value(value).expect("sidecar config")
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-default-conversation-forward");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        sidecar_channels: vec![
+            sidecar("tg-primary", "dc-agent", Some("chat-default")),
+            sidecar("tg-sales", "dc-other", None),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let primary = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-primary",
+        "telegram",
+    ));
+    let sales = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-sales", "telegram",
+    ));
+    let primary_sent = primary.sent.clone();
+    let sales_sent = sales.sent.clone();
+    for (name, adapter) in [
+        (
+            "tg-primary",
+            primary.clone() as Arc<RecordingChannelAdapter>,
+        ),
+        ("tg-sales", sales.clone() as Arc<RecordingChannelAdapter>),
+    ] {
+        kernel
+            .mesh
+            .channel_adapters
+            .insert(name.to_string(), adapter.clone());
+        kernel
+            .mesh
+            .channel_adapters
+            .insert(format!("{name}:{name}"), adapter);
+    }
+
+    let agent = kernel
+        .spawn_agent(AgentManifest {
+            name: "dc-agent".to_string(),
+            source_template: None,
+            ..Default::default()
+        })
+        .expect("spawn agent");
+
+    // No inbound conversation (`chat_id = None`) but a recorded account: the destination comes from the home channel's default, so the account must not be used.
+    let session = SessionId::new();
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    kernel.injection_senders_ref().insert((agent, session), tx);
+    let handle = kernel.register_async_task_on(
+        agent,
+        session,
+        TaskKind::Delegation {
+            agent_id: agent,
+            prompt_hash: "default-conversation".to_string(),
+        },
+        None,
+        Some("tg-sales".to_string()),
+    );
+    kernel
+        .complete_async_task(
+            handle.id,
+            TaskStatus::Completed(serde_json::json!({"result": "default conversation answer"})),
+        )
+        .await
+        .expect("complete async task");
+
+    let primary_got = primary_sent.lock().unwrap().clone();
+    assert_eq!(
+        primary_got.len(),
+        1,
+        "the home adapter owns the default conversation, got {primary_got:?}"
+    );
+    assert!(
+        primary_got[0].starts_with("chat-default:"),
+        "unexpected recipient: {primary_got:?}"
+    );
+    assert!(
+        sales_sent.lock().unwrap().is_empty(),
+        "the recorded account must not address a conversation it never received: {:?}",
+        sales_sent.lock().unwrap()
+    );
+
+    kernel.shutdown();
+}
+
 /// The kernel-side hop of the account plumbing: `AgentControl::send_to_agent_async_tracked`
 /// has to carry the account into the registered task. Registering through
 /// `register_async_task_on` directly (as the other tests do) skips this hop, so
