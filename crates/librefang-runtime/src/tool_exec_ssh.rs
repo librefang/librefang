@@ -189,12 +189,8 @@ mod transport {
     use super::*;
     use russh::client;
     use russh::client::Handler;
-    // russh-keys was merged into `russh::keys` after 0.50; `ssh_key` is
-    // re-exported there. `load_secret_key` parses PEM / OpenSSH private
-    // keys; `PrivateKeyWithHashAlg` carries the negotiated RSA signature
-    // hash into publickey auth.
-    use russh::keys::ssh_key;
-    use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
+    // russh-keys was merged into `russh::keys` after 0.50. `load_secret_key` parses PEM / OpenSSH private keys; `PrivateKeyWithHashAlg` carries the negotiated RSA signature hash into publickey auth.
+    use russh::keys::{load_secret_key, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::sync::Mutex;
@@ -223,7 +219,7 @@ mod transport {
         pub(super) verdict: Arc<Mutex<Option<HostKeyVerdict>>>,
     }
 
-    // russh 0.61's `client::Handler` is a native async trait
+    // russh's `client::Handler` is a native async trait
     // (`-> impl Future + Send`), not an `#[async_trait]` one, so the impl
     // uses a plain `async fn` rather than the macro.
     impl Handler for PinningHandler {
@@ -231,8 +227,17 @@ mod transport {
 
         async fn check_server_key(
             &mut self,
-            server_key: &ssh_key::PublicKey,
+            server_key: &PublicKeyOrCertificate,
         ) -> Result<bool, Self::Error> {
+            // russh 0.63+ hands the handler either a bare host key or an OpenSSH host certificate.
+            // Pins and known-hosts entries are fingerprints of the bare key, so a certificate is checked through the key it certifies: the handshake already proved the server holds that key's private half, and the certificate's CA chain adds nothing the pin relies on.
+            let host_key = match server_key {
+                PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
+                PublicKeyOrCertificate::Certificate(cert) => {
+                    russh::keys::ssh_key::PublicKey::from(cert.public_key().clone())
+                }
+            };
+            let server_key = &host_key;
             // Hash the wire-form public-key bytes ourselves so we control
             // the pin format (hex SHA-256 of the SSH wire blob) — the same
             // bytes `ssh-keygen -l` fingerprints. `to_bytes()` yields the
