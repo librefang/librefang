@@ -922,7 +922,7 @@ def check_repository_automation() -> None:
     expected_contributor_actions = {
         "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8",
-        "Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31",
+        "Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266",
         "peter-evans/create-pull-request@15733dbdfeedb4f7fdb73d13c6f5ac83b710fab8",
     }
     actual_contributor_actions = {
