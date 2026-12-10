@@ -211,6 +211,7 @@ impl LibreFangKernel {
                                 "queued turn panicked; marking it lost",
                             );
                             let _ = store.mark_lost(&agent, &claimed.admission_id);
+                            attempts = 0;
                             continue;
                         }
                     }
