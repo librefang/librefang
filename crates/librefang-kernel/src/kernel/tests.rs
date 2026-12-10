@@ -24094,11 +24094,23 @@ async fn boot_demotes_an_interrupted_queued_turn_to_lost() {
         .expect("claim")
         .expect("the head");
     assert_eq!(claimed.admission_id, entry.admission_id);
-    // Simulate the process dying mid-turn: the row stays in `in_flight`.
+    // A second turn queued behind it must survive the restart as `pending`.
+    let behind = store
+        .enqueue(
+            &agent_id.to_string(),
+            &session_id.to_string(),
+            "",
+            "",
+            "queued behind",
+        )
+        .expect("enqueue behind");
+    // Simulate the process dying mid-turn: the first row stays `in_flight`.
     drop(store);
     kernel.shutdown();
 
     let rebooted = Arc::new(LibreFangKernel::boot_with_config(config()).expect("second boot"));
+    // The sweep runs from `set_self_handle`, the first point with an `Arc`.
+    rebooted.set_self_handle();
     let store = librefang_memory::TurnQueueStore::new(rebooted.memory.substrate.pool());
     let lost = store
         .list_state(
@@ -24112,4 +24124,19 @@ async fn boot_demotes_an_interrupted_queued_turn_to_lost() {
     assert!(store
         .discard(&agent_id.to_string(), &lost[0].admission_id)
         .expect("discard"));
+
+    // The boot sweep also restarted a runner for the lane (it had pending
+    // work), so the tail is either still pending or already claimed by it.
+    // What must never happen is the tail being demoted to `lost` along with
+    // the interrupted head.
+    let tail_lost = store
+        .list_state(
+            &agent_id.to_string(),
+            &session_id.to_string(),
+            librefang_memory::QueueState::Lost,
+        )
+        .expect("lost read")
+        .iter()
+        .any(|row| row.admission_id == behind.admission_id);
+    assert!(!tail_lost, "the queued tail must not be demoted");
 }

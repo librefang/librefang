@@ -101,6 +101,33 @@ impl LibreFangKernel {
         }
     }
 
+    /// Boot sweep for the queue: demote interrupted turns and restart a
+    /// runner for every lane that still has pending work.
+    ///
+    /// Called from `set_self_handle`, which is the first point where an `Arc`
+    /// exists — spawning a runner during `boot_with_config` would either drop
+    /// the `self_handle` nudge or need a kernel that is not yet in an `Arc`.
+    pub(crate) fn recover_turn_queue_after_boot(&self) {
+        let store = TurnQueueStore::new(self.memory.substrate.pool());
+        match store.mark_lost_in_flight() {
+            Ok(0) => {}
+            Ok(count) => tracing::info!("Marked {count} interrupted queued turn(s) as lost"),
+            Err(e) => tracing::warn!(error = %e, "could not recover the turn queue"),
+        }
+        match store.lanes_with_pending() {
+            Ok(lanes) => {
+                for (agent, session) in lanes {
+                    if let (Ok(agent_id), Ok(session_id)) =
+                        (agent.parse::<AgentId>(), session.parse::<SessionId>())
+                    {
+                        self.nudge_turn_queue(agent_id, session_id);
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "could not list pending turn queues"),
+        }
+    }
+
     /// Start a drainer for a lane, when one may already be running.
     ///
     /// Called when a lane is resumed, and by the gate on every enqueue.
