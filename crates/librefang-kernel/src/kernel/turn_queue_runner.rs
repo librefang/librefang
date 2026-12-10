@@ -56,6 +56,18 @@ impl LibreFangKernel {
         if QUEUE_BYPASS.try_with(|_| ()).is_ok() {
             return None;
         }
+        // External-channel messages keep the pre-queue behaviour (wait, then
+        // answer on the same bridge call). Queuing them would be a regression:
+        // the drained turn has no way back to the adapter, and the bridge drops
+        // an empty reply, so the sender would see silence instead of a slower
+        // answer. Delivery of drained turns belongs with the channel work.
+        // The dashboard is not one of those adapters: it speaks the reserved
+        // `webui` channel and its replies come back over the session stream.
+        if sender_context.is_some_and(|ctx| {
+            !ctx.channel.is_empty() && ctx.channel != crate::SYSTEM_CHANNEL_WEBUI
+        }) {
+            return None;
+        }
         if !self.turn_in_flight(agent_id, session_id) {
             return None;
         }

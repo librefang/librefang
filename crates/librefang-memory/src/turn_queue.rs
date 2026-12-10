@@ -168,7 +168,9 @@ impl TurnQueueStore {
 
     /// Claim the head of the lane for a worker.
     ///
-    /// Returns `None` when the lane is empty or paused. The read and the state
+    /// Returns `None` when the lane is empty, paused, or already has a row in
+    /// flight: one turn at a time per conversation, and the runner claims
+    /// before the turn takes the kernel's lock. The read and the state
     /// change share one `Immediate` transaction so two workers cannot claim the
     /// same row.
     pub fn claim_next(
@@ -189,6 +191,22 @@ impl TurnQueueStore {
             .optional()
             .map_err(LibreFangError::memory)?;
         if paused.is_some() {
+            return Ok(None);
+        }
+        // One turn at a time per lane. The runner claims a row *before* the
+        // turn takes the conversation lock, so without this check a second
+        // runner could claim the next row in that window and then park on the
+        // mutex, breaking FIFO order. A lane with a row already in flight
+        // serves nobody else until that row completes or boot marks it lost.
+        let in_flight: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM turn_queue
+                 WHERE agent_id = ?1 AND session_id = ?2 AND state = 'in_flight'",
+                rusqlite::params![agent_id, session_id],
+                |row| row.get(0),
+            )
+            .map_err(LibreFangError::memory)?;
+        if in_flight > 0 {
             return Ok(None);
         }
         let head: Option<i64> = tx
@@ -228,8 +246,32 @@ impl TurnQueueStore {
     }
 
     /// Remove a turn the operator discarded, whatever its state.
-    pub fn discard(&self, admission_id: &str) -> LibreFangResult<bool> {
-        self.delete(admission_id)
+    ///
+    /// Scoped by agent: an admission id from another agent's lane must not be
+    /// deletable through this agent's route.
+    pub fn discard(&self, agent_id: &str, admission_id: &str) -> LibreFangResult<bool> {
+        let conn = self.pool.get().map_err(LibreFangError::memory)?;
+        let changed = conn
+            .execute(
+                "DELETE FROM turn_queue WHERE admission_id = ?1 AND agent_id = ?2",
+                rusqlite::params![admission_id, agent_id],
+            )
+            .map_err(LibreFangError::memory)?;
+        Ok(changed > 0)
+    }
+
+    /// Every lane that still has pending turns, for the boot sweep.
+    pub fn lanes_with_pending(&self) -> LibreFangResult<Vec<(String, String)>> {
+        let conn = self.pool.get().map_err(LibreFangError::memory)?;
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT agent_id, session_id FROM turn_queue WHERE state = 'pending'")
+            .map_err(LibreFangError::memory)?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(LibreFangError::memory)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(LibreFangError::memory)?;
+        Ok(rows)
     }
 
     fn delete(&self, admission_id: &str) -> LibreFangResult<bool> {
@@ -376,8 +418,13 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].body, "two");
 
-        // The claimed row is not pending any more, so a second claim takes the
-        // next one instead of re-claiming the same turn.
+        // One turn at a time per lane: while the first row is in flight the
+        // next one is not claimable, so a second runner cannot serve the lane
+        // concurrently (or park on the kernel lock holding a claimed row).
+        assert!(store.claim_next("a1", "s1").unwrap().is_none());
+
+        // Once the first turn completes, the lane advances in order.
+        store.complete(&claimed.admission_id).unwrap();
         let next = store.claim_next("a1", "s1").unwrap().expect("a turn");
         assert_eq!(next.body, "two");
         assert!(store.claim_next("a1", "s1").unwrap().is_none());
@@ -422,9 +469,9 @@ mod tests {
             .unwrap();
 
         assert!(store.complete(&done.admission_id).unwrap());
-        assert!(store.discard(&dropped.admission_id).unwrap());
+        assert!(store.discard("a1", &dropped.admission_id).unwrap());
         // Discarding twice is not an error, just a no-op.
-        assert!(!store.discard(&dropped.admission_id).unwrap());
+        assert!(!store.discard("a1", &dropped.admission_id).unwrap());
         assert!(store.lane("a1", "s1").unwrap().is_empty());
     }
 
@@ -451,7 +498,7 @@ mod tests {
         assert_eq!(pending[0].body, "two");
 
         // Discarding the lost row frees the lane without touching the tail.
-        store.discard(&lost[0].admission_id).unwrap();
+        store.discard("a1", &lost[0].admission_id).unwrap();
         assert_eq!(store.lane("a1", "s1").unwrap().len(), 1);
     }
 

@@ -1799,14 +1799,6 @@ fn migrate_v65(conn: &Connection) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
-/// v67: versioned session artifacts.
-///
-/// One row per `(session, path, version)`; the bytes live in the
-/// content-addressed blob store and are shared across sessions. `version`
-/// increments per path only when the content hash changes, so re-writing
-/// identical bytes is a read of the latest row rather than a new version.
-/// `message_id` is the message that produced the write (nullable: crons and
-/// triggers have none). Purely additive.
 /// v68: the durable per-conversation turn queue.
 ///
 /// A message sent while a session is already working on a turn is queued here
@@ -1846,6 +1838,14 @@ fn migrate_v68(conn: &Connection) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
+/// v67: versioned session artifacts.
+///
+/// One row per `(session, path, version)`; the bytes live in the
+/// content-addressed blob store and are shared across sessions. `version`
+/// increments per path only when the content hash changes, so re-writing
+/// identical bytes is a read of the latest row rather than a new version.
+/// `message_id` is the message that produced the write (nullable: crons and
+/// triggers have none). Purely additive.
 fn migrate_v67(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS artifacts (

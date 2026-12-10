@@ -117,7 +117,7 @@ pub async fn discard(
         return super::ApiErrorResponse::bad_request("invalid agent id").into_response();
     };
     let store = store(&state);
-    match store.discard(&admission_id) {
+    match store.discard(&agent_id.to_string(), &admission_id) {
         Ok(true) => Json(serde_json::json!({ "discarded": admission_id })).into_response(),
         Ok(false) => super::ApiErrorResponse::not_found("no such queued turn").into_response(),
         Err(e) => {

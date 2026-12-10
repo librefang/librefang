@@ -2610,18 +2610,6 @@ impl LibreFangKernel {
             }
         };
 
-        // Register the SessionInterrupt clone now that `effective_session_id`
-        // is known. Forks deliberately skip this — they share the parent's
-        // entry by lookup (see `run_forked_agent_streaming`) and must not
-        // overwrite it. See #3172 for the rekey rationale.
-        if !loop_opts.is_fork {
-            if let Some(interrupt) = loop_opts.interrupt.as_ref() {
-                self.agents
-                    .session_interrupts
-                    .insert((agent_id, effective_session_id), interrupt.clone());
-            }
-        }
-
         // Turn queue gate (streaming path). Forks never queue: they share the
         // parent's turn by construction.
         if !loop_opts.is_fork {
@@ -2647,6 +2635,18 @@ impl LibreFangKernel {
                     })
                 });
                 return Ok((rx, handle));
+            }
+        }
+
+        // Register the SessionInterrupt clone now that `effective_session_id`
+        // is known. Forks deliberately skip this — they share the parent's
+        // entry by lookup (see `run_forked_agent_streaming`) and must not
+        // overwrite it. See #3172 for the rekey rationale.
+        if !loop_opts.is_fork {
+            if let Some(interrupt) = loop_opts.interrupt.as_ref() {
+                self.agents
+                    .session_interrupts
+                    .insert((agent_id, effective_session_id), interrupt.clone());
             }
         }
 

@@ -3314,6 +3314,33 @@ system_prompt = "You are a helpful assistant."
             }
         }
 
+        // Turn queue (migration 68): a turn that was being served when the
+        // process died is demoted to `lost` (it cannot be finished or safely
+        // repeated — the operator discards it), and any lane that still has
+        // pending turns gets a runner, because the one that would have drained
+        // it died with the queue's owner.
+        {
+            let store = librefang_memory::TurnQueueStore::new(kernel.memory.substrate.pool());
+            match store.mark_lost_in_flight() {
+                Ok(0) => {}
+                Ok(count) => info!("Marked {count} interrupted queued turn(s) as lost"),
+                Err(e) => tracing::warn!(error = %e, "could not recover the turn queue"),
+            }
+            match store.lanes_with_pending() {
+                Ok(lanes) => {
+                    for (agent, session) in lanes {
+                        if let (Ok(agent_id), Ok(session_id)) = (
+                            agent.parse::<librefang_types::agent::AgentId>(),
+                            session.parse::<librefang_types::agent::SessionId>(),
+                        ) {
+                            kernel.nudge_turn_queue(agent_id, session_id);
+                        }
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "could not list pending turn queues"),
+            }
+        }
+
         // Load workflow templates
         {
             let user_dir = kernel.home_dir_boot.join("workflows").join("templates");

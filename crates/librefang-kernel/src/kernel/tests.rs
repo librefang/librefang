@@ -24050,3 +24050,66 @@ async fn a_send_to_a_busy_conversation_queues_instead_of_parking() {
     assert_eq!(lane[0].admission_id, admission);
     assert_eq!(lane[0].body, "second message while busy");
 }
+
+/// A turn that was being served when the process died must come back as
+/// `lost` (discardable) after the next boot, not as a permanent `in_flight`
+/// row that no surface lists and no claim can reach.
+#[tokio::test(flavor = "multi_thread")]
+async fn boot_demotes_an_interrupted_queued_turn_to_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().to_path_buf();
+    std::fs::create_dir_all(home_dir.join("data")).unwrap();
+    let config = || KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        mode: librefang_types::config::KernelMode::Stable,
+        ..KernelConfig::default()
+    };
+
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config()).expect("kernel should boot"));
+    kernel.set_self_handle();
+    let agent_id = kernel
+        .spawn_agent(test_manifest("queue-boot", "Turn queue boot sweep", vec![]))
+        .expect("spawn should succeed");
+    let session_id = kernel
+        .agents
+        .registry
+        .get(agent_id)
+        .expect("agent entry")
+        .session_id;
+
+    let store = librefang_memory::TurnQueueStore::new(kernel.memory.substrate.pool());
+    let entry = store
+        .enqueue(
+            &agent_id.to_string(),
+            &session_id.to_string(),
+            "",
+            "",
+            "interrupted turn",
+        )
+        .expect("enqueue");
+    let claimed = store
+        .claim_next(&agent_id.to_string(), &session_id.to_string())
+        .expect("claim")
+        .expect("the head");
+    assert_eq!(claimed.admission_id, entry.admission_id);
+    // Simulate the process dying mid-turn: the row stays in `in_flight`.
+    drop(store);
+    kernel.shutdown();
+
+    let rebooted = Arc::new(LibreFangKernel::boot_with_config(config()).expect("second boot"));
+    let store = librefang_memory::TurnQueueStore::new(rebooted.memory.substrate.pool());
+    let lost = store
+        .list_state(
+            &agent_id.to_string(),
+            &session_id.to_string(),
+            librefang_memory::QueueState::Lost,
+        )
+        .expect("lost read");
+    assert_eq!(lost.len(), 1, "the interrupted turn must come back as lost");
+    assert_eq!(lost[0].admission_id, entry.admission_id);
+    assert!(store
+        .discard(&agent_id.to_string(), &lost[0].admission_id)
+        .expect("discard"));
+}
