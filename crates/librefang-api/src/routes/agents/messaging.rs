@@ -696,6 +696,12 @@ pub async fn send_message_stream(
                             "detail": detail,
                         }))
                         .unwrap_or_else(|_| Event::default().data("error")),
+                    // The turn never started: the conversation is busy and
+                    // the message is waiting in the durable queue.
+                    StreamEvent::Queued { admission_id } => Event::default()
+                        .event("queued")
+                        .json_data(serde_json::json!({ "admission_id": admission_id }))
+                        .unwrap_or_else(|_| Event::default().data("error")),
                     StreamEvent::OwnerNotice { text } => Event::default()
                         .event("owner_notice")
                         .json_data(serde_json::json!({ "text": text }))

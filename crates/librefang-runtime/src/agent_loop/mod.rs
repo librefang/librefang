@@ -1078,6 +1078,7 @@ async fn run_agent_loop_inner(
     // Early return if driver is not configured
     if !driver.is_configured() {
         return Ok(AgentLoopResult {
+            queued: None,
             hit_iteration_cap: false,
             truncated_by_continuation: false,
             silent: true,
@@ -1561,6 +1562,7 @@ async fn run_agent_loop_inner(
             debug!(iteration, "Agent loop interrupted by session cancel signal");
             // Carry everything the turn already accumulated: the kernel settles the quota reservation and records cost from `total_usage`, so a zeroed result would credit back every LLM call that ran before the interrupt.
             return Ok(AgentLoopResult {
+                queued: None,
                 hit_iteration_cap: false,
                 truncated_by_continuation: false,
                 silent: true,
@@ -2775,6 +2777,7 @@ async fn run_agent_loop_inner(
                     };
                     fire_hook_best_effort(hooks, &ctx);
                     return Ok(AgentLoopResult {
+                        queued: None,
                         hit_iteration_cap: false,
                         truncated_by_continuation: true,
                         response: text,
@@ -2913,6 +2916,7 @@ async fn run_agent_loop_inner(
     }
 
     Ok(AgentLoopResult {
+        queued: None,
         response: text,
         total_usage,
         iterations: max_iterations,

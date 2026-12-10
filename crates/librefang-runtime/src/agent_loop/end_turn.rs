@@ -106,6 +106,7 @@ pub(super) fn build_silent_agent_loop_result(
     new_messages_start: usize,
 ) -> AgentLoopResult {
     AgentLoopResult {
+        queued: None,
         hit_iteration_cap: false,
         truncated_by_continuation: false,
         response: String::new(),
@@ -509,6 +510,7 @@ pub(super) async fn finalize_successful_end_turn(
 
     let tool_call_count = end_turn.decision_traces.len();
     Ok(AgentLoopResult {
+        queued: None,
         hit_iteration_cap: false,
         truncated_by_continuation: false,
         response: end_turn.final_response,

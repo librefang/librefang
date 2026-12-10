@@ -23990,3 +23990,63 @@ fn taint_egress_deny_and_timeout_carry_reason_codes() {
         "plain deny"
     );
 }
+
+/// The turn queue's gate: while another task holds the conversation's
+/// serialization lock, a send must not park on it — it lands in the durable
+/// queue and returns at once with the admission id.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_to_a_busy_conversation_queues_instead_of_parking() {
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().to_path_buf();
+    std::fs::create_dir_all(home_dir.join("data")).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        mode: librefang_types::config::KernelMode::Stable,
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel should boot"));
+    kernel.set_self_handle();
+
+    let manifest = test_manifest("queue-busy", "Turn queue gate", vec![]);
+    let agent_id = kernel.spawn_agent(manifest).expect("spawn should succeed");
+    let session_id = kernel
+        .agents
+        .registry
+        .get(agent_id)
+        .expect("agent entry")
+        .session_id;
+
+    // Another task is mid-turn on the canonical session: hold the per-agent
+    // lock the non-streaming path takes when there is no session override.
+    let lock = kernel
+        .agents
+        .agent_msg_locks
+        .entry(agent_id)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let _held = lock.lock().await;
+
+    assert!(
+        kernel.turn_in_flight(agent_id, session_id),
+        "a held conversation lock must read as busy"
+    );
+
+    let result = kernel
+        .send_message(agent_id, "second message while busy")
+        .await
+        .expect("a busy conversation must not fail the send");
+    let admission = result
+        .queued
+        .expect("the gate must report the admission id instead of running");
+    assert!(result.response.is_empty(), "no turn ran");
+
+    let store = librefang_memory::TurnQueueStore::new(kernel.memory.substrate.pool());
+    let lane = store
+        .lane(&agent_id.to_string(), &session_id.to_string())
+        .expect("lane read");
+    assert_eq!(lane.len(), 1, "exactly the queued message");
+    assert_eq!(lane[0].admission_id, admission);
+    assert_eq!(lane[0].body, "second message while busy");
+}

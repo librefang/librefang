@@ -111,6 +111,35 @@ pub trait KernelApi: KernelHandle + Send + Sync {
     fn media(&self) -> &librefang_runtime::media_understanding::MediaEngine;
     fn media_drivers(&self) -> &librefang_runtime::media::MediaDriverCache;
     fn memory_substrate(&self) -> &Arc<MemorySubstrate>;
+
+    /// Effective session a send would land in, resolved exactly as the send
+    /// path resolves it (`session_mode`, sender context, explicit override).
+    ///
+    /// Surfaces that must act per conversation before dispatching — the turn
+    /// queue gate is the first — read the lane through this instead of
+    /// re-deriving it from the manifest, so the gate and the turn cannot
+    /// disagree about which session a message belongs to.
+    fn dispatch_session_id(
+        &self,
+        agent_id: librefang_types::agent::AgentId,
+        sender_context: Option<&librefang_channels::types::SenderContext>,
+        session_mode_override: Option<librefang_types::agent::SessionMode>,
+        session_id_override: Option<librefang_types::agent::SessionId>,
+    ) -> Option<librefang_types::agent::SessionId>;
+
+    /// Whether a turn is running right now for this `(agent, session)`.
+    fn turn_in_flight(
+        &self,
+        agent_id: librefang_types::agent::AgentId,
+        session_id: librefang_types::agent::SessionId,
+    ) -> bool;
+
+    /// Start draining a lane that was paused (or whose runner exited).
+    fn nudge_turn_queue(
+        &self,
+        agent_id: librefang_types::agent::AgentId,
+        session_id: librefang_types::agent::SessionId,
+    );
     fn metering_ref(&self) -> &Arc<MeteringEngine>;
     fn pairing_ref(&self) -> &PairingManager;
     fn proactive_memory_store(&self) -> Option<&Arc<librefang_memory::ProactiveMemoryStore>>;
@@ -1021,6 +1050,36 @@ impl KernelApi for LibreFangKernel {
     }
     fn memory_substrate(&self) -> &Arc<MemorySubstrate> {
         <Self as crate::MemorySubsystemApi>::substrate_ref(self)
+    }
+
+    fn dispatch_session_id(
+        &self,
+        agent_id: librefang_types::agent::AgentId,
+        sender_context: Option<&librefang_channels::types::SenderContext>,
+        session_mode_override: Option<librefang_types::agent::SessionMode>,
+        session_id_override: Option<librefang_types::agent::SessionId>,
+    ) -> Option<librefang_types::agent::SessionId> {
+        LibreFangKernel::dispatch_session_id(
+            self,
+            agent_id,
+            sender_context,
+            session_mode_override,
+            session_id_override,
+        )
+    }
+    fn turn_in_flight(
+        &self,
+        agent_id: librefang_types::agent::AgentId,
+        session_id: librefang_types::agent::SessionId,
+    ) -> bool {
+        LibreFangKernel::turn_in_flight(self, agent_id, session_id)
+    }
+    fn nudge_turn_queue(
+        &self,
+        agent_id: librefang_types::agent::AgentId,
+        session_id: librefang_types::agent::SessionId,
+    ) {
+        LibreFangKernel::nudge_turn_queue(self, agent_id, session_id)
     }
     fn metering_ref(&self) -> &Arc<MeteringEngine> {
         <Self as crate::MeteringSubsystemApi>::metering_engine(self)

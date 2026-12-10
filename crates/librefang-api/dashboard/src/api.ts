@@ -4928,6 +4928,59 @@ export async function switchAgentSession(
   );
 }
 
+
+// ---------------------------------------------------------------------------
+// Per-conversation turn queue (migration 68).
+//
+// A message sent while the conversation is already working waits here instead
+// of blocking the request. The composer strip reads this lane, can discard an
+// entry, and can hold the whole lane with pause/resume.
+// ---------------------------------------------------------------------------
+
+/** One queued turn as the strip renders it. */
+export interface TurnQueueEntry {
+  admission_id: string;
+  body: string;
+  sender_id: string;
+  channel: string;
+  created_at: string;
+}
+
+/** A conversation's queue: waiting turns, turns lost to a restart, and the pause flag. */
+export interface TurnQueueLane {
+  paused: boolean;
+  pending: TurnQueueEntry[];
+  lost: TurnQueueEntry[];
+}
+
+export async function getTurnQueue(
+  agentId: string,
+  sessionId: string
+): Promise<TurnQueueLane> {
+  return get<TurnQueueLane>(
+    `/api/agents/${encodeURIComponent(agentId)}/queue?session_id=${encodeURIComponent(sessionId)}`
+  );
+}
+
+export async function discardQueuedTurn(
+  agentId: string,
+  admissionId: string
+): Promise<void> {
+  await del(
+    `/api/agents/${encodeURIComponent(agentId)}/queue/${encodeURIComponent(admissionId)}`
+  );
+}
+
+export async function setTurnQueuePaused(
+  agentId: string,
+  sessionId: string,
+  paused: boolean
+): Promise<void> {
+  await post(`/api/agents/${encodeURIComponent(agentId)}/queue/${paused ? "pause" : "resume"}`, {
+    session_id: sessionId,
+  });
+}
+
 export async function listAgentSessions(agentId: string): Promise<SessionListItem[]> {
   const data = await get<{ sessions?: SessionListItem[] }>(
     `/api/agents/${encodeURIComponent(agentId)}/sessions`
