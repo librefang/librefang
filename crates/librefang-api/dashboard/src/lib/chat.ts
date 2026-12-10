@@ -184,6 +184,8 @@ export interface TerminalRoutableMessage {
   memories_used?: string[];
   thinking?: string;
   thinkingCollapsed?: boolean;
+  /** When the turn finished; the work log folds with its duration. */
+  completedAt?: Date;
 }
 
 /** A terminal WS frame carrying the `message_id` that correlates it to its turn (#6390). */
@@ -222,7 +224,9 @@ export function applyForeignTerminalFrame<M extends TerminalRoutableMessage>(
             ...m,
             content: frame.content || m.content,
             isStreaming: false,
-            completedAt: new Date(),
+            // A late frame for a bubble that already closed must not stretch
+            // its duration: only a live turn stamps its own end.
+            completedAt: m.isStreaming ? new Date() : m.completedAt,
             tokens:
               frame.output_tokens != null || frame.input_tokens != null
                 ? {
@@ -246,7 +250,7 @@ export function applyForeignTerminalFrame<M extends TerminalRoutableMessage>(
       ? {
           ...m,
           isStreaming: false,
-          completedAt: new Date(),
+          completedAt: m.isStreaming ? new Date() : m.completedAt,
           error: frame.content || "WebSocket error",
           errorCode: frame.code,
         }
