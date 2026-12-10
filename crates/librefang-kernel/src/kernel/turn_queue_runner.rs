@@ -39,6 +39,13 @@ const BUSY_POLL: Duration = Duration::from_millis(250);
 /// The next enqueue, pause/resume or restart starts a fresh runner.
 const BUSY_WAIT_LIMIT: Duration = Duration::from_secs(60 * 60);
 
+/// How many times a queued turn is retried when it cannot start at all
+/// (typically: the boot sweep outran the agent registry).
+const MAX_START_ATTEMPTS: u32 = 5;
+
+/// Backoff between those attempts.
+const START_RETRY: Duration = Duration::from_secs(2);
+
 impl LibreFangKernel {
     /// Queue `message` if `session_id` already has a turn running.
     ///
@@ -150,6 +157,7 @@ impl LibreFangKernel {
     ) {
         tokio::spawn(async move {
             let started = Instant::now();
+            let mut attempts = 0u32;
             loop {
                 if kernel.turn_in_flight(agent_id, session_id) {
                     if started.elapsed() > BUSY_WAIT_LIMIT {
@@ -194,21 +202,43 @@ impl LibreFangKernel {
                         // this stream, so drain it and wait for the loop.
                         while rx.recv().await.is_some() {}
                         if handle.await.is_err() {
+                            // The loop panicked with an unknown amount of work
+                            // behind it: that is exactly the `lost` case — the
+                            // operator decides, nothing is retried silently.
                             tracing::warn!(
                                 agent = %agent_id,
                                 admission = %claimed.admission_id,
-                                "queued turn panicked",
+                                "queued turn panicked; marking it lost",
                             );
+                            let _ = store.mark_lost(&agent, &claimed.admission_id);
+                            continue;
                         }
                     }
                     Err(e) => {
+                        // The turn never started. During boot this is the
+                        // common case: the sweep can outrun the agent
+                        // registry. Put the row back and retry a few times
+                        // instead of deleting work that never ran.
                         tracing::warn!(
                             agent = %agent_id,
                             admission = %claimed.admission_id,
-                            "queued turn could not start: {e}",
+                            "queued turn could not start, requeueing: {e}",
                         );
+                        let _ = store.requeue(&agent, &claimed.admission_id);
+                        attempts += 1;
+                        if attempts >= MAX_START_ATTEMPTS {
+                            tracing::warn!(
+                                agent = %agent_id,
+                                "queued turn still could not start after {attempts} attempts; \
+                                 leaving it pending",
+                            );
+                            return;
+                        }
+                        tokio::time::sleep(START_RETRY).await;
+                        continue;
                     }
                 }
+                attempts = 0;
                 if let Err(e) = store.complete(&claimed.admission_id) {
                     tracing::warn!(error = %e, "failed to clear a finished queued turn");
                 }

@@ -260,6 +260,36 @@ impl TurnQueueStore {
         Ok(changed > 0)
     }
 
+    /// Put a claimed turn back at its place in the lane.
+    ///
+    /// Used when the runner could not start the turn at all (the agent is not
+    /// registered yet during boot, the driver refused): deleting it, as
+    /// `complete` would, silently loses work that never ran.
+    pub fn requeue(&self, agent_id: &str, admission_id: &str) -> LibreFangResult<bool> {
+        let conn = self.pool.get().map_err(LibreFangError::memory)?;
+        let changed = conn
+            .execute(
+                "UPDATE turn_queue SET state = 'pending', claimed_at = NULL
+                 WHERE admission_id = ?1 AND agent_id = ?2 AND state = 'in_flight'",
+                rusqlite::params![admission_id, agent_id],
+            )
+            .map_err(LibreFangError::memory)?;
+        Ok(changed > 0)
+    }
+
+    /// Demote one claimed turn to `lost` (it ran but its outcome is unknown).
+    pub fn mark_lost(&self, agent_id: &str, admission_id: &str) -> LibreFangResult<bool> {
+        let conn = self.pool.get().map_err(LibreFangError::memory)?;
+        let changed = conn
+            .execute(
+                "UPDATE turn_queue SET state = 'lost'
+                 WHERE admission_id = ?1 AND agent_id = ?2 AND state = 'in_flight'",
+                rusqlite::params![admission_id, agent_id],
+            )
+            .map_err(LibreFangError::memory)?;
+        Ok(changed > 0)
+    }
+
     /// Every lane that still has pending turns, for the boot sweep.
     pub fn lanes_with_pending(&self) -> LibreFangResult<Vec<(String, String)>> {
         let conn = self.pool.get().map_err(LibreFangError::memory)?;
@@ -500,6 +530,37 @@ mod tests {
         // Discarding the lost row frees the lane without touching the tail.
         store.discard("a1", &lost[0].admission_id).unwrap();
         assert_eq!(store.lane("a1", "s1").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn requeue_restores_a_claimed_turn_and_mark_lost_demotes_it() {
+        let store = store();
+        let first = store.enqueue("a1", "s1", "u", "dashboard", "one").unwrap();
+        let second = store.enqueue("a1", "s1", "u", "dashboard", "two").unwrap();
+
+        let claimed = store.claim_next("a1", "s1").unwrap().expect("a turn");
+        assert_eq!(claimed.admission_id, first.admission_id);
+        assert!(store.requeue("a1", &first.admission_id).unwrap());
+        // Back at the head of the lane, and nothing is left in flight.
+        let lane = store.lane("a1", "s1").unwrap();
+        assert_eq!(lane.len(), 2);
+        assert_eq!(lane[0].admission_id, first.admission_id);
+
+        // Claim again and demote: the row stays visible as lost, not deleted.
+        let claimed = store.claim_next("a1", "s1").unwrap().expect("a turn");
+        assert!(store.mark_lost("a1", &claimed.admission_id).unwrap());
+        assert!(store.lane("a1", "s1").unwrap().len() == 1);
+        let lost = store.list_state("a1", "s1", QueueState::Lost).unwrap();
+        assert_eq!(lost.len(), 1);
+        assert_eq!(lost[0].admission_id, claimed.admission_id);
+        assert_eq!(lost[0].body, "one");
+        assert_eq!(
+            store.lane("a1", "s1").unwrap()[0].admission_id,
+            second.admission_id
+        );
+
+        // Scoped by agent: another agent cannot steal the row.
+        assert!(!store.requeue("other", &second.admission_id).unwrap());
     }
 
     #[test]
