@@ -72,6 +72,20 @@ describe("TurnWorkLog", () => {
     expect(screen.getAllByTestId("tool-card")).toHaveLength(2);
   });
 
+  it("folds itself when the turn finishes", () => {
+    const tools = [tool("read_file")];
+    const { rerender } = render(
+      <TurnWorkLog tools={tools} startedAt={new Date(0)} running />
+    );
+    expect(screen.getAllByTestId("tool-card")).toHaveLength(1);
+
+    rerender(
+      <TurnWorkLog tools={tools} startedAt={new Date(0)} completedAt={new Date(9_000)} running={false} />
+    );
+    expect(screen.getByText("chat.work_log_finished:9s")).toBeInTheDocument();
+    expect(screen.queryByTestId("tool-card")).not.toBeInTheDocument();
+  });
+
   it("counts failed steps without hiding them", async () => {
     render(
       <TurnWorkLog

@@ -222,6 +222,7 @@ export function applyForeignTerminalFrame<M extends TerminalRoutableMessage>(
             ...m,
             content: frame.content || m.content,
             isStreaming: false,
+            completedAt: new Date(),
             tokens:
               frame.output_tokens != null || frame.input_tokens != null
                 ? {
@@ -245,6 +246,7 @@ export function applyForeignTerminalFrame<M extends TerminalRoutableMessage>(
       ? {
           ...m,
           isStreaming: false,
+          completedAt: new Date(),
           error: frame.content || "WebSocket error",
           errorCode: frame.code,
         }

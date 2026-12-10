@@ -55,6 +55,12 @@ export const TurnWorkLog = React.memo(function TurnWorkLog({
     if (running && !inflatedByRun) {
       setExpanded(true);
       setInflatedByRun(true);
+    } else if (!running && inflatedByRun) {
+      // The turn finished: fold back to the one-line summary. The flag makes
+      // this fire once per run, so a later manual expand is not undone by an
+      // unrelated re-render.
+      setExpanded(false);
+      setInflatedByRun(false);
     }
   }, [running, inflatedByRun]);
 
@@ -109,6 +115,10 @@ export const TurnWorkLog = React.memo(function TurnWorkLog({
         {stats.errors > 0 && (
           <span
             className="inline-flex items-center gap-0.5 shrink-0 text-danger"
+            aria-label={t("chat.work_log_errors", {
+              count: stats.errors,
+              defaultValue: "{{count}} failed",
+            })}
             title={t("chat.work_log_errors", {
               count: stats.errors,
               defaultValue: "{{count}} failed",
