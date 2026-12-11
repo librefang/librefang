@@ -1749,6 +1749,17 @@ struct MirrorKernel {
     >,
     sent: SentLog,
     fail_append: bool,
+    /// The account each `resolve_channel_owner` call carried, in order.
+    ///
+    /// The mirror has to hand the owner resolver the account the send actually
+    /// uses — resolving the bare channel key instead picks whichever instance is
+    /// registered under it (#8525), and with it another agent's binding.
+    accounts_seen: std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
+    /// What `channel_scope_name` answers, keyed by the argument it was asked
+    /// about: an instance name and the channel **type** it resolves to.
+    /// Keyed rather than constant so a test that normalises the wrong string
+    /// (the recipient, say) fails instead of passing silently.
+    scope_by_channel: Option<(&'static str, String)>,
 }
 
 #[async_trait::async_trait]
@@ -1979,8 +1990,21 @@ impl ChannelSender for MirrorKernel {
         &self,
         _channel: &str,
         _chat_id: &str,
+        account_id: Option<&str>,
     ) -> Option<librefang_types::agent::AgentId> {
+        self.accounts_seen
+            .lock()
+            .unwrap()
+            .push(account_id.map(str::to_string));
         self.owner_id
+    }
+
+    fn channel_scope_name(&self, channel: &str) -> Option<String> {
+        self.scope_by_channel
+            .as_ref()
+            .and_then(|(instance, channel_type)| {
+                (channel == *instance).then(|| channel_type.clone())
+            })
     }
 }
 
@@ -2028,6 +2052,8 @@ async fn channel_send_mirror_renames_a_reserved_channel_before_deriving_the_sess
             appended: Arc::clone(&appended),
             sent: Arc::new(std::sync::Mutex::new(Vec::new())),
             fail_append: false,
+            scope_by_channel: None,
+            accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
         });
 
         let input = serde_json::json!({
@@ -2094,6 +2120,8 @@ async fn test_channel_send_mirrors_to_channel_owner_session() {
         appended: Arc::clone(&appended),
         sent: Arc::new(std::sync::Mutex::new(Vec::new())),
         fail_append: false,
+        scope_by_channel: None,
+        accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
     });
 
     let input = serde_json::json!({
@@ -2132,6 +2160,187 @@ async fn test_channel_send_mirrors_to_channel_owner_session() {
     );
 }
 
+/// #8862: a send addressed by sidecar **instance name** must mirror into the
+/// session inbound writes to, not into a sibling keyed by the instance.
+///
+/// On a daemon running several instances of one channel type, `channel_send`
+/// has to name the instance — a type-only lookup is refused as ambiguous
+/// (#8526) — while session scope is derived from the channel *type* on every
+/// other path. Hashing the raw argument produced `<instance>:<chat>`, a
+/// different uuid5 from the inbound `<type>:<chat>`, so the mirrored message
+/// landed in a session no inbound turn ever reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_send_mirror_uses_the_channel_type_for_an_instance_named_send() {
+    use librefang_types::agent::{AgentId, SessionId};
+
+    let owner = AgentId(uuid::Uuid::parse_str("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap());
+    let appended = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kernel: Arc<dyn KernelHandle> = Arc::new(MirrorKernel {
+        owner_id: Some(owner),
+        appended: Arc::clone(&appended),
+        sent: Arc::new(std::sync::Mutex::new(Vec::new())),
+        fail_append: false,
+        scope_by_channel: Some(("bot-a", "telegram".to_string())),
+        accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+    });
+
+    let input = serde_json::json!({
+        "channel": "bot-a",
+        "recipient": "99999",
+        "message": "cron report",
+    });
+
+    let result = tool_channel_send(
+        &input,
+        Some(&kernel),
+        None,
+        Some("99999"),
+        None,
+        None,
+        None, // sender_account_id
+        Some("caller-agent-id"),
+        &[],
+    )
+    .await;
+    assert!(result.is_ok(), "send should succeed: {:?}", result);
+
+    let msgs = appended.lock().unwrap();
+    assert_eq!(msgs.len(), 1, "exactly one message should be mirrored");
+    assert_eq!(
+        msgs[0].0,
+        SessionId::for_sender_scope(owner, "telegram", Some("99999")),
+        "the mirror must land on the inbound `<type>:<chat>` session"
+    );
+    assert_ne!(
+        msgs[0].0,
+        SessionId::for_sender_scope(owner, "bot-a", Some("99999")),
+        "the mirror must not land on `<instance>:<chat>`"
+    );
+}
+
+/// #8243 on the **instance-named** path: when the resolved channel type is
+/// itself a reserved name, the sanitisation has to be applied to the resolved
+/// type, not just to the raw argument.
+///
+/// The sibling test above covers a caller that passes the reserved name
+/// directly (`scope_name: None`). That says nothing about the branch this PR
+/// adds: there the name is resolved through the adapter registry first, and a
+/// sidecar configured with `channel_type = "cron"` arrives as `Some("cron")`.
+/// Skipping `resolve_scope_channel` inside that branch would put the mirror back
+/// into the kernel's own cron session — the exact defect #8243 fixed (#8862
+/// review).
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_send_mirror_sanitizes_a_reserved_channel_type_resolved_from_an_instance() {
+    use librefang_types::agent::{AgentId, SessionId};
+
+    let owner = AgentId(uuid::Uuid::parse_str("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap());
+
+    for reserved in librefang_channels::types::RESERVED_SYSTEM_CHANNEL_NAMES {
+        let appended = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kernel: Arc<dyn KernelHandle> = Arc::new(MirrorKernel {
+            owner_id: Some(owner),
+            appended: Arc::clone(&appended),
+            sent: Arc::new(std::sync::Mutex::new(Vec::new())),
+            fail_append: false,
+            scope_by_channel: Some(("bot-a", (*reserved).to_string())),
+            accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+        });
+
+        let input = serde_json::json!({
+            "channel": "bot-a",
+            "recipient": "99999",
+            "message": "outbound body",
+        });
+
+        tool_channel_send(
+            &input,
+            Some(&kernel),
+            None,
+            Some("99999"),
+            None,
+            None,
+            None, // sender_account_id
+            Some("caller-agent-id"),
+            &[],
+        )
+        .await
+        .unwrap_or_else(|e| panic!("send through {reserved:?} should succeed: {e:?}"));
+
+        let appended = appended.lock().unwrap();
+        assert_eq!(appended.len(), 1, "expected exactly one mirrored message");
+
+        let external = SessionId::for_sender_scope(
+            owner,
+            &librefang_channels::types::sanitize_channel_name(reserved),
+            Some("99999"),
+        );
+        let internal = SessionId::for_sender_scope(owner, reserved, Some("99999"));
+        assert_ne!(
+            external, internal,
+            "the fixture is only meaningful while {reserved:?} and its ext- form derive different ids"
+        );
+        assert_eq!(
+            appended[0].0, external,
+            "a resolved channel type of {reserved:?} must still be renamed to its ext- form"
+        );
+        assert_ne!(
+            appended[0].0, internal,
+            "the mirror must not land in the kernel-internal {reserved:?} session"
+        );
+    }
+}
+
+/// #8862 review: the mirror must hand the owner resolver the account the send
+/// actually uses.
+///
+/// `channel_send` inherits the turn's own account when the model names none
+/// (#8525), and that is the account whose bindings decide who owns the
+/// conversation. Resolving the owner without it falls back to whichever
+/// instance happens to be registered under the channel string — and with it to
+/// that instance's agent binding.
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_send_mirror_passes_the_send_account_to_owner_resolution() {
+    use librefang_types::agent::AgentId;
+
+    let owner = AgentId(uuid::Uuid::parse_str("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kernel: Arc<dyn KernelHandle> = Arc::new(MirrorKernel {
+        owner_id: Some(owner),
+        appended: Arc::new(std::sync::Mutex::new(Vec::new())),
+        sent: Arc::new(std::sync::Mutex::new(Vec::new())),
+        fail_append: false,
+        scope_by_channel: None,
+        accounts_seen: Arc::clone(&seen),
+    });
+
+    let input = serde_json::json!({
+        "channel": "telegram",
+        "recipient": "99999",
+        "message": "cron report",
+        "account_id": "bot-b",
+    });
+
+    let result = tool_channel_send(
+        &input,
+        Some(&kernel),
+        None,
+        Some("99999"),
+        None,
+        None,
+        None, // sender_account_id
+        Some("caller-agent-id"),
+        &[],
+    )
+    .await;
+    assert!(result.is_ok(), "send should succeed: {:?}", result);
+
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        &[Some("bot-b".to_string())],
+        "the mirror must resolve the owner with the account the send uses"
+    );
+}
+
 // `multi_thread` is required so that the `block_in_place` call inside
 // `append_to_session` does not panic. This test exercises the mock-only
 // path; the real block_in_place coverage lives in `channel_send_mirror_test.rs`.
@@ -2148,6 +2357,8 @@ async fn test_channel_send_mirrors_when_caller_is_channel_owner() {
         appended: Arc::clone(&appended),
         sent: Arc::new(std::sync::Mutex::new(Vec::new())),
         fail_append: false,
+        scope_by_channel: None,
+        accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
     });
 
     let input = serde_json::json!({
@@ -2191,6 +2402,8 @@ async fn test_channel_send_succeeds_even_when_mirror_fails() {
         appended: Arc::clone(&appended),
         sent: Arc::new(std::sync::Mutex::new(Vec::new())),
         fail_append: true, // simulates a save error
+        scope_by_channel: None,
+        accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
     });
 
     let input = serde_json::json!({
@@ -2247,6 +2460,8 @@ fn send_recording_kernel() -> (Arc<dyn KernelHandle>, SentLog) {
         appended: Arc::new(std::sync::Mutex::new(Vec::new())),
         sent: Arc::clone(&sent),
         fail_append: false,
+        scope_by_channel: None,
+        accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
     });
     (kernel, sent)
 }

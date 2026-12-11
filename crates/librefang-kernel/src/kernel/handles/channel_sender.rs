@@ -130,16 +130,41 @@ fn adapter_lookup_error(
 
 /// Resolve the `default_agent` name for a sidecar channel matching `channel`.
 ///
-/// A sidecar entry's effective channel name is its `channel_type` (falling
-/// back to `name`), mirroring how `channel_bridge` derives the
-/// `ChannelType`. The first matching entry that carries a non-empty
-/// `default_agent` wins — deterministic because `sidecar_channels` is an
-/// ordered `Vec`. The `channel_send` mirror introduced in #4824 routes
-/// through this lookup post-sidecar-migration.
+/// Matched in two passes, most specific first.
+/// The first pass compares the entry's `name` — the identity `channel_send`
+/// carries once a daemon runs several instances of one channel type, where a
+/// type-only lookup is refused as ambiguous (#8526).
+/// It does not fall through when the matched instance has no `default_agent`:
+/// the instance then has no owner, and resolving to a sibling's agent would
+/// mirror this instance's traffic into another agent's session.
+///
+/// The second pass compares the entry's effective channel name — its
+/// `channel_type`, falling back to `name` — mirroring how `channel_bridge`
+/// derives the `ChannelType`, and takes the first matching entry that carries a
+/// non-empty `default_agent`; deterministic because `sidecar_channels` is an
+/// ordered `Vec`.
+/// The `channel_send` mirror introduced in #4824 routes through this lookup
+/// post-sidecar-migration.
 fn sidecar_default_agent<'a>(
     sidecar_channels: &'a [librefang_types::config::SidecarChannelConfig],
     channel: &str,
 ) -> Option<&'a str> {
+    // An exact instance-name match wins over the by-type scan.
+    //
+    // On a daemon that runs several instances of one channel type, `channel_send`
+    // must address the instance by name — a type-only lookup is refused as
+    // ambiguous (#8526) — so `channel` here is the `[[sidecar_channels]] name`.
+    // Matching by type alone therefore found no entry at all, and the mirror was
+    // skipped silently (#8862). When the entry has no `channel_type`, `name` is
+    // already the effective key and the first pass covers it.
+    //
+    // A match on the name does not fall through when the entry has no
+    // `default_agent`: the instance then has no owner, and resolving to a
+    // sibling's agent would mirror this instance's traffic into another
+    // agent's session.
+    if let Some(entry) = sidecar_channels.iter().find(|entry| entry.name == channel) {
+        return entry.agent.as_deref().filter(|s| !s.is_empty());
+    }
     sidecar_channels.iter().find_map(|entry| {
         let entry_channel = entry.channel_type.as_deref().unwrap_or(entry.name.as_str());
         if entry_channel == channel {
@@ -179,6 +204,20 @@ fn outbound_wire_text(adapter: &dyn ChannelAdapter, channel: &str, message: &str
             librefang_channels::formatter::default_output_format_for_channel(channel)
         });
     librefang_channels::formatter::format_for_channel(message, format)
+}
+
+/// Resolve a `channel_send` target — a channel type or a sidecar instance name —
+/// to the base channel type every other path derives session scope from.
+///
+/// Returns `None` when the target does not resolve to a single registered
+/// adapter: an unknown name, a type shared by several instances on one daemon,
+/// or a registry that has not been populated yet.
+fn channel_scope_name_from(
+    adapters: &DashMap<String, Arc<dyn ChannelAdapter>>,
+    channel: &str,
+) -> Option<String> {
+    let adapter = resolve_channel_adapter(adapters, channel, None).ok()?;
+    Some(librefang_channels::router::channel_type_to_str(&adapter.channel_type()).to_string())
 }
 
 #[async_trait::async_trait]
@@ -416,10 +455,15 @@ impl kernel_handle::ChannelSender for LibreFangKernel {
             .remove_member(channel, chat_id, user_id)
     }
 
+    fn channel_scope_name(&self, channel: &str) -> Option<String> {
+        channel_scope_name_from(&self.mesh.channel_adapters, channel)
+    }
+
     fn resolve_channel_owner(
         &self,
         channel: &str,
         chat_id: &str,
+        account_id: Option<&str>,
     ) -> Option<librefang_types::agent::AgentId> {
         // Binding-first owner resolution (#4824 / #6022).
         //
@@ -434,9 +478,9 @@ impl kernel_handle::ChannelSender for LibreFangKernel {
         // close.
         //
         // We reuse `BindingMatchRule::matches` — the same matcher the inbound
-        // `MessageRouter` uses — so the two paths cannot drift. For the
-        // outbound direction we only have `(channel, chat_id)`; `account_id`,
-        // `guild_id`, and `roles` are unknown, matching the
+        // `MessageRouter` uses — so the two paths cannot drift. The outbound
+        // direction knows the conversation (`chat_id`) and the bot account the
+        // send is about to use; `guild_id` and `roles` stay unknown, matching the
         // inbound-for-outbound semantics already used by
         // `bound_recipients_for_agent`.
         //
@@ -459,16 +503,70 @@ impl kernel_handle::ChannelSender for LibreFangKernel {
         // strict `>` (replace only on strictly-greater specificity), keeping
         // the first equal-specificity match — `max_by_key` would keep the
         // *last*, drifting from inbound on a tie.
+        // Bindings are declared against the channel *type* — `channel = "telegram"`
+        // — and may additionally pin the bot **account**. Inbound dispatch takes
+        // that account from the sidecar's stamped `metadata["account_id"]`, which
+        // is the sidecar's config `name` unless the adapter reports its own id
+        // (`reported_account_id`, #8408 / #8418).
+        // `channel_send` may arrive with a sidecar instance name instead (and on
+        // a daemon running several instances of one type it must), so the target
+        // is resolved through the adapter registry first, and the binding scan
+        // then tries, in order: the account the send actually uses, the
+        // instance's config name, and the reported alias.
+        // Without that a name-addressed send matches no binding at all — or, for
+        // an `account_id`-scoped binding, never matches one — and the mirror
+        // resolves to the instance's `default_agent` instead, which is the
+        // cross-agent gap #6022 closed (#8862).
+        // Resolve the target exactly as the send does — with the account it is
+        // about to use. `channel_send` inherits the turn's own account when the
+        // model names none (#8525), so resolving the bare key here would pick
+        // whichever instance happens to be registered under the channel string
+        // and, with it, another agent's binding.
+        let adapter =
+            resolve_channel_adapter(&self.mesh.channel_adapters, channel, account_id).ok();
+        let binding_channel = match &adapter {
+            Some(adapter) => {
+                librefang_channels::router::channel_type_to_str(&adapter.channel_type()).to_string()
+            }
+            None => channel.to_string(),
+        };
+        // The identities inbound dispatch can stamp: the account the send uses,
+        // the instance's config `name` (#8408), and the transport-reported alias
+        // (#8418). Tried in that order; the wildcard pass comes last.
+        let mut accounts: Vec<Option<String>> = Vec::new();
+        let mut push_account = |candidate: Option<String>| {
+            if let Some(value) = candidate {
+                if !accounts
+                    .iter()
+                    .any(|existing| existing.as_deref() == Some(&value))
+                {
+                    accounts.push(Some(value));
+                }
+            }
+        };
+        push_account(account_id.map(str::to_string));
+        if let Some(adapter) = &adapter {
+            push_account(Some(adapter.name().to_string()));
+            push_account(adapter.reported_account_id().map(str::to_string));
+        }
+        accounts.push(None);
+
         let bound_agent = {
             let bindings = super::super::bindings_and_handle::lock_bindings(&self.mesh.bindings);
             let mut best: Option<&librefang_types::config::AgentBinding> = None;
-            for b in bindings
-                .iter()
-                .filter(|b| b.match_rule.matches(channel, None, chat_id, None, &[]))
-            {
-                if best.is_none_or(|cur| b.match_rule.specificity() > cur.match_rule.specificity())
-                {
-                    best = Some(b);
+            for account in accounts {
+                for b in bindings.iter().filter(|b| {
+                    b.match_rule
+                        .matches(&binding_channel, account.as_deref(), chat_id, None, &[])
+                }) {
+                    if best
+                        .is_none_or(|cur| b.match_rule.specificity() > cur.match_rule.specificity())
+                    {
+                        best = Some(b);
+                    }
+                }
+                if best.is_some() {
+                    break;
                 }
             }
             best.map(|b| b.agent.clone())
@@ -496,8 +594,17 @@ impl kernel_handle::ChannelSender for LibreFangKernel {
 
         // Fallback: every channel runs as a sidecar; the `default_agent`
         // lookup is a single pass over `cfg.sidecar_channels`.
+        // Ask about the instance the send actually leaves through, not about the
+        // raw argument: a type-addressed send on a daemon that also has an
+        // instance *named* like the type resolves — and is delivered — through
+        // the account's instance (#8525), so the raw string would name the other
+        // one and hand the mirror to its agent (or to nobody).
         let cfg = self.config.load_full();
-        match sidecar_default_agent(&cfg.sidecar_channels, channel) {
+        let fallback_channel = adapter
+            .as_ref()
+            .map(|adapter| adapter.name().to_string())
+            .unwrap_or_else(|| channel.to_string());
+        match sidecar_default_agent(&cfg.sidecar_channels, &fallback_channel) {
             Some(agent_name) => {
                 debug!(
                     channel,
@@ -521,7 +628,9 @@ impl kernel_handle::ChannelSender for LibreFangKernel {
 
 #[cfg(test)]
 mod tests {
-    use super::{outbound_wire_text, resolve_channel_adapter, sidecar_default_agent};
+    use super::{
+        channel_scope_name_from, outbound_wire_text, resolve_channel_adapter, sidecar_default_agent,
+    };
     use dashmap::DashMap;
     use librefang_channels::types::{
         ChannelAdapter, ChannelContent, ChannelMessage, ChannelType, ChannelUser,
@@ -535,6 +644,74 @@ mod tests {
     /// from serde defaults. `SidecarChannelConfig` derives no `Default`.
     fn sc(json: serde_json::Value) -> SidecarChannelConfig {
         serde_json::from_value(json).expect("valid SidecarChannelConfig")
+    }
+
+    /// #8862: a caller that names the instance must reach that instance's own
+    /// `default_agent`, not the first sibling that shares its channel type.
+    /// A named instance without a `default_agent` resolves to no owner at all —
+    /// falling through to a sibling would mirror its traffic into another
+    /// agent's session.
+    #[test]
+    fn sidecar_default_agent_prefers_an_exact_instance_name() {
+        let chans = vec![
+            sc(serde_json::json!({
+                "name": "bot-a", "command": "python3", "channel_type": "telegram",
+                "default_agent": "agent-a",
+            })),
+            sc(serde_json::json!({
+                "name": "bot-b", "command": "python3", "channel_type": "telegram",
+                "default_agent": "agent-b",
+            })),
+        ];
+        assert_eq!(sidecar_default_agent(&chans, "bot-b"), Some("agent-b"));
+        assert_eq!(sidecar_default_agent(&chans, "bot-a"), Some("agent-a"));
+        // The type still resolves through the first matching entry.
+        assert_eq!(sidecar_default_agent(&chans, "telegram"), Some("agent-a"));
+
+        let chans = vec![
+            sc(serde_json::json!({
+                "name": "bot-a", "command": "python3", "channel_type": "telegram",
+            })),
+            sc(serde_json::json!({
+                "name": "bot-b", "command": "python3", "channel_type": "telegram",
+                "default_agent": "agent-b",
+            })),
+        ];
+        assert_eq!(sidecar_default_agent(&chans, "bot-a"), None);
+    }
+
+    /// #8862: the resolution that turns an instance name into the channel type
+    /// every other path derives scope from.
+    /// Nothing else exercises it against a real registry — the runtime mirror
+    /// test substitutes the answer — so an inert implementation would leave the
+    /// whole suite green.
+    #[test]
+    fn channel_scope_name_maps_an_instance_to_its_channel_type() {
+        let adapters: DashMap<String, Arc<dyn ChannelAdapter>> = DashMap::new();
+        for name in ["bot-a", "bot-b"] {
+            let adapter: Arc<dyn ChannelAdapter> = Arc::new(AliasAdapter {
+                name,
+                account_id: Some(name),
+                reported: Some(name),
+            });
+            register(&adapters, &adapter);
+        }
+
+        assert_eq!(
+            channel_scope_name_from(&adapters, "bot-b").as_deref(),
+            Some("telegram"),
+            "an instance name resolves to its adapter's channel type"
+        );
+        assert_eq!(
+            channel_scope_name_from(&adapters, "telegram"),
+            None,
+            "a type shared by two instances does not resolve to one of them"
+        );
+        assert_eq!(
+            channel_scope_name_from(&adapters, "bot-missing"),
+            None,
+            "an unknown name resolves to nothing"
+        );
     }
 
     #[test]
