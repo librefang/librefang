@@ -1,0 +1,2 @@
+The `channel_send` mirror now resolves the owner the way inbound dispatch does when the sending sidecar declares no `agent` of its own.
+Such an instance has no instance default, so the router answers that conversation with the channel's **system** default — the first sidecar that declares an agent, whatever its channel type; scanning by type instead diverges on a mixed-type config and attributes the outbound to an agent that does not serve the chat, and stopping at "no owner" loses the mirror for a conversation some agent is demonstrably answering. (#8866) (@nevgenov)
