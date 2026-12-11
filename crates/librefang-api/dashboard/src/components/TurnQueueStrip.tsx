@@ -11,6 +11,7 @@
 // read and keeps the strip honest when another window enqueues.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { ListOrdered, Pause, Play, Trash2 } from "lucide-react";
 import {
   discardQueuedTurn,
@@ -35,6 +36,7 @@ function preview(body: string): string {
 }
 
 export function TurnQueueStrip({ agentId, sessionId, refreshKey = 0 }: Props) {
+  const { t } = useTranslation();
   const [lane, setLane] = useState<TurnQueueLane | null>(null);
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
@@ -98,9 +100,14 @@ export function TurnQueueStrip({ agentId, sessionId, refreshKey = 0 }: Props) {
         <ListOrdered className="h-3.5 w-3.5 text-text-dim" aria-hidden="true" />
         <span className="font-semibold text-text">
           {lane.paused
-            ? "Queue paused"
-            : `${lane.pending.length} waiting${lane.lost.length ? `, ${lane.lost.length} interrupted` : ""}`}
+            ? t("chat.queue_paused")
+            : t("chat.queue_waiting", { count: lane.pending.length })}
         </span>
+        {lane.lost.length > 0 && (
+          <span className="text-warning">
+            · {t("chat.queue_interrupted", { count: lane.lost.length })}
+          </span>
+        )}
         <div className="ml-auto flex items-center gap-1">
           <button
             type="button"
@@ -113,7 +120,7 @@ export function TurnQueueStrip({ agentId, sessionId, refreshKey = 0 }: Props) {
             ) : (
               <Pause className="h-3 w-3" aria-hidden="true" />
             )}
-            <span>{lane.paused ? "Resume" : "Pause"}</span>
+            <span>{lane.paused ? t("chat.queue_resume") : t("chat.queue_pause")}</span>
           </button>
         </div>
       </div>
@@ -129,7 +136,7 @@ export function TurnQueueStrip({ agentId, sessionId, refreshKey = 0 }: Props) {
                 type="button"
                 onClick={() => void discard(entry)}
                 disabled={busy}
-                aria-label={`Discard queued message ${index + 1}`}
+                aria-label={t("chat.queue_discard_entry", { position: index + 1 })}
                 className="ml-auto p-1 rounded hover:bg-danger/10 text-text-dim hover:text-danger transition-colors disabled:opacity-50"
               >
                 <Trash2 className="h-3 w-3" aria-hidden="true" />
@@ -140,10 +147,7 @@ export function TurnQueueStrip({ agentId, sessionId, refreshKey = 0 }: Props) {
       )}
       {lane.lost.length > 0 && (
         <div className="mt-2 rounded-lg border border-warning/30 bg-warning/10 px-2 py-1.5">
-          <p className="text-warning font-medium">
-            Interrupted turn — the daemon restarted before it could finish; it
-            cannot be repeated safely.
-          </p>
+          <p className="text-warning font-medium">{t("chat.queue_interrupted_hint")}</p>
           <ul className="mt-1 space-y-1">
             {lane.lost.map((entry) => (
               <li key={entry.admission_id} className="flex items-center gap-2 min-w-0">
@@ -156,7 +160,7 @@ export function TurnQueueStrip({ agentId, sessionId, refreshKey = 0 }: Props) {
                   disabled={busy}
                   className="ml-auto text-warning underline-offset-2 hover:underline disabled:opacity-50"
                 >
-                  Discard
+                  {t("chat.queue_discard")}
                 </button>
               </li>
             ))}

@@ -1,3 +1,21 @@
+vi.mock("react-i18next", async () => {
+  const actual = await vi.importActual<typeof import("react-i18next")>(
+    "react-i18next",
+  );
+  return {
+    ...actual,
+    useTranslation: () => ({
+      t: (key: string, opts?: Record<string, unknown>) => {
+        if (opts && typeof opts === "object") {
+          const value = "count" in opts ? opts.count : "position" in opts ? opts.position : "";
+          return `${key}:${value}`;
+        }
+        return key;
+      },
+    }),
+  };
+});
+
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,11 +64,11 @@ describe("TurnQueueStrip", () => {
     vi.mocked(http.discardQueuedTurn).mockResolvedValue();
 
     render(<TurnQueueStrip agentId="a1" sessionId="s1" />);
-    expect(await screen.findByText("2 waiting")).toBeInTheDocument();
+    expect(await screen.findByText("chat.queue_waiting:2")).toBeInTheDocument();
     expect(screen.getByText("first")).toBeInTheDocument();
     expect(screen.getByText("second")).toBeInTheDocument();
 
-    await userEvent.click(screen.getByLabelText("Discard queued message 1"));
+    await userEvent.click(screen.getByLabelText("chat.queue_discard_entry:1"));
     expect(http.discardQueuedTurn).toHaveBeenCalledWith("a1", "adm-1");
     await waitFor(() => expect(screen.queryByText("first")).not.toBeInTheDocument());
   });
@@ -62,10 +80,10 @@ describe("TurnQueueStrip", () => {
     vi.mocked(http.setTurnQueuePaused).mockResolvedValue();
 
     render(<TurnQueueStrip agentId="a1" sessionId="s1" />);
-    expect(await screen.findByText(/Interrupted turn/)).toBeInTheDocument();
+    expect(await screen.findByText("chat.queue_interrupted_hint")).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Pause" }));
+    await userEvent.click(screen.getByRole("button", { name: /chat.queue_pause/ }));
     expect(http.setTurnQueuePaused).toHaveBeenCalledWith("a1", "s1", true);
-    await waitFor(() => expect(screen.getByText("Queue paused")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("chat.queue_paused")).toBeInTheDocument());
   });
 });

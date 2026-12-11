@@ -24033,8 +24033,15 @@ async fn a_send_to_a_busy_conversation_queues_instead_of_parking() {
         "a held conversation lock must read as busy"
     );
 
+    // Only the dashboard queues; a sender-less call keeps waiting on the lock.
+    let dashboard = SenderContext {
+        channel: crate::SYSTEM_CHANNEL_WEBUI.to_string(),
+        user_id: "operator".to_string(),
+        use_canonical_session: true,
+        ..SenderContext::default()
+    };
     let result = kernel
-        .send_message(agent_id, "second message while busy")
+        .send_message_with_sender_context(agent_id, "second message while busy", &dashboard)
         .await
         .expect("a busy conversation must not fail the send");
     let admission = result

@@ -1267,7 +1267,14 @@ impl LibreFangKernel {
         // the durable queue instead of parking on the session lock for the
         // whole running turn. Nothing has been reserved yet on this path, so
         // there is nothing to release.
-        if let Some(session_id) = resolved_session_id {
+        // A send that carries content blocks (images, files) is not queued:
+        // the row stores the text only, so a replay would silently drop the
+        // attachments. It waits on the lock like any other caller until the
+        // queue can persist blocks.
+        let carries_blocks = content_blocks
+            .as_ref()
+            .is_some_and(|blocks| !blocks.is_empty());
+        if let Some(session_id) = resolved_session_id.filter(|_| !carries_blocks) {
             if let Some(admission_id) =
                 self.enqueue_if_conversation_busy(agent_id, session_id, sender_context, message)
             {
