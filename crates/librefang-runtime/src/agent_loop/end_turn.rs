@@ -172,6 +172,52 @@ pub(super) fn classify_end_turn_retry(ctx: EndTurnRetryContext<'_>) -> Option<En
     None
 }
 
+/// The instruction for the one tools-disabled completion a tool-only capped turn gets (#8703).
+///
+/// It is sent with the request only and never persisted: the session records the reply it produces, not the nudge.
+pub(super) const ITERATION_CAP_WRAP_UP_PROMPT: &str = "[System: this turn has reached its iteration limit and no more tools can run. Reply to the user now, in prose: what you did, what is still left, and anything that failed or is uncertain. Do not call tools.]";
+
+/// Whether a turn that hit its iteration cap should get one tools-disabled wrap-up completion (#8703).
+///
+/// Only a turn that produced no prose at all qualifies: a turn with prose already delivers it ahead of the cut-off notice.
+/// Forks are internal and never shown to a user, and an interrupted turn was stopped on purpose, so neither gets the extra call.
+pub(super) fn wants_iteration_cap_wrap_up(
+    accumulated_text: &str,
+    is_fork: bool,
+    interrupted: bool,
+) -> bool {
+    accumulated_text.trim().is_empty() && !is_fork && !interrupted
+}
+
+/// Build the wrap-up request for a tool-only capped turn (#8703) from the last request the loop sent.
+///
+/// Everything that shaped that request (model, system prompt, sampling, caching, sender scope) is kept; the tool list is emptied so `tool_choice` resolves to none and the model has to answer in prose, and [`ITERATION_CAP_WRAP_UP_PROMPT`] is appended to the history the loop ended with.
+/// `allows_images` carries the last iteration's vision decision, so a text-only model never receives image blocks here either.
+pub(super) fn iteration_cap_wrap_up_request(
+    last: &CompletionRequest,
+    messages: &[Message],
+    allows_images: bool,
+) -> CompletionRequest {
+    let mut history = messages.to_vec();
+    history.push(Message::user(ITERATION_CAP_WRAP_UP_PROMPT));
+    let history = if allows_images {
+        history
+    } else {
+        redact_images_for_text_only(history, &last.model)
+    };
+    let mut request = last.clone();
+    request.messages = std::sync::Arc::new(history);
+    request.tools = std::sync::Arc::new(Vec::new());
+    request.step_id = Some("iteration-cap-wrap-up".to_string());
+    request
+}
+
+/// The prose a wrap-up completion produced, or `None` when it produced nothing usable.
+pub(super) fn iteration_cap_wrap_up_text(response_text: &str) -> Option<String> {
+    let text = response_text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
 /// What a turn that exhausted its iteration budget delivers (#8556).
 ///
 /// Returns `(response, notice)`.

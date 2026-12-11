@@ -64,9 +64,10 @@ pub use self::types::{
 use self::end_turn::{
     build_silent_agent_loop_result, classify_end_turn_retry, finalize_end_turn_text,
     finalize_iteration_cap_text, finalize_successful_end_turn, gated_proactive_memory_for_memorize,
-    gated_proactive_memory_for_retrieve, maybe_fold_stale_tool_results, prior_tool_ids,
-    remember_turn_exchange, running_turn_start, session_recall_scope, EndTurnRetry,
-    EndTurnRetryContext, FinalizeEndTurnContext, FinalizeEndTurnResultData,
+    gated_proactive_memory_for_retrieve, iteration_cap_wrap_up_request, iteration_cap_wrap_up_text,
+    maybe_fold_stale_tool_results, prior_tool_ids, remember_turn_exchange, running_turn_start,
+    session_recall_scope, wants_iteration_cap_wrap_up, EndTurnRetry, EndTurnRetryContext,
+    FinalizeEndTurnContext, FinalizeEndTurnResultData,
 };
 use self::history::resolve_max_history;
 use self::message::{
@@ -1523,6 +1524,8 @@ async fn run_agent_loop_inner(
     // When set, the NEXT completion is issued with an empty tools vec so the
     // model is forced to emit prose. Reset right after the request is built.
     let mut force_tools_stripped = false;
+    // The last request the loop sent, with its vision decision, kept so a tool-only capped turn can ask for one wrap-up from the same configuration (#8703).
+    let mut last_request: Option<(CompletionRequest, bool)> = None;
     // Seed with a pre-loop estimate so that should_compress fires on the very
     // first iteration even for single-turn conversations.  Without this, the
     // check is always `0 < threshold`, which is always false.
@@ -1913,6 +1916,7 @@ async fn run_agent_loop_inner(
             reasoning_echo_policy,
             reasoning_policy,
         };
+        last_request = Some((request.clone(), vision.allows_images()));
         // The stripped-tools request has been built; restore tools for any
         // subsequent iteration (the degrade is a single forced prose turn).
         // Capture this turn's value before resetting — recovery below must
@@ -2845,17 +2849,56 @@ async fn run_agent_loop_inner(
     // The iteration budget is exhausted.
     // Rather than failing with `MaxIterationsExceeded` — which reaches the kernel's Err arm, alerts operators only, and leaves the user with silence — deliver the prose accumulated from intermediate tool_use iterations, marked as cut off.
     // The `hit_iteration_cap` flag lets the kernel surface an operator notification while the user still receives the partial answer (#8556).
-    let (text, cap_notice) = finalize_iteration_cap_text(&accumulated_text, max_iterations);
+    // #8703: a turn that only ran tools has no prose to deliver, so the notice alone would reach the user.
+    // The cap exit happens outside the model's turn, so a system-prompt rule like "always reply at the end" has no point at which to run; give the model exactly one tools-disabled completion to say what it did, what is left and what failed.
+    let cap_wrap_up = match last_request.take() {
+        Some((last, allows_images))
+            if wants_iteration_cap_wrap_up(
+                &accumulated_text,
+                opts.is_fork,
+                opts.interrupt.as_ref().is_some_and(|i| i.is_cancelled()),
+            ) =>
+        {
+            let request = iteration_cap_wrap_up_request(&last, &messages, allows_images);
+            match call_with_retry(
+                &*driver,
+                request,
+                Some(manifest.model.provider.as_str()),
+                Some(&*retry::PROVIDER_COOLDOWN),
+            )
+            .await
+            {
+                Ok(response) => {
+                    accumulate_token_usage(&mut total_usage, &response.usage);
+                    iteration_cap_wrap_up_text(&response.text())
+                }
+                Err(e) => {
+                    warn!(agent = %manifest.name, error = %e, "Iteration-cap wrap-up completion failed; delivering the cut-off notice alone");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    let (text, cap_notice) = finalize_iteration_cap_text(
+        cap_wrap_up.as_deref().unwrap_or(&accumulated_text),
+        max_iterations,
+    );
     warn!(
         agent = %manifest.name,
         iterations = max_iterations,
         response_len = text.len(),
+        wrap_up = cap_wrap_up.is_some(),
         "Max iterations reached — delivering best-so-far response"
     );
 
     // #8556 review P6: the accumulated prose was already committed to the session by each tool-use turn's `StagedToolUseTurn::commit`, so re-pushing it here would duplicate it on reload.
-    // Only the cut-off notice is new; persist it as the turn's closing assistant message so a reload, and the model on the next turn, both see that this turn did not finish.
-    session.push_message(Message::assistant(&cap_notice));
+    // Only the cut-off notice is new — plus, for a tool-only turn, the wrap-up the model just wrote (#8703); persist that as the turn's closing assistant message so a reload, and the model on the next turn, both see that this turn did not finish.
+    session.push_message(Message::assistant(if cap_wrap_up.is_some() {
+        &text
+    } else {
+        &cap_notice
+    }));
 
     // Persist. Fork and incognito turns skip — both are ephemeral and must
     // not pollute canonical session history.
