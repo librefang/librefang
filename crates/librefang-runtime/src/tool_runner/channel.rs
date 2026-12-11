@@ -135,6 +135,24 @@ async fn mirror_channel_send_to_session(
     kh.append_to_session(session_id, owner, msg);
 }
 
+/// What the mirror records for a delivery that has no text of its own.
+///
+/// The mirror is what the model reads back later as "what I sent to this chat",
+/// so a media/file/poll delivery carries its caption when it has one and a
+/// bracketed descriptor otherwise. The raw URL is deliberately not used: it is
+/// noise in the transcript, and a chat platform's own file URL can embed the bot
+/// token (#8705).
+fn delivery_body(kind: &str, caption: Option<&str>, name: Option<&str>) -> String {
+    if let Some(caption) = caption {
+        return caption.to_string();
+    }
+    match (kind, name) {
+        ("image", _) => "[image]".to_string(),
+        (_, Some(name)) => format!("[{kind}: {name}]"),
+        (_, None) => format!("[{kind}]"),
+    }
+}
+
 async fn mirror_on_success(
     kh: &Arc<dyn KernelHandle>,
     caller_agent_id: Option<&str>,
@@ -603,13 +621,14 @@ pub(super) async fn tool_channel_send(
                 return Err(violation);
             }
         }
+        let body = delivery_body("image", caption, None);
         return mirror_on_success(
             kh,
             caller_agent_id,
             &channel,
             recipient,
             send_account_id,
-            caption.unwrap_or(url),
+            &body,
             kh.send_channel_media(
                 &channel,
                 recipient,
@@ -634,13 +653,14 @@ pub(super) async fn tool_channel_send(
                 return Err(violation);
             }
         }
+        let body = delivery_body("file", caption, filename);
         return mirror_on_success(
             kh,
             caller_agent_id,
             &channel,
             recipient,
             send_account_id,
-            caption.unwrap_or(url),
+            &body,
             kh.send_channel_media(
                 &channel,
                 recipient,
@@ -718,13 +738,14 @@ pub(super) async fn tool_channel_send(
             _ => "application/octet-stream",
         };
 
+        let body = delivery_body("file", None, Some(&filename));
         return mirror_on_success(
             kh,
             caller_agent_id,
             &channel,
             recipient,
             send_account_id,
-            &filename,
+            &body,
             kh.send_channel_file_data(
                 &channel,
                 recipient,
@@ -814,13 +835,14 @@ pub(super) async fn tool_channel_send(
         .await
         .map_err(|e| e.to_string())?;
 
+        let body = format!("[poll] {poll_question}");
         mirror_channel_send_to_session(
             kh,
             caller_agent_id,
             &channel,
             recipient,
             send_account_id,
-            poll_question,
+            &body,
         )
         .await;
 

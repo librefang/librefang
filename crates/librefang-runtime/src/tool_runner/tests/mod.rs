@@ -2148,6 +2148,26 @@ impl ChannelSender for MirrorKernel {
         self.owner_id
     }
 
+    async fn send_channel_poll(
+        &self,
+        _channel: &str,
+        _recipient: &str,
+        _question: &str,
+        _options: &[String],
+        _is_quiz: bool,
+        _correct_option_id: Option<u8>,
+        _explanation: Option<&str>,
+        _thread_id: Option<&str>,
+        account_id: Option<&str>,
+    ) -> Result<(), librefang_kernel_handle::KernelOpError> {
+        self.sent.lock().unwrap().push((
+            "poll".to_string(),
+            String::new(),
+            account_id.map(str::to_string),
+        ));
+        Ok(())
+    }
+
     fn channel_scope_name(&self, channel: &str) -> Option<String> {
         self.scope_by_channel
             .as_ref()
@@ -2487,6 +2507,107 @@ async fn channel_send_mirror_passes_the_send_account_to_owner_resolution() {
         seen.lock().unwrap().as_slice(),
         &[Some("bot-b".to_string())],
         "the mirror must resolve the owner with the account the send uses"
+    );
+}
+
+/// #8862: a delivery with no text of its own records a descriptor, not the URL.
+///
+/// The mirror is what the model reads back later as "what I sent to this chat".
+/// A bare URL is noise there, and a chat platform's own file URL can embed the
+/// bot token (#8705) — so the transcript gets `[image]` and the caption, never
+/// the link.
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_send_mirror_records_a_descriptor_instead_of_an_uncaptioned_url() {
+    use librefang_types::agent::AgentId;
+
+    let owner = AgentId(uuid::Uuid::parse_str("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap());
+    let appended = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kernel: Arc<dyn KernelHandle> = Arc::new(MirrorKernel {
+        owner_id: Some(owner),
+        appended: Arc::clone(&appended),
+        sent: Arc::new(std::sync::Mutex::new(Vec::new())),
+        fail_append: false,
+        scope_by_channel: None,
+        accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+    });
+
+    let input = serde_json::json!({
+        "channel": "telegram",
+        "recipient": "99999",
+        "image_url": "https://cdn.example/report.png?token=s3cret",
+    });
+
+    let result = tool_channel_send(
+        &input,
+        Some(&kernel),
+        None,
+        Some("99999"),
+        None,
+        None,
+        None, // sender_account_id
+        Some("caller-agent-id"),
+        &[],
+    )
+    .await;
+    assert!(result.is_ok(), "send should succeed: {:?}", result);
+
+    let msgs = appended.lock().unwrap();
+    assert_eq!(msgs.len(), 1, "exactly one message should be mirrored");
+    let content = msgs[0].1.content.text_content();
+    assert!(
+        content.contains(r#""body":"[image]""#),
+        "an uncaptioned image records a descriptor, got: {content}"
+    );
+    assert!(
+        !content.contains("s3cret"),
+        "the mirror must not store the media URL, got: {content}"
+    );
+}
+
+/// #8862: a poll is recorded as `[poll] <question>` — the question the model
+/// asked, not a bare line that reads like something the agent said.
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_send_mirror_labels_a_poll() {
+    use librefang_types::agent::AgentId;
+
+    let owner = AgentId(uuid::Uuid::parse_str("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap());
+    let appended = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kernel: Arc<dyn KernelHandle> = Arc::new(MirrorKernel {
+        owner_id: Some(owner),
+        appended: Arc::clone(&appended),
+        sent: Arc::new(std::sync::Mutex::new(Vec::new())),
+        fail_append: false,
+        scope_by_channel: None,
+        accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+    });
+
+    let input = serde_json::json!({
+        "channel": "telegram",
+        "recipient": "99999",
+        "poll_question": "Ship on Friday?",
+        "poll_options": ["yes", "no"],
+    });
+
+    let result = tool_channel_send(
+        &input,
+        Some(&kernel),
+        None,
+        Some("99999"),
+        None,
+        None,
+        None, // sender_account_id
+        Some("caller-agent-id"),
+        &[],
+    )
+    .await;
+    assert!(result.is_ok(), "send should succeed: {:?}", result);
+
+    let msgs = appended.lock().unwrap();
+    assert_eq!(msgs.len(), 1, "exactly one message should be mirrored");
+    let content = msgs[0].1.content.text_content();
+    assert!(
+        content.contains(r#""body":"[poll] Ship on Friday?""#),
+        "a poll records its question under a [poll] label, got: {content}"
     );
 }
 
