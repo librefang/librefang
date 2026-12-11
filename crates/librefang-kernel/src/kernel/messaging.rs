@@ -511,15 +511,72 @@ impl LibreFangKernel {
         let Some(record) = record else {
             return Ok(String::new());
         };
-        self.send_channel_message(
+        let confirmation = self
+            .send_channel_message(
+                &record.ctx.channel,
+                chat_id,
+                body,
+                None,
+                Some(record.instance.as_str()),
+            )
+            .await
+            .map_err(KernelError::from)?;
+        // Record the delivery in the destination conversation's session, the way
+        // `channel_send` does (#8862): the forwarded result is a message this
+        // agent sent, and without it the next turn in that chat cannot tell that
+        // it ever answered. Best-effort — a mirror failure must not fail a
+        // forward that already reached the human.
+        self.mirror_forwarded_delivery(agent_id, &record, chat_id, body);
+        Ok(confirmation)
+    }
+
+    /// Append a forwarded delivery to the destination conversation's session.
+    ///
+    /// Same envelope and same session id `channel_send`'s mirror derives — the
+    /// `<type>:<chat>` scope of the agent that owns the conversation — so the
+    /// chat holds one transcript regardless of which path published into it.
+    /// A missing owner or a failed append is logged and dropped: the human
+    /// already has the message, and the alternative is failing a forward that
+    /// succeeded.
+    fn mirror_forwarded_delivery(
+        &self,
+        caller_agent_id: AgentId,
+        record: &HomeSidecar,
+        chat_id: &str,
+        body: &str,
+    ) {
+        use librefang_runtime::kernel_handle::{ChannelSender, SessionWriter};
+
+        let owner = match ChannelSender::resolve_channel_owner(
+            self,
             &record.ctx.channel,
             chat_id,
-            body,
-            None,
             Some(record.instance.as_str()),
-        )
-        .await
-        .map_err(KernelError::from)
+        ) {
+            Some(owner) => owner,
+            None => {
+                tracing::warn!(
+                    channel = %record.ctx.channel,
+                    chat_id,
+                    "delegation forward: no owner for the destination conversation, mirror skipped"
+                );
+                return;
+            }
+        };
+        let scope = librefang_channels::types::resolve_scope_channel(&record.ctx.channel, false);
+        let session_id = SessionId::for_sender_scope(owner, &scope, Some(chat_id));
+        let envelope = serde_json::json!({
+            "mirror_from": caller_agent_id.0.to_string(),
+            "body": body,
+        })
+        .to_string();
+        let message = librefang_types::message::Message {
+            role: librefang_types::message::Role::User,
+            content: librefang_types::message::MessageContent::Text(envelope),
+            pinned: false,
+            timestamp: Some(chrono::Utc::now()),
+        };
+        SessionWriter::append_to_session(self, session_id, owner, message);
     }
 
     /// Resolve the **default outbound conversation id** for an agent's home

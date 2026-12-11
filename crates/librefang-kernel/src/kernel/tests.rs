@@ -24730,6 +24730,91 @@ async fn delegation_forward_addresses_the_agents_own_adapter() {
     kernel.shutdown();
 }
 
+/// #8862: a forwarded delegation result is recorded in the destination
+/// conversation's session, exactly as `channel_send` records its own.
+///
+/// Without it the operator's chat shows a message the agent has no memory of
+/// sending — the failure mode #8862 describes, on the path that publishes
+/// asynchronously instead of through a tool call.
+#[tokio::test(flavor = "multi_thread")]
+async fn forwarded_delegation_result_is_mirrored_into_the_destination_session() {
+    use librefang_types::config::SidecarChannelConfig;
+
+    fn sidecar(name: &str, agent: &str) -> SidecarChannelConfig {
+        serde_json::from_value(serde_json::json!({
+            "name": name,
+            "command": "python3",
+            "channel_type": "telegram",
+            "agent": agent,
+        }))
+        .expect("sidecar config")
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-forward-mirror-test");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        sidecar_channels: vec![sidecar("tg-mirror", "mirror-agent")],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("Kernel should boot"));
+    kernel.set_self_handle();
+
+    let adapter = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-mirror",
+        "telegram",
+    ));
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-mirror".to_string(), adapter.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-mirror:tg-mirror".to_string(), adapter);
+
+    let agent = register_named_agent(&kernel, "mirror-agent");
+    kernel
+        .forward_to_channel(agent, "chat-42", "delegated result", None)
+        .await
+        .expect("forward should succeed");
+
+    // The chat itself, in the scope inbound dispatch reads.
+    let scope = librefang_channels::types::resolve_scope_channel("telegram", false);
+    let session_id = SessionId::for_sender_scope(agent, &scope, Some("chat-42"));
+    let session = kernel
+        .memory
+        .substrate
+        .get_session(session_id)
+        .expect("substrate read")
+        .expect("the forward must create the destination session");
+
+    let mirrored: Vec<String> = session
+        .messages
+        .iter()
+        .map(|message| message.content.text_content())
+        .collect();
+    assert_eq!(
+        mirrored.len(),
+        1,
+        "exactly one mirrored message: {mirrored:?}"
+    );
+    assert!(
+        mirrored[0].contains("\"mirror_from\""),
+        "the record must use the channel_send envelope: {}",
+        mirrored[0]
+    );
+    assert!(
+        mirrored[0].contains("delegated result"),
+        "the record must carry the forwarded text: {}",
+        mirrored[0]
+    );
+
+    kernel.shutdown();
+}
+
 /// #8616 review (R1): the catalog contains only `openai:m`, which declares
 /// `["low", "xhigh"]`. A failover to the uncatalogued `customgw:m` must not
 /// inherit that declaration merely because the model ids collide.
