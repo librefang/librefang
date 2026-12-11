@@ -146,7 +146,9 @@ fn file_saved_block(
 ///   - everything else → a bare note that the file exists but its type is not
 ///     inlined (the path block below still points the agent at the bytes).
 ///
-/// In ALL cases a `[File: <name>] saved to <path>` block (see [`file_saved_block`]) is appended so the agent always knows the on-disk path of the raw upload — this is the parity fix that lets the agent attach the file to a vault / transcribe it / read it, for every file type.
+/// In ALL cases a `[File: <name>] saved to <path>` block (see [`file_saved_block`]) is emitted so the agent always knows the on-disk path of the raw upload — this is the parity fix that lets the agent attach the file to a vault / transcribe it / read it, for every file type.
+/// For every text-bearing arm (PDF, text-like, not-inlined) the marker comes *before* the inlined body, matching the channel bridge's `saved_attachment_blocks`: the body can run to 200K chars, and a marker behind it sits past the point a model reads, so the agent works from the truncated inline copy instead of the file (#8626).
+/// For images the marker follows the `Image` block, which carries no text a model has to read past.
 #[derive(Debug)]
 pub struct AttachmentAccessDenied {
     pub file_id: String,
@@ -265,11 +267,12 @@ pub async fn resolve_attachments(
                         extracted_chars = body.chars().count(),
                         "Resolved PDF attachment into Text block"
                     );
+                    // Marker first: the extracted body can run to 200K chars, and trailing it would bury the on-disk path (#8626).
+                    blocks.push(file_saved_block(&filename, &file_path));
                     blocks.push(librefang_types::message::ContentBlock::Text {
                         text: format!("{header}\n\n{body}"),
                         provider_metadata: None,
                     });
-                    blocks.push(file_saved_block(&filename, &file_path));
                 }
                 Err(e) => {
                     tracing::warn!(file_id = %att.file_id, error = %e, "Failed to read PDF upload");
@@ -303,11 +306,12 @@ pub async fn resolve_attachments(
                         truncated,
                         "Resolved text attachment into Text block"
                     );
+                    // Marker first, for the same reason as the PDF arm (#8626).
+                    blocks.push(file_saved_block(&filename, &file_path));
                     blocks.push(librefang_types::message::ContentBlock::Text {
                         text: format!("{header}\n\n{body}"),
                         provider_metadata: None,
                     });
-                    blocks.push(file_saved_block(&filename, &file_path));
                 }
                 Err(e) => {
                     tracing::warn!(file_id = %att.file_id, error = %e, "Failed to read text upload");
@@ -322,13 +326,13 @@ pub async fn resolve_attachments(
                 filename = %filename,
                 "Attachment type not inlined; surfacing on-disk path only"
             );
+            blocks.push(file_saved_block(&filename, &file_path));
             blocks.push(librefang_types::message::ContentBlock::Text {
                 text: format!(
                     "[Attached file: {filename} ({content_type})] — content not inlined for this type; the raw file is available on disk."
                 ),
                 provider_metadata: None,
             });
-            blocks.push(file_saved_block(&filename, &file_path));
         }
     }
 
