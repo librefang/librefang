@@ -206,11 +206,7 @@ async fn run_agent_loop_streaming_inner(
     // "always native" toolset plus `tool_load` / `tool_search`, and pays a
     // per-turn round-trip to pull in any other schema it wants. Set
     // `lazy_tools = false` in manifest.metadata to restore eager mode.
-    let lazy_tools = manifest
-        .metadata
-        .get("lazy_tools")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+    let lazy_tools = manifest_lazy_tools(manifest);
     let mut session_loaded_tools: Vec<ToolDefinition> = Vec::new();
 
     // Extract sender context from manifest metadata (set by kernel for per-sender
@@ -562,6 +558,8 @@ async fn run_agent_loop_streaming_inner(
     // call the loop guard keeps blocking. Reset to false right after the
     // request is built — it governs exactly one completion.
     let mut force_tools_stripped = false;
+    // The last request the loop sent, with its vision decision, kept for the tool-only cap wrap-up (#8703); see `run_agent_loop`.
+    let mut last_request: Option<(CompletionRequest, bool)> = None;
     // Seed with a pre-loop estimate so that should_compress fires on the very
     // first iteration even for single-turn conversations.  Without this, the
     // check is always `0 < threshold`, which is always false.
@@ -933,6 +931,7 @@ async fn run_agent_loop_streaming_inner(
             reasoning_echo_policy,
             reasoning_policy,
         };
+        last_request = Some((request.clone(), vision.allows_images()));
         // The stripped-tools request has been built; restore tools for any
         // subsequent iteration (the degrade is a single forced prose turn).
         // Capture this turn's value before resetting — see the non-streaming
@@ -1949,18 +1948,56 @@ async fn run_agent_loop_streaming_inner(
     }
 
     // Streaming twin of the graceful cap-exhaustion delivery (#8556); see `run_agent_loop` for the full rationale.
-    let (text, cap_notice) = finalize_iteration_cap_text(&accumulated_text, max_iterations);
+    // #8703: one tools-disabled wrap-up for a tool-only turn; see `run_agent_loop`.
+    // It is a plain completion, not a stream: the reply goes out below as a single text delta together with the notice.
+    let cap_wrap_up = match last_request.take() {
+        Some((last, allows_images))
+            if wants_iteration_cap_wrap_up(
+                &accumulated_text,
+                opts.is_fork,
+                opts.interrupt.as_ref().is_some_and(|i| i.is_cancelled()),
+            ) =>
+        {
+            let request = iteration_cap_wrap_up_request(&last, &messages, allows_images);
+            match call_with_retry(
+                &*driver,
+                request,
+                Some(manifest.model.provider.as_str()),
+                Some(&*super::retry::PROVIDER_COOLDOWN),
+            )
+            .await
+            {
+                Ok(response) => {
+                    accumulate_token_usage(&mut total_usage, &response.usage);
+                    iteration_cap_wrap_up_text(&response.text())
+                }
+                Err(e) => {
+                    warn!(agent = %manifest.name, error = %e, "Iteration-cap wrap-up completion failed (streaming); delivering the cut-off notice alone");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    let (text, cap_notice) = finalize_iteration_cap_text(
+        cap_wrap_up.as_deref().unwrap_or(&accumulated_text),
+        max_iterations,
+    );
     warn!(
         agent = %manifest.name,
         iterations = max_iterations,
         response_len = text.len(),
+        wrap_up = cap_wrap_up.is_some(),
         "Max iterations reached (streaming) — delivering best-so-far response"
     );
 
     // #8556 review P6: intermediate tool-use prose was already streamed to the client by `stream_with_retry` and committed to the session by `StagedToolUseTurn::commit`, so only the cut-off notice is new.
     // review P1: the channel bridge's streaming success arm never re-sends `result.response`, so the notice has to go through the streaming pipe or a channel user would never learn the answer was cut off — and, in the tool-only case, would get no content at all.
     let has_partial_text = !accumulated_text.trim().is_empty();
-    let notice_delta = if has_partial_text {
+    let notice_delta = if cap_wrap_up.is_some() {
+        // Nothing has been streamed for this turn yet, so the wrap-up and the notice go out together.
+        text.clone()
+    } else if has_partial_text {
         format!("\n\n{cap_notice}")
     } else {
         cap_notice.clone()
@@ -1972,7 +2009,11 @@ async fn run_agent_loop_streaming_inner(
     {
         warn!("Stream consumer disconnected before cap-exit text delta");
     }
-    session.push_message(Message::assistant(&cap_notice));
+    session.push_message(Message::assistant(if cap_wrap_up.is_some() {
+        &text
+    } else {
+        &cap_notice
+    }));
 
     // Persist. Fork and incognito turns skip.
     repair_running_turn_before_save(

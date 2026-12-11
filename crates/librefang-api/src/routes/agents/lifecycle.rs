@@ -1257,13 +1257,20 @@ pub async fn get_agent(
             entry.manifest.model.model.as_str()
         };
 
-    // Static footprint every request to this agent carries before the first
-    // user message: system prompt plus the assembled tool definitions
-    // (skills, MCP servers, built-ins — `available_tools` is the exact list
-    // that travels in the prompt). Same heuristic the compactor uses to
-    // decide when to fold history, so this number cannot drift from that one.
+    // Static footprint every request to this agent carries before the first user message: system prompt plus the tool definitions that actually travel in the request.
+    // With lazy tool loading on (the default) and more than `LAZY_TOOLS_THRESHOLD` granted tools, that is the always-native subset the loop resolves, not the full granted catalog (#8801); counting the catalog overstated the per-request cost several-fold.
+    // The eager figure is still reported as `injected_footprint_tokens_eager`, since it is what the request would carry with `lazy_tools = false`.
+    // Same heuristic the compactor uses to decide when to fold history, so neither number can drift from that one.
     let tools = state.kernel.available_tools(agent_id);
+    let lazy_tools = librefang_kernel::agent_loop::manifest_lazy_tools(&entry.manifest);
+    let request_tools =
+        librefang_kernel::agent_loop::baseline_request_tools(tools.as_slice(), lazy_tools);
     let injected_footprint_tokens = librefang_kernel::compactor::estimate_token_count(
+        &[],
+        Some(&entry.manifest.model.system_prompt),
+        Some(request_tools.as_slice()),
+    );
+    let injected_footprint_tokens_eager = librefang_kernel::compactor::estimate_token_count(
         &[],
         Some(&entry.manifest.model.system_prompt),
         Some(tools.as_slice()),
@@ -1342,6 +1349,10 @@ pub async fn get_agent(
             "auto_evolve": entry.manifest.auto_evolve,
             "web_search_augmentation": entry.manifest.web_search_augmentation,
             "injected_footprint_tokens": injected_footprint_tokens,
+            "injected_footprint_tokens_eager": injected_footprint_tokens_eager,
+            "lazy_tools": lazy_tools,
+            "tools_granted": tools.len(),
+            "tools_in_request": request_tools.len(),
         })),
     )
         .into_response()

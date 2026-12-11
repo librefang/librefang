@@ -1,0 +1,4 @@
+A `channel_send` addressed by sidecar instance name now mirrors into the session the chat is actually stored in.
+On a daemon running several instances of one channel type the instance name is the only address that resolves — a type-only lookup is refused as ambiguous (#8526) — while session scope is derived from the channel *type* on every other path, so hashing the raw argument produced `<instance>:<chat>` and the mirrored message landed in a session no inbound turn ever reads.
+The mirror's owner lookup also matched `channel_type` only, so a name-addressed send found no owner at all and was skipped at `debug` level: the message reached the human and the agent never learned it had sent anything.
+The owner-skip now logs at `warn!`, a named instance resolves to its own `default_agent` rather than a sibling's, and its bindings are matched against the channel type the way inbound dispatch matches them. (#8863) (@nevgenov)

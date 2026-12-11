@@ -1024,6 +1024,32 @@ fn test_resolve_request_tools_falls_back_to_eager_when_tool_load_missing() {
     );
 }
 
+/// #8801: `GET /api/agents/{id}` reports the per-request tool footprint from `baseline_request_tools`, so it must track the loop's own resolution (trimmed in lazy mode, full in eager mode) and `manifest_lazy_tools` must default to lazy like the loop does.
+#[test]
+fn test_baseline_request_tools_tracks_the_loop_resolution_8801() {
+    use super::{baseline_request_tools, manifest_lazy_tools};
+
+    let mut pool: Vec<ToolDefinition> = (0..LAZY_TOOLS_THRESHOLD + 5)
+        .map(|i| fake_tool(&format!("tool_{i}")))
+        .collect();
+    pool.push(fake_tool("tool_load"));
+
+    let lazy = baseline_request_tools(&pool, true);
+    assert_eq!(lazy.len(), resolve_request_tools(&pool, &[], true).len());
+    assert!(
+        lazy.len() < pool.len(),
+        "lazy baseline must be the trimmed list"
+    );
+    assert_eq!(baseline_request_tools(&pool, false).len(), pool.len());
+
+    let mut manifest = AgentManifest::default();
+    assert!(manifest_lazy_tools(&manifest), "lazy_tools defaults to on");
+    manifest
+        .metadata
+        .insert("lazy_tools".to_string(), serde_json::json!(false));
+    assert!(!manifest_lazy_tools(&manifest));
+}
+
 #[test]
 fn test_resolved_tools_cache_reuses_arc_when_input_is_stable() {
     // The whole point of #3586 is that an idle iteration (no new tools

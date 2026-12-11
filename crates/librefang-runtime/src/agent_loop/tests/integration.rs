@@ -5509,3 +5509,196 @@ async fn iteration_cap_marker_survives_a_truncated_exchange() {
         "the marker must sit above the halves, or recall-time truncation eats it too, got {row:?}"
     );
 }
+
+// ── #8703: tool-only capped turn gets one tools-disabled wrap-up ───────────
+
+/// Emits a tool call whenever tools are offered, and prose once the request carries none — the wrap-up completion the cap exit issues (#8703).
+/// Records how many tool-less requests it saw and whether each ended with the wrap-up instruction.
+#[derive(Default)]
+struct ToolsThenWrapUpDriver {
+    wrap_up_requests: std::sync::Mutex<Vec<bool>>,
+}
+
+const WRAP_UP_REPLY: &str = "I searched twice and found nothing yet; still left: the archive.";
+
+#[async_trait]
+impl LlmDriver for ToolsThenWrapUpDriver {
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
+        if request.tools.is_empty() {
+            let ends_with_prompt = request.messages.last().is_some_and(|m| {
+                m.role == Role::User
+                    && m.content.text_content()
+                        == crate::agent_loop::end_turn::ITERATION_CAP_WRAP_UP_PROMPT
+            });
+            self.wrap_up_requests.lock().unwrap().push(ends_with_prompt);
+            return Ok(CompletionResponse {
+                text_synthesized_from_thinking: false,
+                content: vec![ContentBlock::Text {
+                    text: WRAP_UP_REPLY.to_string(),
+                    provider_metadata: None,
+                }],
+                stop_reason: StopReason::EndTurn,
+                tool_calls: vec![],
+                usage: TokenUsage {
+                    input_tokens: 7,
+                    output_tokens: 7,
+                    ..Default::default()
+                },
+                actual_provider: None,
+                actual_model: None,
+            });
+        }
+        AlwaysToolUseToolOnlyDriver.complete(request).await
+    }
+}
+
+fn cap_wrap_up_tools() -> Vec<ToolDefinition> {
+    vec![fake_tool("nonexistent_tool")]
+}
+
+#[tokio::test]
+async fn iteration_cap_tool_only_turn_delivers_a_wrap_up_8703() {
+    let memory = librefang_memory::MemorySubstrate::open_in_memory(0.01).unwrap();
+    let mut session = fresh_session();
+    let manifest = test_manifest();
+    let primary = Arc::new(ToolsThenWrapUpDriver::default());
+    let driver: Arc<dyn LlmDriver> = Arc::clone(&primary) as Arc<dyn LlmDriver>;
+    let tools = cap_wrap_up_tools();
+    let opts = LoopOptions {
+        max_iterations: Some(2),
+        ..LoopOptions::default()
+    };
+
+    let result = run_agent_loop(
+        &manifest,
+        "Please send the report",
+        &mut session,
+        &memory,
+        driver,
+        &tools,
+        None, // kernel
+        None, // skill_registry
+        None, // mcp_connections
+        None, // web_ctx
+        None, // browser_ctx
+        None, // embedding_driver
+        None, // workspace_root
+        None, // on_phase
+        None, // media_engine
+        None, // media_drivers
+        None, // tts_engine
+        None, // docker_config
+        None, // hooks
+        None, // context_window_tokens
+        None, // process_manager
+        None, // checkpoint_manager
+        None, // process_registry
+        None, // user_content_blocks
+        None, // proactive_memory
+        None, // context_engine
+        None, // pending_messages
+        &opts,
+    )
+    .await
+    .expect("a capped turn delivers a response");
+
+    assert!(
+        result.hit_iteration_cap,
+        "the wrap-up must not hide the cap"
+    );
+    assert_eq!(
+        *primary.wrap_up_requests.lock().unwrap(),
+        vec![true],
+        "exactly one tools-disabled wrap-up, ending with the wrap-up instruction"
+    );
+    let notice = "[Stopped after reaching the iteration limit (2) before finishing — the response above may be incomplete.]";
+    assert_eq!(result.response, format!("{WRAP_UP_REPLY}\n\n{notice}"));
+    assert_eq!(
+        session.messages.last().map(|m| m.content.text_content()),
+        Some(result.response.clone()),
+        "the wrap-up and notice close the turn in the session"
+    );
+    assert!(
+        !session.messages.iter().any(|m| m.content.text_content()
+            == crate::agent_loop::end_turn::ITERATION_CAP_WRAP_UP_PROMPT),
+        "the wrap-up instruction is request-only and must not be persisted"
+    );
+}
+
+#[tokio::test]
+async fn streaming_iteration_cap_tool_only_turn_streams_the_wrap_up_8703() {
+    let memory = librefang_memory::MemorySubstrate::open_in_memory(0.01).unwrap();
+    let mut session = fresh_session();
+    let manifest = test_manifest();
+    let primary = Arc::new(ToolsThenWrapUpDriver::default());
+    let driver: Arc<dyn LlmDriver> = Arc::clone(&primary) as Arc<dyn LlmDriver>;
+    let tools = cap_wrap_up_tools();
+    let (tx, mut rx) = mpsc::channel(256);
+    let opts = LoopOptions {
+        max_iterations: Some(2),
+        ..LoopOptions::default()
+    };
+
+    let result = run_agent_loop_streaming(
+        &manifest,
+        "Please send the report",
+        &mut session,
+        &memory,
+        driver,
+        &tools,
+        None, // kernel
+        tx,
+        None, // skill_registry
+        None, // mcp_connections
+        None, // web_ctx
+        None, // browser_ctx
+        None, // embedding_driver
+        None, // workspace_root
+        None, // on_phase
+        None, // media_engine
+        None, // media_drivers
+        None, // tts_engine
+        None, // docker_config
+        None, // hooks
+        None, // context_window_tokens
+        None, // process_manager
+        None, // checkpoint_manager
+        None, // process_registry
+        None, // user_content_blocks
+        None, // proactive_memory
+        None, // context_engine
+        None, // pending_messages
+        &opts,
+    )
+    .await
+    .expect("streaming cap exhaustion must deliver, not fail");
+
+    assert!(result.hit_iteration_cap);
+    assert_eq!(*primary.wrap_up_requests.lock().unwrap(), vec![true]);
+    let mut deltas = String::new();
+    while let Ok(event) = rx.try_recv() {
+        if let StreamEvent::TextDelta { text } = event {
+            deltas.push_str(&text);
+        }
+    }
+    let notice = "[Stopped after reaching the iteration limit (2) before finishing — the response above may be incomplete.]";
+    let expected = format!("{WRAP_UP_REPLY}\n\n{notice}");
+    assert_eq!(
+        deltas, expected,
+        "the wrap-up must reach the stream consumer"
+    );
+    assert_eq!(result.response, expected);
+    assert_eq!(
+        session.messages.last().map(|m| m.content.text_content()),
+        Some(expected)
+    );
+}
+
+#[test]
+fn iteration_cap_wrap_up_is_skipped_for_prose_forks_and_interrupts_8703() {
+    use crate::agent_loop::end_turn::wants_iteration_cap_wrap_up;
+    assert!(wants_iteration_cap_wrap_up("  \n", false, false));
+    assert!(!wants_iteration_cap_wrap_up("Working on it", false, false));
+    assert!(!wants_iteration_cap_wrap_up("", true, false));
+    assert!(!wants_iteration_cap_wrap_up("", false, true));
+}

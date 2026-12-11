@@ -50,7 +50,7 @@ import {
 } from "../lib/store";
 import { conversationToMarkdown, exportFilename } from "../lib/chatExport";
 import { copyToClipboard } from "../lib/clipboard";
-import { ToolCallsPanel } from "../components/ui/ToolCallsPanel";
+import { TurnWorkLog } from "../components/ui/TurnWorkLog";
 import { filterVisible } from "../lib/hiddenModels";
 import { useVoiceInput } from "../lib/useVoiceInput";
 import { Typewriter_v2 } from "../components/Typewriter_v2";
@@ -112,6 +112,8 @@ interface ChatMessage {
   role: "user" | "assistant" | "system";
   content: string;
   timestamp: Date;
+  /** When the turn finished; the work log folds with its duration. */
+  completedAt?: Date;
   isStreaming?: boolean;
   error?: string;
   errorCode?: string;
@@ -1035,7 +1037,7 @@ export function useChatMessages(
         const applyResponsePatch = (msgs: ChatMessage[]) => msgs.map(m =>
           m.id === botMsg.id
             ? {
-                ...m, content: fullContent, isStreaming: false,
+                ...m, content: fullContent, isStreaming: false, completedAt: new Date(),
                 tokens: { output: response.output_tokens, input: response.input_tokens },
                 cost_usd: response.cost_usd,
                 memories_saved: response.memories_saved,
@@ -1081,7 +1083,7 @@ export function useChatMessages(
         const errorMsg = err instanceof Error ? err.message : "Unknown error";
         const errorCode = err instanceof ApiError ? err.code : undefined;
         updateAgentMessages(sendAgentId, prev => prev.map(m =>
-          m.id === botMsg.id ? { ...m, isStreaming: false, error: errorMsg, errorCode } : m
+          m.id === botMsg.id ? { ...m, isStreaming: false, completedAt: new Date(), error: errorMsg, errorCode } : m
         ));
       } finally {
         finishTurnIfCurrent(sendAgentId, botMsg.id);
@@ -1192,7 +1194,7 @@ export function useChatMessages(
                 if (tRaf !== undefined) cancelAnimationFrame(tRaf);
                 flushThinkingContent(sendAgentId, botMsg.id);
                 updateAgentMessages(sendAgentId, prev => prev.map(m =>
-                  m.id === botMsg.id ? { ...m, isStreaming: false } : m
+                  m.id === botMsg.id ? { ...m, isStreaming: false, completedAt: new Date() } : m
                 ));
               }
             } else if (data.type === "tool_start") {
@@ -1269,7 +1271,7 @@ export function useChatMessages(
               const error = data.content || "WebSocket error";
               const errorCode = typeof data.code === "string" ? data.code : undefined;
               updateAgentMessages(sendAgentId, prev => prev.map(m =>
-                m.id === botMsg.id ? { ...m, isStreaming: false, error, errorCode } : m
+                m.id === botMsg.id ? { ...m, isStreaming: false, completedAt: new Date(), error, errorCode } : m
               ));
               // Stop automatic transport fallback immediately so a socket drop cannot replay the failed turn over HTTP.
               // Keep the listener briefly so a defensive late response for this `message_id` can still replace the error without resending the request.
@@ -1295,7 +1297,7 @@ export function useChatMessages(
               const applyResponsePatch = (msgs: ChatMessage[]) => msgs.map(m =>
                 m.id === botMsg.id
                   ? {
-                      ...m, content: data.content || m.content, isStreaming: false,
+                      ...m, content: data.content || m.content, isStreaming: false, completedAt: new Date(),
                       tokens: { output: data.output_tokens, input: data.input_tokens },
                       cost_usd: data.cost_usd,
                       memories_saved: data.memories_saved,
@@ -1376,7 +1378,7 @@ export function useChatMessages(
           if (intentional) {
             cleanup();
             updateAgentMessages(sendAgentId, prev => prev.map(m =>
-              m.id === botMsg.id ? { ...m, isStreaming: false } : m,
+              m.id === botMsg.id ? { ...m, isStreaming: false, completedAt: new Date() } : m,
             ));
             finishTurnIfCurrent(sendAgentId, botMsg.id);
             return;
@@ -1428,7 +1430,7 @@ export function useChatMessages(
     if (!agentId) return;
     const targetId = agentId;
     updateAgentMessages(targetId, prev => prev.map(m =>
-      m.isStreaming ? { ...m, isStreaming: false } : m,
+      m.isStreaming ? { ...m, isStreaming: false, completedAt: new Date() } : m,
     ));
     const pendingBotId = latestTurnRef.current[targetId];
     if (pendingBotId) finishTurnIfCurrent(targetId, pendingBotId);
@@ -1692,12 +1694,14 @@ export const MessageBubble = memo(function MessageBubble({ message, usageFooter,
           </div>
         )}
 
-        {/* Tool calls — one pill per message bubble that opens a Modal
-            listing every call in this turn (input/result for each). */}
+        {/* Tool calls — an inline work log per assistant turn, open while it runs and folded to one line once it ends. */}
         {!isUser && message.tools && message.tools.length > 0 && (
-          <div className="w-full mb-1.5">
-            <ToolCallsPanel tools={message.tools} />
-          </div>
+          <TurnWorkLog
+            tools={message.tools}
+            startedAt={message.timestamp}
+            completedAt={message.completedAt}
+            running={message.isStreaming}
+          />
         )}
 
         {!isUser && message.canvases && message.canvases.length > 0 && (

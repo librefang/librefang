@@ -1030,6 +1030,11 @@ impl AgentControl for DispatchCapture {
         Ok(format!("as-keyed:{conversation_key}"))
     }
 
+    // The parameter list is the delegation's routing identity: target, message,
+    // caller, caller session, conversation key, chat id and - since #8774 - the
+    // inbound adapter account. Bundling them into a struct would be a wider change
+    // for a single call site.
+    #[allow(clippy::too_many_arguments)]
     async fn send_to_agent_async_tracked(
         &self,
         _agent_id: &str,
@@ -1038,13 +1043,15 @@ impl AgentControl for DispatchCapture {
         caller_session_id: Option<&str>,
         _conversation_key: Option<&str>,
         _chat_id: Option<&str>,
+        account_id: Option<&str>,
     ) -> Result<librefang_kernel_handle::AsyncSendOutcome, librefang_kernel_handle::KernelOpError>
     {
         // Record that the async path was taken and echo back whether a caller
         // session was threaded through (the tool must forward it).
         self.calls.lock().unwrap().push(format!(
-            "async_tracked:session={}",
-            caller_session_id.unwrap_or("none")
+            "async_tracked:session={} account={}",
+            caller_session_id.unwrap_or("none"),
+            account_id.unwrap_or("none")
         ));
         // Mirror the kernel's own discrimination (#6650): a caller session is what makes tracking possible, so its absence yields `Inline` here exactly as it does in the real impl.
         Ok(match caller_session_id {
@@ -1281,7 +1288,7 @@ async fn agent_send_no_key_no_caller_routes_to_send_to_agent() {
     let kernel: Arc<dyn KernelHandle> = cap.clone();
     let input = serde_json::json!({ "agent_id": "target", "message": "hi" });
 
-    let result = super::agent::tool_agent_send(&input, Some(&kernel), None, None, None).await;
+    let result = super::agent::tool_agent_send(&input, Some(&kernel), None, None, None, None).await;
 
     assert_eq!(result.unwrap(), "no-key-no-parent");
     let calls = cap.calls.lock().unwrap();
@@ -1298,9 +1305,15 @@ async fn agent_send_no_key_with_caller_routes_to_send_to_agent_as() {
     // This test covers the blocking path's caller-aware routing, which still exists and is still reachable — see `agent_send_defaults_to_async_when_caller_is_known` for the new default.
     let input = serde_json::json!({ "agent_id": "target", "message": "hi", "async": false });
 
-    let result =
-        super::agent::tool_agent_send(&input, Some(&kernel), Some("parent-agent"), None, None)
-            .await;
+    let result = super::agent::tool_agent_send(
+        &input,
+        Some(&kernel),
+        Some("parent-agent"),
+        None,
+        None,
+        None,
+    )
+    .await;
 
     assert_eq!(result.unwrap(), "no-key-with-parent");
     let calls = cap.calls.lock().unwrap();
@@ -1322,9 +1335,16 @@ async fn agent_send_same_key_routes_to_as_with_key_both_calls() {
         "async": false,
     });
 
-    super::agent::tool_agent_send(&input, Some(&kernel), Some("parent-agent"), None, None)
-        .await
-        .unwrap();
+    super::agent::tool_agent_send(
+        &input,
+        Some(&kernel),
+        Some("parent-agent"),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
 
     let input2 = serde_json::json!({
         "agent_id": "target",
@@ -1332,9 +1352,16 @@ async fn agent_send_same_key_routes_to_as_with_key_both_calls() {
         "conversation_key": "thread-abc",
         "async": false,
     });
-    super::agent::tool_agent_send(&input2, Some(&kernel), Some("parent-agent"), None, None)
-        .await
-        .unwrap();
+    super::agent::tool_agent_send(
+        &input2,
+        Some(&kernel),
+        Some("parent-agent"),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
 
     let calls = cap.calls.lock().unwrap();
     assert_eq!(
@@ -1361,9 +1388,16 @@ async fn agent_send_distinct_keys_produce_isolated_dispatch() {
                 "conversation_key": key,
                 "async": false,
             });
-            super::agent::tool_agent_send(&input, Some(&kernel), Some("parent-agent"), None, None)
-                .await
-                .unwrap()
+            super::agent::tool_agent_send(
+                &input,
+                Some(&kernel),
+                Some("parent-agent"),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
         }
     };
 
@@ -1401,6 +1435,7 @@ async fn agent_send_async_routes_to_tracked_path_and_returns_task_id() {
         Some("parent-agent"),
         Some(session),
         None,
+        None,
     )
     .await
     .unwrap();
@@ -1412,9 +1447,108 @@ async fn agent_send_async_routes_to_tracked_path_and_returns_task_id() {
     let calls = cap.calls.lock().unwrap();
     assert_eq!(
         &*calls,
-        &[format!("async_tracked:session={}", session.0)],
+        &[format!("async_tracked:session={} account=none", session.0)],
         "async=true must hit the tracker path and forward the caller session, \
          not the blocking send_to_agent_as"
+    );
+}
+
+/// The dispatch arm is its own hop: the context's `sender_account_id` has to
+/// reach `agent_send` from `execute_tool_with_sender_account`, not just from a
+/// direct call to the tool. Mutating that arm back to `None` used to leave every
+/// test green.
+#[tokio::test]
+async fn dispatch_arm_threads_the_turn_account_into_agent_send() {
+    use librefang_types::agent::SessionId;
+
+    let cap = Arc::new(DispatchCapture::default());
+    let kernel: Arc<dyn KernelHandle> = cap.clone();
+    let input = serde_json::json!({
+        "agent_id": "target",
+        "message": "delegate",
+        "async": true,
+    });
+    let session = SessionId(uuid::Uuid::new_v4()).0.to_string();
+
+    let _ = crate::tool_runner::dispatch::execute_tool_with_sender_account(
+        "tu-1",
+        "agent_send",
+        &input,
+        Some(&kernel),
+        None,
+        Some("parent-agent"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("user-1"),
+        Some("telegram"),
+        Some("chat-9"),
+        None,
+        None,
+        Some(&session),
+        None,
+        None,
+        0,
+        0,
+        Some("bot-b"),
+        false,
+        None,
+    )
+    .await;
+
+    let calls = cap.calls.lock().unwrap();
+    assert_eq!(
+        &*calls,
+        &[format!("async_tracked:session={session} account=bot-b")],
+        "the dispatch arm must pass the turn's account to agent_send"
+    );
+}
+
+/// The turn's adapter account is threaded into the async tracker, so the
+/// completion forward can address the bot the conversation arrived on instead of
+/// the agent's home one (#8774).
+#[tokio::test]
+async fn agent_send_async_forwards_the_turn_account_to_the_tracker() {
+    use librefang_types::agent::SessionId;
+
+    let cap = Arc::new(DispatchCapture::default());
+    let kernel: Arc<dyn KernelHandle> = cap.clone();
+    let input = serde_json::json!({
+        "agent_id": "target",
+        "message": "delegate",
+        "async": true,
+    });
+    let session = SessionId(uuid::Uuid::new_v4());
+
+    super::agent::tool_agent_send(
+        &input,
+        Some(&kernel),
+        Some("parent-agent"),
+        Some(session),
+        Some("chat-9"),
+        Some("bot-b"),
+    )
+    .await
+    .unwrap();
+
+    let calls = cap.calls.lock().unwrap();
+    assert_eq!(
+        &*calls,
+        &[format!("async_tracked:session={} account=bot-b", session.0)],
+        "the adapter account must reach the tracker, or the forward falls back \
+         to the agent's home adapter"
     );
 }
 
@@ -1439,6 +1573,7 @@ async fn agent_send_defaults_to_async_when_caller_is_known() {
         Some("parent-agent"),
         Some(session),
         None,
+        None,
     )
     .await
     .unwrap();
@@ -1450,7 +1585,7 @@ async fn agent_send_defaults_to_async_when_caller_is_known() {
     let calls = cap.calls.lock().unwrap();
     assert_eq!(
         &*calls,
-        &[format!("async_tracked:session={}", session.0)],
+        &[format!("async_tracked:session={} account=none", session.0)],
         "an omitted async flag with a known caller must take the tracker path, \
          not the blocking send_to_agent_as"
     );
@@ -1468,7 +1603,7 @@ async fn agent_send_without_caller_still_defaults_to_blocking() {
     let input = serde_json::json!({ "agent_id": "target", "message": "system notice" });
 
     // caller_agent_id = None: a system-initiated send.
-    let out = super::agent::tool_agent_send(&input, Some(&kernel), None, None, None)
+    let out = super::agent::tool_agent_send(&input, Some(&kernel), None, None, None, None)
         .await
         .expect("a callerless send must not be rejected as an invalid async request");
 
@@ -1497,10 +1632,16 @@ async fn agent_send_async_without_session_returns_the_reply_not_a_fake_task_id_6
     });
 
     // Known caller, no session — the shape both HTTP bridges produce.
-    let out =
-        super::agent::tool_agent_send(&input, Some(&kernel), Some("parent-agent"), None, None)
-            .await
-            .unwrap();
+    let out = super::agent::tool_agent_send(
+        &input,
+        Some(&kernel),
+        Some("parent-agent"),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(
         out, "inline-fallback-response",
@@ -1517,7 +1658,7 @@ async fn agent_send_async_without_session_returns_the_reply_not_a_fake_task_id_6
     let calls = cap.calls.lock().unwrap();
     assert_eq!(
         &*calls,
-        &["async_tracked:session=none".to_string()],
+        &["async_tracked:session=none account=none".to_string()],
         "the tool must still route through the tracked entry point — the kernel \
          owns the fallback decision, not the tool"
     );
@@ -1537,7 +1678,7 @@ async fn agent_send_async_without_caller_is_invalid_parameter() {
         "async": true,
     });
 
-    let err = super::agent::tool_agent_send(&input, Some(&kernel), None, None, None)
+    let err = super::agent::tool_agent_send(&input, Some(&kernel), None, None, None, None)
         .await
         .expect_err("async without a caller must be rejected");
     assert!(matches!(
@@ -1570,8 +1711,15 @@ async fn agent_send_depth_exceeded_is_permission_denied() {
     // task-local depth to 10 reaches the `>= max_depth` branch.
     let result = AGENT_CALL_DEPTH
         .scope(std::cell::Cell::new(10), async {
-            super::agent::tool_agent_send(&input, Some(&kernel), Some("parent-agent"), None, None)
-                .await
+            super::agent::tool_agent_send(
+                &input,
+                Some(&kernel),
+                Some("parent-agent"),
+                None,
+                None,
+                None,
+            )
+            .await
         })
         .await;
 
@@ -1655,6 +1803,7 @@ async fn agent_send_quota_sees_depth_established_by_with_agent_call_depth() {
                 &input,
                 Some(&kernel),
                 Some("parent-agent"),
+                None,
                 None,
                 None,
             )),
@@ -1749,6 +1898,17 @@ struct MirrorKernel {
     >,
     sent: SentLog,
     fail_append: bool,
+    /// The account each `resolve_channel_owner` call carried, in order.
+    ///
+    /// The mirror has to hand the owner resolver the account the send actually
+    /// uses — resolving the bare channel key instead picks whichever instance is
+    /// registered under it (#8525), and with it another agent's binding.
+    accounts_seen: std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
+    /// What `channel_scope_name` answers, keyed by the argument it was asked
+    /// about: an instance name and the channel **type** it resolves to.
+    /// Keyed rather than constant so a test that normalises the wrong string
+    /// (the recipient, say) fails instead of passing silently.
+    scope_by_channel: Option<(&'static str, String)>,
 }
 
 #[async_trait::async_trait]
@@ -1979,8 +2139,21 @@ impl ChannelSender for MirrorKernel {
         &self,
         _channel: &str,
         _chat_id: &str,
+        account_id: Option<&str>,
     ) -> Option<librefang_types::agent::AgentId> {
+        self.accounts_seen
+            .lock()
+            .unwrap()
+            .push(account_id.map(str::to_string));
         self.owner_id
+    }
+
+    fn channel_scope_name(&self, channel: &str) -> Option<String> {
+        self.scope_by_channel
+            .as_ref()
+            .and_then(|(instance, channel_type)| {
+                (channel == *instance).then(|| channel_type.clone())
+            })
     }
 }
 
@@ -2028,6 +2201,8 @@ async fn channel_send_mirror_renames_a_reserved_channel_before_deriving_the_sess
             appended: Arc::clone(&appended),
             sent: Arc::new(std::sync::Mutex::new(Vec::new())),
             fail_append: false,
+            scope_by_channel: None,
+            accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
         });
 
         let input = serde_json::json!({
@@ -2094,6 +2269,8 @@ async fn test_channel_send_mirrors_to_channel_owner_session() {
         appended: Arc::clone(&appended),
         sent: Arc::new(std::sync::Mutex::new(Vec::new())),
         fail_append: false,
+        scope_by_channel: None,
+        accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
     });
 
     let input = serde_json::json!({
@@ -2132,6 +2309,187 @@ async fn test_channel_send_mirrors_to_channel_owner_session() {
     );
 }
 
+/// #8862: a send addressed by sidecar **instance name** must mirror into the
+/// session inbound writes to, not into a sibling keyed by the instance.
+///
+/// On a daemon running several instances of one channel type, `channel_send`
+/// has to name the instance — a type-only lookup is refused as ambiguous
+/// (#8526) — while session scope is derived from the channel *type* on every
+/// other path. Hashing the raw argument produced `<instance>:<chat>`, a
+/// different uuid5 from the inbound `<type>:<chat>`, so the mirrored message
+/// landed in a session no inbound turn ever reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_send_mirror_uses_the_channel_type_for_an_instance_named_send() {
+    use librefang_types::agent::{AgentId, SessionId};
+
+    let owner = AgentId(uuid::Uuid::parse_str("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap());
+    let appended = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kernel: Arc<dyn KernelHandle> = Arc::new(MirrorKernel {
+        owner_id: Some(owner),
+        appended: Arc::clone(&appended),
+        sent: Arc::new(std::sync::Mutex::new(Vec::new())),
+        fail_append: false,
+        scope_by_channel: Some(("bot-a", "telegram".to_string())),
+        accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+    });
+
+    let input = serde_json::json!({
+        "channel": "bot-a",
+        "recipient": "99999",
+        "message": "cron report",
+    });
+
+    let result = tool_channel_send(
+        &input,
+        Some(&kernel),
+        None,
+        Some("99999"),
+        None,
+        None,
+        None, // sender_account_id
+        Some("caller-agent-id"),
+        &[],
+    )
+    .await;
+    assert!(result.is_ok(), "send should succeed: {:?}", result);
+
+    let msgs = appended.lock().unwrap();
+    assert_eq!(msgs.len(), 1, "exactly one message should be mirrored");
+    assert_eq!(
+        msgs[0].0,
+        SessionId::for_sender_scope(owner, "telegram", Some("99999")),
+        "the mirror must land on the inbound `<type>:<chat>` session"
+    );
+    assert_ne!(
+        msgs[0].0,
+        SessionId::for_sender_scope(owner, "bot-a", Some("99999")),
+        "the mirror must not land on `<instance>:<chat>`"
+    );
+}
+
+/// #8243 on the **instance-named** path: when the resolved channel type is
+/// itself a reserved name, the sanitisation has to be applied to the resolved
+/// type, not just to the raw argument.
+///
+/// The sibling test above covers a caller that passes the reserved name
+/// directly (`scope_name: None`). That says nothing about the branch this PR
+/// adds: there the name is resolved through the adapter registry first, and a
+/// sidecar configured with `channel_type = "cron"` arrives as `Some("cron")`.
+/// Skipping `resolve_scope_channel` inside that branch would put the mirror back
+/// into the kernel's own cron session — the exact defect #8243 fixed (#8862
+/// review).
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_send_mirror_sanitizes_a_reserved_channel_type_resolved_from_an_instance() {
+    use librefang_types::agent::{AgentId, SessionId};
+
+    let owner = AgentId(uuid::Uuid::parse_str("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap());
+
+    for reserved in librefang_channels::types::RESERVED_SYSTEM_CHANNEL_NAMES {
+        let appended = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kernel: Arc<dyn KernelHandle> = Arc::new(MirrorKernel {
+            owner_id: Some(owner),
+            appended: Arc::clone(&appended),
+            sent: Arc::new(std::sync::Mutex::new(Vec::new())),
+            fail_append: false,
+            scope_by_channel: Some(("bot-a", (*reserved).to_string())),
+            accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+        });
+
+        let input = serde_json::json!({
+            "channel": "bot-a",
+            "recipient": "99999",
+            "message": "outbound body",
+        });
+
+        tool_channel_send(
+            &input,
+            Some(&kernel),
+            None,
+            Some("99999"),
+            None,
+            None,
+            None, // sender_account_id
+            Some("caller-agent-id"),
+            &[],
+        )
+        .await
+        .unwrap_or_else(|e| panic!("send through {reserved:?} should succeed: {e:?}"));
+
+        let appended = appended.lock().unwrap();
+        assert_eq!(appended.len(), 1, "expected exactly one mirrored message");
+
+        let external = SessionId::for_sender_scope(
+            owner,
+            &librefang_channels::types::sanitize_channel_name(reserved),
+            Some("99999"),
+        );
+        let internal = SessionId::for_sender_scope(owner, reserved, Some("99999"));
+        assert_ne!(
+            external, internal,
+            "the fixture is only meaningful while {reserved:?} and its ext- form derive different ids"
+        );
+        assert_eq!(
+            appended[0].0, external,
+            "a resolved channel type of {reserved:?} must still be renamed to its ext- form"
+        );
+        assert_ne!(
+            appended[0].0, internal,
+            "the mirror must not land in the kernel-internal {reserved:?} session"
+        );
+    }
+}
+
+/// #8862 review: the mirror must hand the owner resolver the account the send
+/// actually uses.
+///
+/// `channel_send` inherits the turn's own account when the model names none
+/// (#8525), and that is the account whose bindings decide who owns the
+/// conversation. Resolving the owner without it falls back to whichever
+/// instance happens to be registered under the channel string — and with it to
+/// that instance's agent binding.
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_send_mirror_passes_the_send_account_to_owner_resolution() {
+    use librefang_types::agent::AgentId;
+
+    let owner = AgentId(uuid::Uuid::parse_str("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kernel: Arc<dyn KernelHandle> = Arc::new(MirrorKernel {
+        owner_id: Some(owner),
+        appended: Arc::new(std::sync::Mutex::new(Vec::new())),
+        sent: Arc::new(std::sync::Mutex::new(Vec::new())),
+        fail_append: false,
+        scope_by_channel: None,
+        accounts_seen: Arc::clone(&seen),
+    });
+
+    let input = serde_json::json!({
+        "channel": "telegram",
+        "recipient": "99999",
+        "message": "cron report",
+        "account_id": "bot-b",
+    });
+
+    let result = tool_channel_send(
+        &input,
+        Some(&kernel),
+        None,
+        Some("99999"),
+        None,
+        None,
+        None, // sender_account_id
+        Some("caller-agent-id"),
+        &[],
+    )
+    .await;
+    assert!(result.is_ok(), "send should succeed: {:?}", result);
+
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        &[Some("bot-b".to_string())],
+        "the mirror must resolve the owner with the account the send uses"
+    );
+}
+
 // `multi_thread` is required so that the `block_in_place` call inside
 // `append_to_session` does not panic. This test exercises the mock-only
 // path; the real block_in_place coverage lives in `channel_send_mirror_test.rs`.
@@ -2148,6 +2506,8 @@ async fn test_channel_send_mirrors_when_caller_is_channel_owner() {
         appended: Arc::clone(&appended),
         sent: Arc::new(std::sync::Mutex::new(Vec::new())),
         fail_append: false,
+        scope_by_channel: None,
+        accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
     });
 
     let input = serde_json::json!({
@@ -2191,6 +2551,8 @@ async fn test_channel_send_succeeds_even_when_mirror_fails() {
         appended: Arc::clone(&appended),
         sent: Arc::new(std::sync::Mutex::new(Vec::new())),
         fail_append: true, // simulates a save error
+        scope_by_channel: None,
+        accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
     });
 
     let input = serde_json::json!({
@@ -2247,6 +2609,8 @@ fn send_recording_kernel() -> (Arc<dyn KernelHandle>, SentLog) {
         appended: Arc::new(std::sync::Mutex::new(Vec::new())),
         sent: Arc::clone(&sent),
         fail_append: false,
+        scope_by_channel: None,
+        accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
     });
     (kernel, sent)
 }
