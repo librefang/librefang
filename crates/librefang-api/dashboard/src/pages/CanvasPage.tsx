@@ -12,8 +12,8 @@ import {
   addEdge,
   useNodesState,
   useEdgesState,
-  type NodeChange,
-  type EdgeChange,
+  type NodeChangeset,
+  type EdgeChangeset,
   type NodeProps,
   type Edge,
   type Connection,
@@ -1026,16 +1026,16 @@ function CanvasPageInner() {
   }, [setNodes, setEdges]);
 
   // Record snapshot before key operations
-  const onNodesChangeWithHistory = useCallback((changes: NodeChange[]) => {
+  const onNodesChangeWithHistory = useCallback((changes: NodeChangeset<CanvasNode>) => {
     // Record on drag end / delete
-    const hasEnd = changes.some((c) => c.type === "position" && c.dragging === false);
-    const hasRemove = changes.some((c) => c.type === "remove");
+    const hasEnd = changes.getByType("position").some((c) => c.dragging === false);
+    const hasRemove = changes.getByType("remove").length > 0;
     if (hasEnd || hasRemove) pushHistory();
     onNodesChange(changes);
   }, [onNodesChange, pushHistory]);
 
-  const onEdgesChangeWithHistory = useCallback((changes: EdgeChange[]) => {
-    const hasRemove = changes.some((c) => c.type === "remove");
+  const onEdgesChangeWithHistory = useCallback((changes: EdgeChangeset<Edge>) => {
+    const hasRemove = changes.getByType("remove").length > 0;
     if (hasRemove) pushHistory();
     onEdgesChange(changes);
   }, [onEdgesChange, pushHistory]);
@@ -2439,7 +2439,7 @@ function CanvasPageInner() {
               setContextMenu({ x: e.clientX, y: e.clientY, edgeId: edge.id });
             }}
             onEdgeClick={() => { setContextMenu(null); setEditingNode(null); }}
-            nodeTypes={nodeTypes} colorMode={theme}
+            nodeTypes={nodeTypes} forceColorMode={theme}
             defaultEdgeOptions={defaultEdgeOptions}
             // Both Backspace (xyflow default) and Delete — Windows / external
             // keyboards expose Delete as a separate key from Backspace, and
