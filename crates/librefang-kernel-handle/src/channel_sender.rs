@@ -157,13 +157,41 @@ pub trait ChannelSender: Send + Sync {
     /// routing session so the channel-owning agent has context for the
     /// user's reply.
     ///
+    /// `account_id` is the bot account the send is about to use — `channel_send`
+    /// inherits the turn's own account when the model does not name one (#8525).
+    /// A `[[bindings]]` rule that pins an account must be matched against that
+    /// account, not against whichever instance happens to be registered under the
+    /// channel string, or the outbound mirror lands in another agent's session.
+    ///
     /// Returns `None` when no agent is bound to that channel (e.g. in test
     /// stubs or when the channel has no `default_agent` configured).
     fn resolve_channel_owner(
         &self,
         _channel: &str,
         _chat_id: &str,
+        _account_id: Option<&str>,
     ) -> Option<librefang_types::agent::AgentId> {
+        None
+    }
+
+    /// Resolve a `channel_send` target to the base channel **type** its adapter
+    /// is registered under.
+    ///
+    /// `channel_send` accepts either a channel type (`"telegram"`) or a sidecar
+    /// **instance name** (`"bot-a"`), and on a daemon that runs several
+    /// instances of one type the name is the only address that resolves at all
+    /// (a type-only lookup is refused as ambiguous, #8526). Session scope, on
+    /// the other hand, is derived from the channel *type* on every other path:
+    /// inbound dispatch, the bridge's `/new` / `/reboot` / `/compact`, and
+    /// `channel_session_id`. A caller that hashes the raw argument therefore
+    /// targets a different session than the one the chat is actually stored in.
+    ///
+    /// Returns `None` when the target does not resolve to a single registered
+    /// adapter — an unknown name, a type shared by several instances on one
+    /// daemon, or a handle that has no registry (a test stub). Callers then
+    /// derive the scope from the argument itself, which is what they did before.
+    /// A plain type on a single-instance daemon *does* resolve, to itself.
+    fn channel_scope_name(&self, _channel: &str) -> Option<String> {
         None
     }
 }
