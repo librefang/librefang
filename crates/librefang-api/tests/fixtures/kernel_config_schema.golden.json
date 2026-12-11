@@ -77,6 +77,18 @@
         }
       ]
     },
+    "artifacts": {
+      "description": "Session artifact store (content-addressed blobs plus versioned rows).",
+      "default": {
+        "retention_days": 90,
+        "blob_dir": null
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/ArtifactConfig"
+        }
+      ]
+    },
     "audit": {
       "description": "Audit log configuration.",
       "default": {
@@ -1663,6 +1675,9 @@
           "use_eu_endpoint": false,
           "no_cache": false
         },
+        "keenable": {
+          "api_key_env": "KEENABLE_API_KEY"
+        },
         "searxng": {
           "url": ""
         },
@@ -1933,6 +1948,27 @@
         "tool_pattern": {
           "description": "Tool name glob pattern (e.g. \"shell_*\", \"file_delete\").",
           "type": "string"
+        }
+      }
+    },
+    "ArtifactConfig": {
+      "description": "Artifact store configuration (exposed in the `[artifacts]` TOML section).\n\nSession artifacts are content-addressed blobs on disk plus a versioned SQLite row per `(session, path)`. Blobs shared by several sessions are stored once, so pruning is driven by rows and only removes blobs no row references any more.",
+      "type": "object",
+      "properties": {
+        "blob_dir": {
+          "description": "Blob storage directory. `None` means `<home_dir>/artifacts`.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retention_days": {
+          "description": "Age in days after which artifacts are pruned (0 = keep everything).",
+          "default": 90,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
         }
       }
     },
@@ -4449,6 +4485,17 @@
         }
       }
     },
+    "KeenableSearchConfig": {
+      "description": "Keenable Search API configuration.\n\nKeenable works without an API key through its public endpoint; when the env var named by `api_key_env` is set, the keyed endpoint is used instead.",
+      "type": "object",
+      "properties": {
+        "api_key_env": {
+          "description": "Env var name holding the (optional) API key.",
+          "default": "KEENABLE_API_KEY",
+          "type": "string"
+        }
+      }
+    },
     "KernelMode": {
       "description": "Kernel operating mode.",
       "oneOf": [
@@ -6725,6 +6772,13 @@
           ]
         },
         {
+          "description": "Keenable web search (works without an API key; a key is optional).",
+          "type": "string",
+          "enum": [
+            "keenable"
+          ]
+        },
+        {
           "description": "DuckDuckGo HTML (no API key needed).",
           "type": "string",
           "enum": [
@@ -6739,7 +6793,7 @@
           ]
         },
         {
-          "description": "Auto-select based on available API keys (Tavily → Brave → Jina → Perplexity → Searxng → DuckDuckGo).",
+          "description": "Auto-select based on available API keys (Tavily → Brave → Jina → Keenable → Perplexity → Searxng → DuckDuckGo; Keenable only when its API key is set).",
           "type": "string",
           "enum": [
             "auto"
@@ -7620,7 +7674,7 @@
           "minimum": 0.0
         },
         "reasoning_effort": {
-          "description": "Explicit reasoning effort (#7946).\n\nWhen set it wins over the [`Self::budget_tokens`] bucket mapping for drivers that honour it; when `None` the budget bucket is used, which is the pre-#7946 behaviour.\n\nThe value is the provider-facing effort token (`#8591`): the four pre-existing spellings plus whatever the model's catalog entry declares (`xhigh`, `medium`, `minimal`, …), passed to the wire verbatim.\n\nThe TOML key is `reasoning_effort`; `reasoning_mode` — the key this field shipped under during #7946 — is accepted as a deprecated alias so existing manifests keep loading unchanged (#8591).",
+          "description": "Explicit reasoning effort (#7946).\n\nWhen set it wins over the [`Self::budget_tokens`] bucket mapping for drivers that honour it; when `None` the budget bucket is used, which is the pre-#7946 behaviour.\n\nThe value is the provider-facing effort token (`#8591`): the four pre-existing spellings plus whatever the model's catalog entry declares (`xhigh`, `medium`, `minimal`, …), passed to the wire verbatim.\n\nThe TOML key is `reasoning_effort`; `reasoning_mode` — the key this field shipped under during #7946 — is accepted as a deprecated alias so existing manifests keep loading unchanged (#8591). A table carrying both keys fails to deserialize as a duplicate field rather than silently choosing one.",
           "default": null,
           "type": [
             "string",
@@ -8471,6 +8525,17 @@
           "allOf": [
             {
               "$ref": "#/definitions/JinaSearchConfig"
+            }
+          ]
+        },
+        "keenable": {
+          "description": "Keenable Search configuration.",
+          "default": {
+            "api_key_env": "KEENABLE_API_KEY"
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeenableSearchConfig"
             }
           ]
         },
