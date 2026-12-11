@@ -54,31 +54,16 @@ async fn mirror_channel_send_to_session(
     caller_agent_id: Option<&str>,
     channel: &str,
     recipient: &str,
+    account_id: Option<&str>,
     body: &str,
 ) {
     use librefang_types::agent::SessionId;
     use librefang_types::message::{Message, MessageContent, Role};
 
-    let owner_id = kh.resolve_channel_owner(channel, recipient);
-
-    let owner = match owner_id {
-        Some(id) => id,
-        None => {
-            tracing::debug!(
-                channel,
-                recipient,
-                "channel_send mirror: no channel owner agent found, skipping"
-            );
-            return;
-        }
-    };
-
-    // `channel` is whatever the agent passed to `channel_send`, so it is external by definition and a reserved name has to be renamed before it reaches the derivation (#8243).
-    // Without this the mirror of a send to a channel called `cron` lands in the kernel's own cron session while every other path — dispatch, execution, the bridge's `/new` — resolves `ext-cron`, so the message is missing from the chat that should show it and present in one that should never carry channel traffic.
-    // Only the derivation is sanitized: `resolve_channel_owner` above looks the operator's channel up by the name they configured, which is the raw one.
-    let scope_channel = librefang_channels::types::resolve_scope_channel(channel, false);
-    let session_id = SessionId::for_sender_scope(owner, &scope_channel, Some(recipient));
-
+    // Resolved first, and quietly: a caller-less send is the out-of-band path
+    // (REST invoke, cron delivery, the MCP bridge), where the mirror is not
+    // expected to fire at all. Warning here would bury the one case that does
+    // signal a lost mirror under routine traffic (#8862 review).
     let from = match caller_agent_id {
         Some(id) => id,
         None => {
@@ -90,6 +75,47 @@ async fn mirror_channel_send_to_session(
             return;
         }
     };
+
+    let owner = match kh.resolve_channel_owner(channel, recipient, account_id) {
+        Some(id) => id,
+        None => {
+            // `warn!`, not `debug!`: this is the failure mode behind #8862 — the
+            // message reaches the human and the agent never learns it sent
+            // anything. Under the default log filter a `debug!` here was
+            // invisible for weeks.
+            tracing::warn!(
+                channel,
+                recipient,
+                "channel_send mirror: no channel owner agent found, skipping"
+            );
+            return;
+        }
+    };
+
+    // `channel` is whatever the agent passed to `channel_send`, so it is external by definition and a reserved name has to be renamed before it reaches the derivation (#8243).
+    // Without this the mirror of a send to a channel called `cron` lands in the kernel's own cron session while every other path — dispatch, execution, the bridge's `/new` — resolves `ext-cron`, so the message is missing from the chat that should show it and present in one that should never carry channel traffic.
+    // Only the derivation is sanitized: `resolve_channel_owner` resolves the raw
+    // argument through the same adapter registry for its own binding match, so
+    // it does not depend on this one.
+    // Session scope is derived from the channel *type* everywhere else — inbound
+    // dispatch, `channel_session_id`, the bridge's `/new`. `channel_send` may
+    // address a sidecar by instance name instead (and on a daemon with several
+    // instances of one type it must, #8526), so the raw argument has to be
+    // resolved back to its type before it reaches the hash. Without this the
+    // mirror lands on `<instance>:<chat>` while the chat lives in
+    // `<type>:<chat>` — the two ids are different uuid5 values and no inbound
+    // turn ever reads the mirrored message (#8862).
+    //
+    // `None` means the target is not a registered instance (a plain channel type
+    // on a multi-instance daemon, an unknown channel, a test stub): the argument
+    // is already the scope name, which preserves the pre-existing behaviour.
+    let scope_channel = match kh.channel_scope_name(channel) {
+        Some(channel_type) => {
+            librefang_channels::types::resolve_scope_channel(&channel_type, false)
+        }
+        None => librefang_channels::types::resolve_scope_channel(channel, false),
+    };
+    let session_id = SessionId::for_sender_scope(owner, &scope_channel, Some(recipient));
 
     let sent_at = chrono::Utc::now();
 
@@ -114,11 +140,20 @@ async fn mirror_on_success(
     caller_agent_id: Option<&str>,
     channel: &str,
     recipient: &str,
+    account_id: Option<&str>,
     mirror_body: &str,
     send_result: Result<String, String>,
 ) -> Result<String, String> {
     if send_result.is_ok() {
-        mirror_channel_send_to_session(kh, caller_agent_id, channel, recipient, mirror_body).await;
+        mirror_channel_send_to_session(
+            kh,
+            caller_agent_id,
+            channel,
+            recipient,
+            account_id,
+            mirror_body,
+        )
+        .await;
     }
     send_result
 }
@@ -282,6 +317,7 @@ pub(super) async fn tool_channel_dm(
         caller_agent_id,
         channel,
         user_id,
+        sender_account_id,
         message,
         kh.send_channel_message(channel, user_id, message, None, sender_account_id)
             .await
@@ -572,6 +608,7 @@ pub(super) async fn tool_channel_send(
             caller_agent_id,
             &channel,
             recipient,
+            send_account_id,
             caption.unwrap_or(url),
             kh.send_channel_media(
                 &channel,
@@ -602,6 +639,7 @@ pub(super) async fn tool_channel_send(
             caller_agent_id,
             &channel,
             recipient,
+            send_account_id,
             caption.unwrap_or(url),
             kh.send_channel_media(
                 &channel,
@@ -685,6 +723,7 @@ pub(super) async fn tool_channel_send(
             caller_agent_id,
             &channel,
             recipient,
+            send_account_id,
             &filename,
             kh.send_channel_file_data(
                 &channel,
@@ -775,8 +814,15 @@ pub(super) async fn tool_channel_send(
         .await
         .map_err(|e| e.to_string())?;
 
-        mirror_channel_send_to_session(kh, caller_agent_id, &channel, recipient, poll_question)
-            .await;
+        mirror_channel_send_to_session(
+            kh,
+            caller_agent_id,
+            &channel,
+            recipient,
+            send_account_id,
+            poll_question,
+        )
+        .await;
 
         let mut result = format!("Poll sent to {recipient} on {channel}: {poll_question}");
         if is_quiz {
@@ -818,6 +864,7 @@ pub(super) async fn tool_channel_send(
         caller_agent_id,
         &channel,
         recipient,
+        send_account_id,
         &final_message,
         kh.send_channel_message(
             &channel,
