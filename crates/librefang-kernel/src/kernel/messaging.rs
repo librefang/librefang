@@ -386,7 +386,7 @@ impl LibreFangKernel {
     /// - `channel` — the channel type (e.g. `"telegram"`, `"discord"`)
     /// - `account_id` — deliberately left `None`: this context describes a turn that arrived from nowhere (trigger dispatches, wake-idle turns), so it must not claim an originating account.
     ///   `send_message_full` stamps it into `sender_account_id`, and a non-empty stamp *enables* the #6443 cross-account guard for agents that talk to several bots — a behaviour change none of these callers ask for.
-    ///   Callers that need to *send* from a specific instance go through [`Self::forward_to_home_channel`], which resolves the instance and sends in one step.
+    ///   Callers that need to *send* from a specific instance go through [`Self::forward_to_channel`], which resolves the instance and sends in one step.
     /// - `use_canonical_session = true` — preserves the trigger's existing
     ///   `session_mode` semantics; without this the kernel would switch to a
     ///   channel-scoped `SessionId::for_channel(agent, channel)` which would
@@ -402,42 +402,121 @@ impl LibreFangKernel {
         sidecar_home_channel(&cfg.sidecar_channels, &agent_name).map(|home| home.ctx)
     }
 
-    /// Deliver `body` to `chat_id` through the agent's **home sidecar instance**.
+    /// The sidecar record behind `account`, matched by the same identities
+    /// `resolve_channel_adapter` accepts: the config `name` first, then whatever the
+    /// adapter itself reports (`account_id()` / `reported_account_id()`), mapped back
+    /// through the adapter to its config record.
+    fn sidecar_record_for_account(
+        &self,
+        cfg: &librefang_types::config::KernelConfig,
+        account: &str,
+    ) -> Option<HomeSidecar> {
+        if let Some(record) = sidecar_by_name(&cfg.sidecar_channels, account) {
+            return Some(record);
+        }
+        // A sidecar may stamp an id it reported on `ready` instead of its config
+        // name; the channel resolver accepts that, so this lookup has to as well or
+        // the forward silently falls back to the home adapter.
+        // Collect, do not pick: an adapter is registered under two keys (bare and
+        // qualified), so one instance can appear twice, while two *different*
+        // instances answering to one account are two tenants and must not be
+        // resolved by `DashMap` iteration order — the same rule
+        // `resolve_channel_adapter` applies.
+        let mut names: Vec<String> = self
+            .mesh
+            .channel_adapters
+            .iter()
+            .filter(|e| {
+                let adapter = e.value();
+                adapter.account_id() == Some(account)
+                    || adapter.reported_account_id() == Some(account)
+            })
+            .map(|e| e.value().name().to_string())
+            .collect();
+        names.sort();
+        names.dedup();
+        match names.as_slice() {
+            [single] => sidecar_by_name(&cfg.sidecar_channels, single),
+            [] => None,
+            _ => {
+                tracing::warn!(
+                    account,
+                    candidates = ?names,
+                    "delegation forward: several adapters answer to the recorded account; \
+                     not guessing which one owns the conversation"
+                );
+                None
+            }
+        }
+    }
+
+    /// Deliver `body` to `chat_id` on `account_id`, falling back to the agent's
+    /// **home sidecar instance** when the caller has no recorded account.
     ///
     /// Both halves of the address are resolved here, in one place, because they
     /// are useless apart: `channel` is the channel *type*, which does not
     /// address an instance on a daemon running several adapters of one type,
-    /// while `instance` is the identity `resolve_channel_adapter` matches
+    /// while the instance name is the identity `resolve_channel_adapter` matches
     /// against `adapter.name()`. Keeping the pair behind one method is also what
     /// keeps the identity out of the turn context — putting it in
     /// `SenderContext.account_id` would stamp `sender_account_id` onto turns
     /// that arrived from nowhere and switch the #6443 cross-account guard on for
     /// them (see [`Self::resolve_agent_home_channel`]).
     ///
+    /// `account_id` is the adapter the originating turn arrived on, recorded
+    /// with the async task. When it is present the forward goes out through that
+    /// bot: a conversation belongs to the adapter that received it, and a daemon
+    /// can bind several bots of one type to the same agent. The home instance
+    /// stays the fallback for tasks registered without an account — workflows,
+    /// background processes, and callerless sends.
+    ///
     /// Returns `Ok(String::new())` when the agent has no home sidecar: there is
     /// nowhere to forward to, which is not an error for the best-effort callers.
     /// A real send always carries the adapter's own confirmation text, so the empty
     /// string unambiguously means "nothing was sent".
-    pub(crate) async fn forward_to_home_channel(
+    pub(crate) async fn forward_to_channel(
         &self,
         agent_id: AgentId,
         chat_id: &str,
         body: &str,
+        account_id: Option<&str>,
     ) -> KernelResult<String> {
         let Some(entry) = self.agents.registry.get(agent_id) else {
             return Ok(String::new());
         };
         let agent_name = entry.name.clone();
         let cfg = self.config.load_full();
-        let Some(home) = sidecar_home_channel(&cfg.sidecar_channels, &agent_name) else {
+        // The recorded account wins: the conversation belongs to the adapter
+        // that received it, and that record also carries the channel type, so a
+        // task posted from a bot the agent does not count as its "home" still
+        // forwards correctly.
+        let account_id = account_id.filter(|a| !a.is_empty());
+        let record = account_id
+            .and_then(|a| self.sidecar_record_for_account(&cfg, a))
+            .or_else(|| {
+                if let Some(a) = account_id {
+                    // Falling back to the home adapter delivers the result
+                    // through a bot the conversation may not belong to. Silent
+                    // by construction until now: the send still succeeds, so
+                    // nothing else would notice.
+                    tracing::warn!(
+                        agent = %agent_name,
+                        account = a,
+                        "delegation forward: recorded account has no unambiguous sidecar \
+                         record; trying the agent's home adapter"
+                    );
+                }
+                sidecar_home_channel(&cfg.sidecar_channels, &agent_name)
+            });
+        let Some(record) = record else {
             return Ok(String::new());
         };
         self.send_channel_message(
-            &home.ctx.channel,
+            &record.ctx.channel,
             chat_id,
             body,
             None,
-            Some(home.instance.as_str()),
+            Some(record.instance.as_str()),
         )
         .await
         .map_err(KernelError::from)
@@ -468,7 +547,7 @@ impl LibreFangKernel {
 /// An agent's home sidecar channel: the turn context plus the instance identity.
 ///
 /// Deliberately private: the pair is assembled inside
-/// [`LibreFangKernel::forward_to_home_channel`], and `ctx` alone leaves this module
+/// [`LibreFangKernel::forward_to_channel`], and `ctx` alone leaves this module
 /// only as the turn context of [`LibreFangKernel::resolve_agent_home_channel`], which
 /// never sends.
 struct HomeSidecar {
@@ -478,6 +557,31 @@ struct HomeSidecar {
     /// The sidecar's `name`, which is the identity `resolve_channel_adapter`
     /// matches against `adapter.name()`.
     instance: String,
+}
+
+/// The sidecar record that registers `name` as its instance, if one exists.
+fn sidecar_by_name(
+    sidecar_channels: &[librefang_types::config::SidecarChannelConfig],
+    name: &str,
+) -> Option<HomeSidecar> {
+    sidecar_channels
+        .iter()
+        .find(|sc| sc.name == name)
+        .map(home_from_config)
+}
+
+/// Build the turn context and instance identity from one `[[sidecar_channels]]`
+/// record.
+fn home_from_config(sc: &librefang_types::config::SidecarChannelConfig) -> HomeSidecar {
+    HomeSidecar {
+        ctx: SenderContext {
+            channel: sc.channel_type.clone().unwrap_or_else(|| sc.name.clone()),
+            account_id: None,
+            use_canonical_session: true,
+            ..Default::default()
+        },
+        instance: sc.name.clone(),
+    }
 }
 
 /// Resolve an agent's home sidecar channel by scanning `sidecar_channels` for
@@ -493,7 +597,7 @@ struct HomeSidecar {
 /// the instance and the by-type scan is never reached.
 ///
 /// The two halves therefore travel together, and
-/// [`LibreFangKernel::forward_to_home_channel`] is the only place that pairs
+/// [`LibreFangKernel::forward_to_channel`] is the only place that pairs
 /// them with an outbound send.
 fn sidecar_home_channel(
     sidecar_channels: &[librefang_types::config::SidecarChannelConfig],
@@ -502,15 +606,7 @@ fn sidecar_home_channel(
     sidecar_channels
         .iter()
         .find(|sc| sc.agent.as_deref() == Some(agent_name))
-        .map(|sc| HomeSidecar {
-            ctx: SenderContext {
-                channel: sc.channel_type.clone().unwrap_or_else(|| sc.name.clone()),
-                account_id: None,
-                use_canonical_session: true,
-                ..Default::default()
-            },
-            instance: sc.name.clone(),
-        })
+        .map(home_from_config)
 }
 
 /// Pure resolver: the `default_conversation` of the first `sidecar_channels`
