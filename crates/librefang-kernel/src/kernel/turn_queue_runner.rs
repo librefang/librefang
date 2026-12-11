@@ -179,6 +179,16 @@ impl LibreFangKernel {
                         return;
                     }
                 };
+                // Replay under the identity the message was queued with: a
+                // queued dashboard turn must keep its `webui` channel and
+                // sender, or it loses RBAC attribution, audit sender and the
+                // per-sender memory scope.
+                let replay_sender = SenderContext {
+                    channel: claimed.channel.clone(),
+                    user_id: claimed.sender_id.clone(),
+                    use_canonical_session: true,
+                    ..SenderContext::default()
+                };
                 let ran = QUEUE_BYPASS
                     .scope(
                         (),
@@ -186,7 +196,7 @@ impl LibreFangKernel {
                             agent_id,
                             &claimed.body,
                             None,
-                            None,
+                            Some(&replay_sender),
                             librefang_types::config::ThinkingOverride::Inherit,
                             Some(session_id),
                             false,
@@ -199,18 +209,33 @@ impl LibreFangKernel {
                         // The turn persists its own history; nobody watches
                         // this stream, so drain it and wait for the loop.
                         while rx.recv().await.is_some() {}
-                        if handle.await.is_err() {
-                            // The loop panicked with an unknown amount of work
-                            // behind it: that is exactly the `lost` case — the
-                            // operator decides, nothing is retried silently.
-                            tracing::warn!(
-                                agent = %agent_id,
-                                admission = %claimed.admission_id,
-                                "queued turn panicked; marking it lost",
-                            );
-                            let _ = store.mark_lost(&agent, &claimed.admission_id);
-                            attempts = 0;
-                            continue;
+                        // A panicked loop, or a turn that ran and returned an
+                        // error, has an unknown outcome nobody received (no
+                        // caller is watching a replayed turn): demote it to
+                        // `lost` instead of deleting it, so the operator sees
+                        // it and decides. Nothing is retried silently.
+                        match handle.await {
+                            Ok(Ok(_)) => {}
+                            Ok(Err(e)) => {
+                                tracing::warn!(
+                                    agent = %agent_id,
+                                    admission = %claimed.admission_id,
+                                    "queued turn failed: {e}; marking it lost",
+                                );
+                                let _ = store.mark_lost(&agent, &claimed.admission_id);
+                                attempts = 0;
+                                continue;
+                            }
+                            Err(_) => {
+                                tracing::warn!(
+                                    agent = %agent_id,
+                                    admission = %claimed.admission_id,
+                                    "queued turn panicked; marking it lost",
+                                );
+                                let _ = store.mark_lost(&agent, &claimed.admission_id);
+                                attempts = 0;
+                                continue;
+                            }
                         }
                     }
                     Err(e) => {

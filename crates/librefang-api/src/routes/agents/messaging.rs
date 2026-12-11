@@ -317,6 +317,37 @@ pub async fn send_message(
                 };
             }
 
+            // A queued turn never ran: answer 202 with its admission id so
+            // an HTTP caller (the dashboard's fallback path, an API client)
+            // sees "waiting in the queue" instead of an empty 200.
+            if let Some(admission_id) = result.queued.clone() {
+                let body = (
+                    StatusCode::ACCEPTED,
+                    Json(serde_json::json!(MessageResponse {
+                        response: String::new(),
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        iterations: 0,
+                        cost_usd: None,
+                        decision_traces: Vec::new(),
+                        memories_saved: Vec::new(),
+                        memories_used: Vec::new(),
+                        memory_conflicts: Vec::new(),
+                        thinking: None,
+                        owner_notice: None,
+                        session_id: resolved_session_id.map(|sid| sid.to_string()),
+                        queued_admission_id: Some(admission_id),
+                    })),
+                );
+                return match resolved_session_id {
+                    Some(sid) => crate::extensions::with_session_id(
+                        sid,
+                        crate::extensions::with_agent_id(agent_id, body),
+                    ),
+                    None => crate::extensions::with_agent_id(agent_id, body),
+                };
+            }
+
             // Extract reasoning trace (optional) and strip <think>...</think>
             // blocks from the final model output.
             let thinking_trace = if show_thinking {
@@ -369,6 +400,7 @@ pub async fn send_message(
                     thinking: thinking_trace,
                     owner_notice: result.owner_notice,
                     session_id: body_session_id,
+                    queued_admission_id: None,
                 })),
             );
             match resolved_session_id {
