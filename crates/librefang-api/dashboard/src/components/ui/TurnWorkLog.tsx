@@ -1,14 +1,9 @@
 // Inline work log for one assistant turn.
 //
-// The turn's tool activity is a log, not a set of separate cards: while the
-// agent works it reads as a live list (latest step at the bottom), and once the
-// turn ends the whole log folds into one line — `Worked for 1m 3s · 7 steps` —
-// that expands in place. This mirrors how a person reads a long agent turn:
-// the steps are only interesting while they happen, and afterwards the answer
-// is what matters.
+// The turn's tool activity is a log, not a set of separate cards: while the agent works it reads as a live list (latest step at the bottom), and once the turn ends the whole log folds into one line — `Worked for 1m 3s · 7 steps` — that expands in place.
+// This mirrors how a person reads a long agent turn: the steps are only interesting while they happen, and afterwards the answer is what matters.
 //
-// It replaces the modal panel that used to hide the same list behind a button:
-// a modal makes the steps unreadable exactly while they are useful.
+// It replaces the modal panel that used to hide the same list behind a button: a modal makes the steps unreadable exactly while they are useful.
 
 import React, { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -56,9 +51,8 @@ export const TurnWorkLog = React.memo(function TurnWorkLog({
       setExpanded(true);
       setInflatedByRun(true);
     } else if (!running && inflatedByRun) {
-      // The turn finished: fold back to the one-line summary. The flag makes
-      // this fire once per run, so a later manual expand is not undone by an
-      // unrelated re-render.
+      // The turn finished: fold back to the one-line summary.
+      // The flag makes this fire once per run, so a later manual expand is not undone by an unrelated re-render.
       setExpanded(false);
       setInflatedByRun(false);
     }

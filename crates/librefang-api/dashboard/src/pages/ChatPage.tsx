@@ -1693,17 +1693,14 @@ export const MessageBubble = memo(function MessageBubble({ message, usageFooter,
           </div>
         )}
 
-        {/* Tool calls — one pill per message bubble that opens a Modal
-            listing every call in this turn (input/result for each). */}
+        {/* Tool calls — an inline work log per assistant turn, open while it runs and folded to one line once it ends. */}
         {!isUser && message.tools && message.tools.length > 0 && (
-          <div className="w-full mb-1.5">
-            <TurnWorkLog
-              tools={message.tools}
-              startedAt={message.timestamp}
-              completedAt={message.completedAt}
-              running={message.isStreaming}
-            />
-          </div>
+          <TurnWorkLog
+            tools={message.tools}
+            startedAt={message.timestamp}
+            completedAt={message.completedAt}
+            running={message.isStreaming}
+          />
         )}
 
         {!isUser && message.canvases && message.canvases.length > 0 && (
