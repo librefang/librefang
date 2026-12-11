@@ -604,7 +604,25 @@ impl kernel_handle::ChannelSender for LibreFangKernel {
             .as_ref()
             .map(|adapter| adapter.name().to_string())
             .unwrap_or_else(|| channel.to_string());
-        match sidecar_default_agent(&cfg.sidecar_channels, &fallback_channel) {
+        let fallback_agent = sidecar_default_agent(&cfg.sidecar_channels, &fallback_channel)
+            .or_else(|| {
+                // Only a registered instance can miss an instance default: an
+                // unknown channel has no adapter and inbound would never route it.
+                adapter.as_ref()?;
+                // An instance that declares no `agent` has no instance default, so
+                // inbound answers that conversation with the **system** default.
+                // That default is not per channel type: the bridge seeds it from the
+                // first sidecar that declares an agent, whatever its type, and the
+                // router falls straight to it. Reproduce that tier rather than
+                // scanning by type — on a mixed-type config the two differ, and the
+                // mirror has to follow the agent that actually answers the chat
+                // (#8862).
+                cfg.sidecar_channels
+                    .iter()
+                    .filter_map(|entry| entry.agent.as_deref().filter(|agent| !agent.is_empty()))
+                    .find(|agent| self.agents.registry.find_by_name(agent).is_some())
+            });
+        match fallback_agent {
             Some(agent_name) => {
                 debug!(
                     channel,

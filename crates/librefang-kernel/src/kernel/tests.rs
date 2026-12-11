@@ -14,6 +14,22 @@ use librefang_types::config::DefaultModelConfig;
 use std::collections::HashMap;
 use std::pin::Pin;
 
+/// One `[[sidecar_channels]]` row as the owner-fallback table builds it:
+/// `(name, channel_type, default_agent)`.
+type SidecarRow = (&'static str, Option<&'static str>, Option<&'static str>);
+
+/// `(instance name, channel type)` as the test registers it in the adapter map.
+type AdapterRow = (&'static str, &'static str);
+
+/// `(label, sidecars, adapters, channel the tool is called with, expected owner)`.
+type OwnerFallbackCase = (
+    &'static str,
+    &'static [SidecarRow],
+    &'static [AdapterRow],
+    &'static str,
+    Option<&'static str>,
+);
+
 struct RecordingChannelAdapter {
     name: String,
     channel_type: ChannelType,
@@ -20643,55 +20659,118 @@ async fn resolve_channel_owner_matches_a_reported_account_alias_8418() {
     );
 }
 
-/// #8862 review: when no binding matches, the `default_agent` fallback must ask
-/// about the instance the send actually leaves through — not about the raw
-/// channel argument.
+/// #8862 review: when no binding matches, the `default_agent` fallback must
+/// resolve the agent that actually answers the conversation.
 ///
-/// A type-addressed send on a daemon that also runs an instance *named* like the
-/// type is delivered through the account's instance (#8525), so the raw string
-/// names the other one.
-/// Both variants matter: a legacy entry with a `default_agent` would otherwise
-/// capture the mirror into its agent's session, and one without would make the
-/// fallback resolve to nothing while the sending instance declares an agent —
-/// the silent-skip half of #8862.
+/// Two things decide that agent, and both are easy to get wrong:
+/// * a type-addressed send on a daemon that also runs an instance *named* like
+///   the type is delivered through the account's instance (#8525), so asking
+///   about the raw string would name the other one;
+/// * an instance that declares no `agent` still belongs to somebody — inbound
+///   answers it with the channel's **system** default, which is the first
+///   sidecar that declares an agent *whatever its channel type*. Scanning by
+///   type instead diverges on a mixed-type config and either attributes the
+///   message to an unrelated agent or drops the mirror silently.
 #[tokio::test(flavor = "multi_thread")]
 async fn resolve_channel_owner_falls_back_to_the_instance_the_send_uses_8525() {
     use librefang_runtime::kernel_handle::ChannelSender;
 
-    for legacy_agent in [Some("legacy-agent"), None] {
+    let cases: [OwnerFallbackCase; 5] = [
+        (
+            "look-alike instance declares an agent",
+            &[
+                ("telegram", Some("telegram"), Some("legacy-agent")),
+                ("bot-b", Some("telegram"), Some("agent-b")),
+            ],
+            &[("telegram", "telegram"), ("bot-b", "telegram")],
+            "telegram",
+            Some("agent-b"),
+        ),
+        (
+            "look-alike declares none, sender does",
+            &[
+                ("telegram", Some("telegram"), None),
+                ("bot-b", Some("telegram"), Some("agent-b")),
+            ],
+            &[("telegram", "telegram"), ("bot-b", "telegram")],
+            "telegram",
+            Some("agent-b"),
+        ),
+        (
+            "sender declares none, same-type sibling does",
+            &[
+                ("telegram", Some("telegram"), Some("agent-a")),
+                ("bot-b", Some("telegram"), None),
+            ],
+            &[("telegram", "telegram"), ("bot-b", "telegram")],
+            "telegram",
+            Some("agent-a"),
+        ),
+        (
+            "sender declares none, system default is another channel type",
+            &[
+                ("mx", Some("matrix"), Some("agent-m")),
+                ("telegram", Some("telegram"), Some("legacy-agent")),
+                ("bot-b", Some("telegram"), None),
+            ],
+            &[
+                ("mx", "matrix"),
+                ("telegram", "telegram"),
+                ("bot-b", "telegram"),
+            ],
+            "telegram",
+            Some("agent-m"),
+        ),
+        (
+            "sender declares none and has no channel_type",
+            &[
+                ("mx", Some("matrix"), Some("agent-m")),
+                ("bot-b", None, None),
+            ],
+            &[("mx", "matrix"), ("bot-b", "bot-b")],
+            "bot-b",
+            Some("agent-m"),
+        ),
+    ];
+
+    for (label, sidecars, adapters, send_channel, expected) in cases {
         let dir = tempfile::tempdir().unwrap();
         let home_dir = dir.path().to_path_buf();
         std::fs::create_dir_all(home_dir.join("data")).unwrap();
 
-        let sidecar = |name: &str, agent: Option<&str>| {
-            let mut entry = serde_json::json!({
-                "name": name,
-                "command": "python3",
-                "channel_type": "telegram",
-            });
-            if let Some(agent) = agent {
-                entry["default_agent"] = serde_json::json!(agent);
-            }
-            serde_json::from_value::<librefang_types::config::SidecarChannelConfig>(entry).unwrap()
-        };
+        let entries = sidecars
+            .iter()
+            .map(|(name, channel_type, agent)| {
+                let mut entry = serde_json::json!({ "name": name, "command": "python3" });
+                if let Some(channel_type) = channel_type {
+                    entry["channel_type"] = serde_json::json!(channel_type);
+                }
+                if let Some(agent) = agent {
+                    entry["default_agent"] = serde_json::json!(agent);
+                }
+                serde_json::from_value::<librefang_types::config::SidecarChannelConfig>(entry)
+                    .unwrap()
+            })
+            .collect();
 
         let config = KernelConfig {
             home_dir: home_dir.clone(),
             data_dir: home_dir.join("data"),
-            sidecar_channels: vec![
-                sidecar("telegram", legacy_agent),
-                sidecar("bot-b", Some("agent-b")),
-            ],
+            sidecar_channels: entries,
             ..KernelConfig::default()
         };
         let kernel = LibreFangKernel::boot_with_config(config).expect("Kernel should boot");
 
-        let bot_b = register_named_agent(&kernel, "agent-b");
-        if let Some(name) = legacy_agent {
-            register_named_agent(&kernel, name);
+        for (_, _, agent) in sidecars.iter() {
+            if let Some(agent) = agent {
+                if kernel.agents.registry.find_by_name(agent).is_none() {
+                    register_named_agent(&kernel, agent);
+                }
+            }
         }
-        for name in ["telegram", "bot-b"] {
-            let adapter = Arc::new(RecordingChannelAdapter::named_instance(name, "telegram"));
+
+        for (name, channel_type) in adapters {
+            let adapter = Arc::new(RecordingChannelAdapter::named_instance(name, channel_type));
             kernel
                 .mesh
                 .channel_adapters
@@ -20702,11 +20781,19 @@ async fn resolve_channel_owner_falls_back_to_the_instance_the_send_uses_8525() {
                 .insert(format!("{name}:{name}"), adapter);
         }
 
+        let expected_id = expected.map(|agent| {
+            kernel
+                .agents
+                .registry
+                .find_by_name(agent)
+                .expect("agent registered")
+                .id
+        });
+
         assert_eq!(
-            kernel.resolve_channel_owner("telegram", "777", Some("bot-b")),
-            Some(bot_b),
-            "with legacy default_agent = {legacy_agent:?}, the fallback must resolve the \
-             sending instance's agent, not the instance named like the type"
+            kernel.resolve_channel_owner(send_channel, "777", Some("bot-b")),
+            expected_id,
+            "{label}: the mirror must resolve the agent inbound answers this conversation with"
         );
     }
 }
