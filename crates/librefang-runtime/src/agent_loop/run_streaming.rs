@@ -205,11 +205,7 @@ async fn run_agent_loop_streaming_inner(
     // "always native" toolset plus `tool_load` / `tool_search`, and pays a
     // per-turn round-trip to pull in any other schema it wants. Set
     // `lazy_tools = false` in manifest.metadata to restore eager mode.
-    let lazy_tools = manifest
-        .metadata
-        .get("lazy_tools")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+    let lazy_tools = manifest_lazy_tools(manifest);
     let mut session_loaded_tools: Vec<ToolDefinition> = Vec::new();
 
     // Extract sender context from manifest metadata (set by kernel for per-sender
