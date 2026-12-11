@@ -1,0 +1,3 @@
+A delegation result forwarded back to the operator's chat is now recorded in that conversation's session, the way a `channel_send` delivery already was.
+The kernel's forward_to_channel publishes without a tool call — the kernel answers an async delegation in the chat the task came from — and recorded nothing, so the human saw the answer while the agent's next turn in that chat had no memory of giving it: the failure mode #8862 describes, on the one path that bypasses `channel_send`.
+The record uses the same envelope and the same `<type>:<chat>` scope as the tool's mirror, and is best-effort: a missing owner or a failed append is logged, never allowed to fail a forward that already reached the human. (#8868) (@nevgenov)
