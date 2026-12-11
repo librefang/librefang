@@ -2775,6 +2775,7 @@ async fn a_rename_inside_the_agent_workspace_still_works() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_relative_patch_target_through_a_workspace_symlink_into_a_read_only_mount_is_denied() {
     use librefang_types::agent::WorkspaceMode;
@@ -2824,6 +2825,7 @@ async fn a_relative_patch_target_through_a_workspace_symlink_into_a_read_only_mo
     assert!(!locked_canon.join("x.md").exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn media_transcribe_out_path_through_a_workspace_symlink_into_a_read_only_mount_is_denied() {
     use librefang_types::tool::ToolExecutionStatus;
@@ -2868,6 +2870,7 @@ async fn media_transcribe_out_path_through_a_workspace_symlink_into_a_read_only_
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn media_transcribe_out_path_through_a_mount_symlink_into_a_read_only_mount_is_denied() {
     use librefang_types::agent::WorkspaceMode;
