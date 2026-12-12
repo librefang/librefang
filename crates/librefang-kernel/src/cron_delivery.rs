@@ -48,7 +48,7 @@ pub(crate) fn record_budget() -> Duration {
 ///
 /// One implementation for both wings: the fan-out engine passes the remainder of its pass deadline, the legacy single-destination wing passes [`record_budget`].
 /// `false` means "not recorded" — never an error, because the message itself is already out.
-pub async fn record_with_budget(
+pub(crate) async fn record_with_budget(
     recorder: &dyn CronDeliveryRecorder,
     channel_type: &str,
     recipient: &str,
@@ -160,7 +160,7 @@ pub struct CronDeliveryEngine {
     /// conversation's session. `None` (the historical behaviour, and every
     /// unit test that does not care) leaves delivery byte-identical.
     recorder: Option<Arc<dyn CronDeliveryRecorder>>,
-    /// Wall clock allowed per publication record; [`RECORD_BUDGET_SECS`] in production, shortened by [`Self::with_record_timeout`] so a test does not have to wait for the real budget.
+    /// Wall clock allowed for the record pass of one fire; [`RECORD_BUDGET_SECS`] by default, and the remaining slice of that budget when the caller already spent part of it on the legacy wing or a test shortened it.
     record_timeout: Duration,
 }
 
@@ -216,11 +216,11 @@ impl CronDeliveryEngine {
         self
     }
 
-    /// Shorten the publication-record budget.
-    /// Tests only: production always uses [`RECORD_BUDGET_SECS`].
-    #[cfg(test)]
-    pub(crate) fn with_record_timeout(mut self, timeout: Duration) -> Self {
-        self.record_timeout = timeout;
+    /// Set the record budget for this pass.
+    ///
+    /// The kernel passes what is left of the fire-wide deadline, so a job with both a legacy `[delivery]` and `delivery_targets` spends one budget across the two wings rather than one each; tests shorten it instead of waiting for the real one.
+    pub(crate) fn with_record_budget(mut self, budget: Duration) -> Self {
+        self.record_timeout = budget;
         self
     }
 
@@ -335,7 +335,6 @@ impl CronDeliveryEngine {
                 )
                 .await
                 {
-                    // No `break`: the next iteration re-reads the deadline, so a single slow write does not cancel the records that still fit in the pass.
                     warn!(
                         target = %result.target,
                         budget = ?self.record_timeout,
@@ -1219,7 +1218,7 @@ mod tests {
         let recorder = RecordingRecorder::slow(Duration::from_millis(200));
         let engine = test_engine(MockSender::new())
             .with_recorder(recorder.clone())
-            .with_record_timeout(Duration::from_millis(30));
+            .with_record_budget(Duration::from_millis(30));
 
         let targets = vec![
             channel_target("telegram", "chat-1", None, None),
@@ -1272,7 +1271,7 @@ mod tests {
         let recorder = RecordingRecorder::slow(Duration::from_millis(500));
         let engine = test_engine(MockSender::new())
             .with_recorder(recorder.clone())
-            .with_record_timeout(Duration::from_millis(20));
+            .with_record_budget(Duration::from_millis(20));
 
         let results = engine
             .deliver(

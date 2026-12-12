@@ -25723,3 +25723,81 @@ async fn legacy_delivery_record_is_bounded_by_its_budget() {
         "a record that ran out of budget must not appear in the session"
     );
 }
+
+/// A fire that has both a legacy `[delivery]` and `delivery_targets`, aimed at a
+/// chat with a turn in flight, costs the scheduler lane one record budget — not
+/// one per wing, which is what two independent deadlines would give.
+///
+/// Runs on a paused current-thread clock so the real 60-second budget elapses
+/// instantly; boot needs a multi-thread runtime of its own for `block_in_place`,
+/// so the two runtimes are separate and the kernel only carries mutexes between
+/// them.
+#[test]
+fn a_busy_chat_costs_one_record_budget_per_fire() {
+    use librefang_types::scheduler::{CronDelivery, CronDeliveryTarget};
+
+    let boot_runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("boot runtime");
+    let (kernel, _tmp) = boot_runtime.block_on(async {
+        let (kernel, tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+        (kernel, tmp)
+    });
+
+    register_adapter(
+        &kernel,
+        "telegram",
+        Arc::new(RecordingChannelAdapter::new("telegram")),
+    );
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+
+    let paused = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("paused runtime");
+
+    let elapsed = paused.block_on(async {
+        // A turn in flight holds the owner's lock for the whole exchange.
+        let turn_lock = kernel
+            .agents
+            .agent_msg_locks
+            .entry(owner)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone();
+        let turn_guard = turn_lock.lock_owned().await;
+
+        let started = tokio::time::Instant::now();
+        kernel
+            .clone()
+            .deliver_cron_output(
+                job_agent,
+                "hourly",
+                "published while a turn is running",
+                false,
+                &CronDelivery::Channel {
+                    channel: "telegram".to_string(),
+                    to: "chat-1".to_string(),
+                },
+                &[CronDeliveryTarget::Channel {
+                    channel_type: "telegram".to_string(),
+                    recipient: "chat-1".to_string(),
+                    thread_id: None,
+                    account_id: None,
+                }],
+            )
+            .await;
+        let elapsed = started.elapsed();
+        drop(turn_guard);
+        elapsed
+    });
+
+    assert!(
+        elapsed >= std::time::Duration::from_secs(59)
+            && elapsed < std::time::Duration::from_secs(62),
+        "both wings must share one record budget, took {elapsed:?}"
+    );
+}

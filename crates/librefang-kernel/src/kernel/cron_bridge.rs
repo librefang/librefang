@@ -54,18 +54,31 @@ impl LibreFangKernel {
                 job_name: job_name.to_string(),
             });
 
+        // One deadline for the whole fire, across both wings: a job that has both a
+        // legacy `[delivery]` and `delivery_targets` must not pay the budget twice,
+        // and a busy chat must cost the scheduler lane one budget, not two.
+        let record_deadline = tokio::time::Instant::now() + crate::cron_delivery::record_budget();
+
         cron_deliver_response(
             self,
             agent_id,
             output,
             delivery,
             recorder.as_ref(),
-            crate::cron_delivery::record_budget(),
+            remaining_until(record_deadline),
         )
         .await;
         if !delivery_targets.is_empty() {
-            cron_fan_out_targets(self, agent_id, job_name, output, delivery_targets, recorder)
-                .await;
+            cron_fan_out_targets(
+                self,
+                agent_id,
+                job_name,
+                output,
+                delivery_targets,
+                recorder,
+                remaining_until(record_deadline),
+            )
+            .await;
         }
     }
 }
@@ -327,6 +340,7 @@ pub(super) async fn cron_fan_out_targets(
     output: &str,
     targets: &[librefang_types::scheduler::CronDeliveryTarget],
     recorder: Arc<dyn crate::cron_delivery::CronDeliveryRecorder>,
+    record_budget: std::time::Duration,
 ) {
     if targets.is_empty() {
         return;
@@ -361,7 +375,8 @@ pub(super) async fn cron_fan_out_targets(
         shared_fan_out_http_client(),
     )
     .with_local_file_root(workspace)
-    .with_recorder(recorder);
+    .with_recorder(recorder)
+    .with_record_budget(record_budget);
     let results = engine.deliver(targets, job_name, output).await;
     let total = results.len();
     let failures = results.iter().filter(|r| !r.success).count();
@@ -434,9 +449,14 @@ async fn record_legacy_publication(
     }
 }
 
+/// What is left of a fire-wide deadline, zero when it has passed.
+fn remaining_until(deadline: tokio::time::Instant) -> std::time::Duration {
+    deadline.saturating_duration_since(tokio::time::Instant::now())
+}
+
 /// Deliver a cron job's agent response to the configured delivery target.
 ///
-/// A successful `Channel` send (configured pair or remembered last channel) is then recorded in that chat's session via `recorder`.
+/// A successful `Channel` send (configured pair or remembered last channel) is then recorded in that chat's session via `recorder`, within `budget` — the remainder of the fire's record deadline, so that a job with both wings cannot spend it twice.
 /// Order matters: the record describes what the human actually received, so it follows the send and never runs when the send failed.
 pub(super) async fn cron_deliver_response(
     kernel: &LibreFangKernel,
@@ -593,6 +613,7 @@ mod tests {
         let logs = CapturedLogs::default();
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
             .with_writer(logs.clone())
             .finish();
         let guard = tracing::subscriber::set_default(subscriber);
@@ -646,6 +667,10 @@ mod tests {
         assert!(
             logged.contains("produced no output"),
             "a suppressed legacy delivery must be reported, got: {logged}"
+        );
+        assert!(
+            logged.contains("skipped=1") && logged.contains("kept=0"),
+            "the counts are part of the log contract, got: {logged}"
         );
         assert_eq!(
             empty_run_split(&[channel()], true),

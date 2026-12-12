@@ -163,7 +163,8 @@ Every other target is suppressed for that run, `local_file` included: an empty b
 Note that the legacy `[delivery] kind = "webhook"` does **not** fire on an empty response — that wing has always returned early — so a liveness ping belongs on `delivery_targets`.
 For a job that deliberately has nothing to say to anybody, use `[SILENT]`.
 
-An empty fire that suppresses something is logged once, for both `[delivery]` and `delivery_targets` (`Cron: job produced no output`, with `kept` and `skipped` counts), and stays visible in the job's run history.
+An empty fire that suppresses something is logged once, for both `[delivery]` and `delivery_targets` (`Cron: job produced no output`, with `kept` and `skipped` counts).
+That log line is the only trace of it: the fire itself still counts as a success, so the job's run history looks exactly like a run that delivered.
 A job whose only target is a liveness webhook suppresses nothing and logs nothing.
 
 If the ping has to stay on the same machine, neither target covers it: `local_file` writes nothing on an empty run, and a `webhook` aimed at a loopback or private address is refused when the job is created.

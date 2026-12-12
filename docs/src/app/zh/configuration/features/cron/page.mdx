@@ -136,7 +136,8 @@ subject_template = "Daily digest from {job}"
 注意老的 `[delivery] kind = "webhook"` 在空响应时**不会**触发 —— 那条路径一直是提前返回的 —— 所以存活检测的 ping 要挂在 `delivery_targets` 上。
 确实对谁都不需要说话的任务请用 `[SILENT]`。
 
-如果空触发确实跳过了某些投递，会记一条日志，`[delivery]` 和 `delivery_targets` 都覆盖（`Cron: job produced no output`，带 `kept` 和 `skipped` 计数），并且仍可在任务的运行历史中看到。
+如果空触发确实跳过了某些投递，会记一条日志，`[delivery]` 和 `delivery_targets` 都覆盖（`Cron: job produced no output`，带 `kept` 和 `skipped` 计数）。
+这条日志是唯一的痕迹：触发本身仍然算成功，所以任务的运行历史看上去和一次正常投递没有区别。
 只有存活检测 webhook 一个目标的任务不会跳过任何内容，因此也不会记这条日志。
 
 如果这个 ping 必须留在本机，两个目标都帮不上忙：`local_file` 在空触发时不写文件，而指向 loopback 或私有地址的 `webhook` 在创建任务时就会被拒。
