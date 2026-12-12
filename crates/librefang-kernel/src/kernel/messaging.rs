@@ -387,7 +387,7 @@ impl LibreFangKernel {
     /// - `channel` — the channel type (e.g. `"telegram"`, `"discord"`)
     /// - `account_id` — deliberately left `None`: this context describes a turn that arrived from nowhere (trigger dispatches, wake-idle turns), so it must not claim an originating account.
     ///   `send_message_full` stamps it into `sender_account_id`, and a non-empty stamp *enables* the #6443 cross-account guard for agents that talk to several bots — a behaviour change none of these callers ask for.
-    ///   Callers that need to *send* from a specific instance go through [`Self::forward_to_channel`], which resolves the instance and sends in one step.
+    ///   Callers that need to *send* from a specific instance go through [`Self::resolve_forward_destination`], which returns the instance alongside the channel key, and send with [`Self::send_forward`] — never by stamping the account here.
     /// - `use_canonical_session = true` — preserves the trigger's existing
     ///   `session_mode` semantics; without this the kernel would switch to a
     ///   channel-scoped `SessionId::for_channel(agent, channel)` which would
@@ -806,9 +806,9 @@ const DELIVERY_TAIL_WINDOW: usize = 5;
 /// An agent's home sidecar channel: the turn context plus the instance identity.
 ///
 /// Deliberately private: the pair is assembled inside
-/// [`LibreFangKernel::forward_to_channel`], and `ctx` alone leaves this module
-/// only as the turn context of [`LibreFangKernel::resolve_agent_home_channel`], which
-/// never sends.
+/// [`LibreFangKernel::resolve_forward_destination`], and `ctx` alone leaves this
+/// module only as the turn context of
+/// [`LibreFangKernel::resolve_agent_home_channel`], which never sends.
 struct HomeSidecar {
     /// Turn context. `account_id` stays `None` so the #6443 cross-account guard
     /// keeps no-opping for turns that arrived from nowhere.
@@ -856,8 +856,11 @@ fn home_from_config(sc: &librefang_types::config::SidecarChannelConfig) -> HomeS
 /// the instance and the by-type scan is never reached.
 ///
 /// The two halves therefore travel together, and
-/// [`LibreFangKernel::forward_to_channel`] is the only place that pairs
-/// them with an outbound send.
+/// [`LibreFangKernel::resolve_forward_destination`] is the only place that pairs
+/// them with an outbound send — via [`LibreFangKernel::send_forward`], called by
+/// [`LibreFangKernel::forward_saved_response`] (the text is already recorded) or
+/// [`LibreFangKernel::forward_and_record`] (the delivery is the publication and
+/// is recorded after it goes out).
 fn sidecar_home_channel(
     sidecar_channels: &[librefang_types::config::SidecarChannelConfig],
     agent_name: &str,
