@@ -136,52 +136,34 @@ new fan-out targets are layered on top without any migration required.
 
 ### Conversation history
 
-A successful `channel` delivery also leaves a record in the target
-conversation's own session — the session the next inbound message in that chat
-is dispatched into. The next agent turn therefore knows what the job published
-from that conversation, instead of seeing a transcript that stops at the last
-human message.
+A successful `channel` delivery also leaves a record in the target conversation's own session — the session the next inbound message in that chat is dispatched into.
+The next agent turn therefore knows what the job published from that conversation, instead of seeing a transcript that stops at the last human message.
 
-- The record is written **after** the send succeeded. A failed send, a
-timed-out target, an `email` / `webhook` / `local_file` target, and a
-  `[SILENT]` run record nothing.
-- It carries the same `{"mirror_from": …, "body": …}` envelope that the
-  `channel_send` tool writes for an outbound message, with the same attribution
-  (`mirror_from` is the agent that produced the text, not the chat's owner), so
-  both writers describe one publication the same way.
-- If the job already published the identical text through `channel_send` just
-  before, it is not recorded twice — the transcript keeps one entry for one
-  message the human saw. A real turn in that chat in between makes an identical
-  text a new publication again.
-- Two `channel` targets that address the same chat record once. The sends
-  themselves are unchanged: a duplicated target still delivers twice.
-- A target addressed by sidecar instance name resolves to the channel type, so
-  the record lands in the same session as the conversation itself.
+- The record is written **after** the send succeeded.
+  A failed send, a timed-out target, an `email` / `webhook` / `local_file` target, and a `[SILENT]` run record nothing.
+- It carries the same `{"mirror_from": …, "body": …}` envelope that the `channel_send` tool writes for an outbound message, with the same attribution (`mirror_from` is the agent that produced the text, not the chat's owner), so both writers describe one publication the same way.
+- If the job already published the identical text through `channel_send` just before, it is not recorded twice — the transcript keeps one entry for one message the human saw.
+  A real turn in that chat in between makes an identical text a new publication again.
+- Two `channel` targets that address the same chat record once.
+  The sends themselves are unchanged: a duplicated target still delivers twice.
+- A target addressed by sidecar instance name resolves to the channel type, so the record lands in the same session as the conversation itself.
 
-Recording is best-effort: it runs after the send, and a failure to record is
-logged while the message still counts as delivered. It also waits for a turn
-that is already running in that chat — the alternative would let that turn's
-final save overwrite the record — so a turn that outlasts the record's budget
-leaves the message delivered and the record skipped, with a warning.
+Recording is best-effort: it runs after the send, and a failure to record is logged while the message still counts as delivered.
+It also waits for a turn that is already running in that chat, because the alternative would let that turn's final save overwrite the record.
+The budget for that wait is a margin above the model's own turn timeout, so a healthy turn does not outlast it; a turn that somehow does leaves the message delivered and the record skipped, with a warning.
 
 ### Empty output
 
-A fire that produces no output publishes nothing to a conversation: no
-`[delivery]` channel, no `channel` or `email` entry of `delivery_targets`, and no
-record in any chat. Earlier releases substituted a `(cron heartbeat: empty
-output)` marker so liveness-style jobs kept firing; that marker is gone, because
-once deliveries are part of a chat's history it reads as something the agent
-said.
+A fire that produces no output publishes nothing to a conversation: no `[delivery]` channel, no `channel` or `email` entry of `delivery_targets`, and no record in any chat.
+Earlier releases substituted a `(cron heartbeat: empty output)` marker so liveness-style jobs kept firing; that marker is gone, because once deliveries are part of a chat's history it reads as something the agent said.
 
-Machine destinations are not conversations. `webhook` and `local_file` targets
-still fire on an empty run, with an empty `output`, so a receiver whose question
-is "did the job run" keeps its signal — that is the liveness role the retired
-marker used to fill. For a job that deliberately has nothing to say to anybody,
-use `[SILENT]`.
+A `webhook` entry of `delivery_targets` still fires on an empty run, with an empty `output`, so a receiver whose question is "did the job run" keeps its signal — that is the liveness role the retired marker used to fill.
+Every other target is suppressed for that run, `local_file` included: an empty body would truncate the last report (or append a blank line), which destroys more than the ping is worth.
+Note that the legacy `[delivery] kind = "webhook"` does **not** fire on an empty response — that wing has always returned early — so a liveness ping belongs on `delivery_targets`.
+For a job that deliberately has nothing to say to anybody, use `[SILENT]`.
 
-Empty fires are logged once, for both `[delivery]` and `delivery_targets`
-(`Cron: job produced no output; conversational deliveries skipped`), and stay
-visible in the job's run history.
+An empty fire that suppresses something is logged once, for both `[delivery]` and `delivery_targets` (`Cron: job produced no output`, with `kept` and `skipped` counts), and stays visible in the job's run history.
+A job whose only target is a liveness webhook suppresses nothing and logs nothing.
 
 ---
 

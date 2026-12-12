@@ -390,24 +390,28 @@ async fn failed_legacy_send_is_not_recorded() {
     );
 }
 
-/// An empty run is not a publication, but it is still a fire: a machine
-/// destination keeps answering "did the job run", while the conversation gets
-/// nothing — the liveness signal the retired heartbeat marker used to carry,
-/// without a transcript line the agent never said.
+/// An empty run is not a publication, but a liveness webhook still hears the fire.
+///
+/// The conversation and the file are suppressed: a file target would either truncate the last report (`append = false`) or append a blank line (`append = true`), which destroys more than the ping is worth.
 #[tokio::test(flavor = "multi_thread")]
-async fn empty_output_still_fires_machine_targets() {
+async fn empty_output_keeps_webhooks_firing_and_leaves_files_alone() {
     use wiremock::matchers::method;
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    let (kernel, _tmp) = boot(Some("chat-owner"));
+    let (kernel, tmp) = boot(Some("chat-owner"));
     let sent = Arc::new(Mutex::new(Vec::new()));
     kernel.channel_adapters_ref().insert(
         "telegram".to_string(),
         Arc::new(RecordingChannelAdapter::new("telegram", sent.clone())),
     );
 
+    let workspace = tmp.path().join("workspaces").join("agents").join("job");
+    std::fs::create_dir_all(workspace.join("health")).unwrap();
+    let liveness = workspace.join("health").join("last-run.log");
+    std::fs::write(&liveness, "previous run output\n").unwrap();
+
     let owner = spawn_agent(&kernel, "chat-owner", None);
-    let job_agent = spawn_agent(&kernel, "job-agent", None);
+    let job_agent = spawn_agent(&kernel, "job-agent", Some(workspace.clone()));
 
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -425,6 +429,11 @@ async fn empty_output_still_fires_machine_targets() {
         CronDeliveryTarget::Webhook {
             url: format!("{}/hook", server.uri()),
             auth_header: None,
+        },
+        CronDeliveryTarget::LocalFile {
+            path: "health/last-run.log".to_string(),
+            // The default, and the shape that used to truncate.
+            append: false,
         },
     ];
     kernel
@@ -447,6 +456,11 @@ async fn empty_output_still_fires_machine_targets() {
         server.received_requests().await.unwrap().len(),
         1,
         "a liveness webhook must still see the fire"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&liveness).unwrap(),
+        "previous run output\n",
+        "an empty run must not truncate the last report a machine reads"
     );
     let session_id = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-9"), false);
     assert!(messages(&kernel, session_id).is_empty());

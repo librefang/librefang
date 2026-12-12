@@ -33,10 +33,10 @@ const PER_TARGET_TIMEOUT_SECS: u64 = 60;
 
 /// Wall clock allowed for the *publication record* that follows a successful channel send, waiting included.
 ///
-/// Separate from [`PER_TARGET_TIMEOUT_SECS`] because it answers a different question: a record that does not finish must read as "delivered, not recorded", never as "not delivered".
-/// The same value, because the record's cost is not the session write — that one is synchronous — but waiting for the locks of a turn that is in flight on the same agent or session.
-/// A turn longer than this budget loses the record (with a `warn!`), which is the accepted trade: the message reached the human either way.
-const RECORD_BUDGET_SECS: u64 = 60;
+/// The record's cost is not the session write — that one is synchronous — but waiting for the locks of a turn that is in flight on the same agent or session, and such a turn is bounded by `default_model.message_timeout_secs` rather than by any delivery timeout.
+/// The budget is therefore a margin above that turn bound, not a copy of [`PER_TARGET_TIMEOUT_SECS`]: at 60 s it expired under a healthy 90-second turn, and the record was silently dropped in exactly the case the lock order exists for.
+/// A turn longer than this loses the record (with a `warn!`), which stays the accepted trade: the message reached the human either way.
+const RECORD_BUDGET_SECS: u64 = 360;
 
 /// Per-target delivery outcome returned by [`CronDeliveryEngine::deliver`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,7 +134,7 @@ pub struct CronDeliveryEngine {
     /// conversation's session. `None` (the historical behaviour, and every
     /// unit test that does not care) leaves delivery byte-identical.
     recorder: Option<Arc<dyn CronDeliveryRecorder>>,
-    /// Wall clock allowed per publication record; [`RECORD_BUDGET_SECS`] in production, shortened by [`Self::with_record_timeout`] so a test does not have to sleep for the real budget.
+    /// Wall clock allowed per publication record; [`RECORD_BUDGET_SECS`] in production, shortened by [`Self::with_record_timeout`] so a test does not have to wait for the real budget.
     record_timeout: Duration,
 }
 
@@ -1156,6 +1156,18 @@ mod tests {
         assert_eq!(sender.calls().len(), 3, "sends are unchanged");
         let recipients: Vec<String> = recorder.calls().into_iter().map(|c| c.1).collect();
         assert_eq!(recipients, vec!["chat-1".to_string(), "chat-2".to_string()]);
+    }
+
+    /// The record waits for a turn that is in flight, and a turn ends by its own model timeout, not by a delivery timeout.
+    /// A budget below that bound expires under a healthy turn and drops the record silently — the exact defect the first review round found at 10 s and the second at 60 s.
+    #[test]
+    fn record_budget_outlasts_a_default_turn() {
+        let turn = librefang_types::config::DefaultModelConfig::default().message_timeout_secs;
+        assert!(
+            RECORD_BUDGET_SECS > turn,
+            "the record budget ({RECORD_BUDGET_SECS}s) must exceed the default turn timeout ({turn}s), \
+             or a healthy turn outlives it"
+        );
     }
 
     /// A thread is not a session boundary, so two targets that differ only by
