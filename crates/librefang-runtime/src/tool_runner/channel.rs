@@ -647,13 +647,24 @@ pub(super) async fn tool_channel_send(
 
     if let Some(url) = file_url {
         let caption = input["message"].as_str().filter(|s| !s.is_empty());
-        let filename = input["filename"].as_str();
+        // An empty `filename` is "unset", not a name — the sibling `file_path`
+        // branch filters it the same way — and without a name the recorded body
+        // must still tell two files apart, so it falls back to the URL's last
+        // segment.
+        let filename = input["filename"].as_str().filter(|s| !s.is_empty());
+        let recorded_name = filename.map(str::to_string).or_else(|| {
+            url.rsplit('/')
+                .next()
+                .and_then(|leaf| leaf.split(['?', '#']).next())
+                .filter(|leaf| !leaf.is_empty())
+                .map(str::to_string)
+        });
         if let Some(c) = caption {
             if let Some(violation) = check_taint_outbound_text(c, &TaintSink::agent_message()) {
                 return Err(violation);
             }
         }
-        let body = delivery_body("file", caption, filename);
+        let body = delivery_body("file", caption, recorded_name.as_deref());
         return mirror_on_success(
             kh,
             caller_agent_id,

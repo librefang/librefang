@@ -2611,6 +2611,82 @@ async fn channel_send_mirror_labels_a_poll() {
     );
 }
 
+/// #8862 review: a file sent by URL records a name, and an empty `filename` is
+/// treated as unset rather than producing `[file: ]`.
+///
+/// Two files sent without names must still be distinguishable in the transcript
+/// — `[file]` twice is not something the model can act on — so the body falls
+/// back to the URL's last segment, the way the `file_path` branch falls back to
+/// the resolved file name.
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_send_mirror_names_a_file_sent_by_url() {
+    use librefang_types::agent::AgentId;
+
+    let owner = AgentId(uuid::Uuid::parse_str("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap());
+
+    let cases = [
+        // (filename field, url, expected recorded body)
+        (
+            None,
+            "https://cdn.example/report.pdf?x=1",
+            "[file: report.pdf]",
+        ),
+        (
+            Some(""),
+            "https://cdn.example/invoice.csv",
+            "[file: invoice.csv]",
+        ),
+        (
+            Some("named.pdf"),
+            "https://cdn.example/other.pdf",
+            "[file: named.pdf]",
+        ),
+    ];
+
+    for (filename, url, expected) in cases {
+        let appended = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kernel: Arc<dyn KernelHandle> = Arc::new(MirrorKernel {
+            owner_id: Some(owner),
+            appended: Arc::clone(&appended),
+            sent: Arc::new(std::sync::Mutex::new(Vec::new())),
+            fail_append: false,
+            scope_by_channel: None,
+            accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+        });
+
+        let mut input = serde_json::json!({
+            "channel": "telegram",
+            "recipient": "99999",
+            "file_url": url,
+        });
+        if let Some(filename) = filename {
+            input["filename"] = serde_json::json!(filename);
+        }
+
+        let result = tool_channel_send(
+            &input,
+            Some(&kernel),
+            None,
+            Some("99999"),
+            None,
+            None,
+            None, // sender_account_id
+            Some("caller-agent-id"),
+            &[],
+        )
+        .await;
+        assert!(result.is_ok(), "send should succeed: {:?}", result);
+
+        let msgs = appended.lock().unwrap();
+        assert_eq!(msgs.len(), 1, "exactly one message should be mirrored");
+        let content = msgs[0].1.content.text_content();
+        assert!(
+            content.contains(&format!(r#""body":"{expected}""#)),
+            "expected {expected} for filename={filename:?}, got: {content}"
+        );
+    }
+}
+
 // `multi_thread` is required so that the `block_in_place` call inside
 // `append_to_session` does not panic. This test exercises the mock-only
 // path; the real block_in_place coverage lives in `channel_send_mirror_test.rs`.
