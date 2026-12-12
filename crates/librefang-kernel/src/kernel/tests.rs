@@ -27663,6 +27663,96 @@ async fn a_failed_publication_falls_back_to_a_wake_idle_turn() {
     kernel.shutdown();
 }
 
+/// A completion with no configured conversation leaves no mark behind.
+///
+/// The mark is dropped before the destination is even looked up, so the branch that cannot publish has to put it back — otherwise a `default_conversation` appearing later in the same turn would be suppressed by a mark nobody will ever publish from.
+/// The assertion is on the mark itself because the behaviour is barely observable: with no destination, neither this branch nor the drain has anywhere to send.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_completion_with_no_configured_conversation_leaves_no_mark_behind() {
+    use librefang_types::config::SidecarChannelConfig;
+    use librefang_types::task::{TaskKind, TaskStatus};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-no-conversation-mark");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    // No `default_conversation`: this is the branch that has nowhere to publish.
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "no-destination-agent",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let primary = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-primary",
+        "telegram",
+    ));
+    let primary_sent = primary.sent.clone();
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), primary.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), primary);
+
+    let agent = kernel
+        .spawn_agent(test_manifest(
+            "no-destination-agent",
+            "no destination",
+            vec![],
+        ))
+        .expect("spawn agent");
+
+    // A live receiver selects the mid-turn branch; `chat_id: None` sends it to the
+    // configured-conversation path, which has nothing to configure.
+    let session = SessionId::new();
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    kernel.injection_senders_ref().insert((agent, session), tx);
+    let task = kernel.register_async_task(
+        agent,
+        session,
+        TaskKind::Delegation {
+            agent_id: agent,
+            prompt_hash: "no-conversation".to_string(),
+        },
+        None,
+    );
+    let delivered = kernel
+        .complete_async_task(
+            task.id,
+            TaskStatus::Completed(serde_json::json!({"result": "nowhere"})),
+        )
+        .await
+        .expect("complete async task");
+    assert!(delivered);
+
+    assert!(
+        primary_sent.lock().unwrap().is_empty(),
+        "there is no address, so nothing may be sent: {:?}",
+        primary_sent.lock().unwrap()
+    );
+    assert!(
+        !kernel.events.take_completion_published(&task.id),
+        "the mark must be put back when the branch has nowhere to publish"
+    );
+
+    kernel.teardown_injection_channel(agent, session);
+    kernel.shutdown();
+}
+
 /// #8616 review (R1): the catalog contains only `openai:m`, which declares
 /// `["low", "xhigh"]`. A failover to the uncatalogued `customgw:m` must not
 /// inherit that declaration merely because the model ids collide.

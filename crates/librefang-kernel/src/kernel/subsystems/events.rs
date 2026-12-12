@@ -143,7 +143,8 @@ impl EventSubsystem {
 
     /// Drop `id`'s mark, after a publication that was marked up front failed.
     ///
-    /// The mark goes down **before** the send, so a turn ending during that send cannot republish the same marker; a send that then fails has to put the mark back or the completion would be suppressed without ever reaching anyone.
+    /// The mark goes down **before** the send, so a turn ending during that send cannot republish the same marker.
+    /// A send that then fails puts the mark back, which hands the completion to the drain only if the drain has not already read the mark and dropped the event; when it has, this is a no-op and the failed publication is covered by the wake-idle fallback instead.
     pub(crate) fn unmark_completion_published(&self, id: &TaskId) {
         self.published_completions.lock().remove(id);
     }
