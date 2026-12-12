@@ -25619,3 +25619,107 @@ async fn cron_publication_waits_for_an_in_flight_turn_through_the_delivery_path(
         "the record lands once the turn releases the lock"
     );
 }
+
+/// `last_channel` is only a destination once the agent has published through
+/// `[delivery] kind = "channel"`; counting it as suppressed before that would
+/// report a delivery that could never have happened.
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_run_counts_last_channel_only_when_it_resolves() {
+    use super::cron_bridge::legacy_destination;
+    use librefang_types::scheduler::CronDelivery;
+
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+    let agent = register_named_agent(&kernel, "job-agent");
+
+    assert!(
+        !legacy_destination(&kernel, agent, &CronDelivery::LastChannel),
+        "nothing was ever published through the legacy wing"
+    );
+
+    kernel
+        .memory
+        .substrate
+        .structured_set(
+            agent,
+            "delivery.last_channel",
+            serde_json::json!({"channel": "telegram", "recipient": "chat-1"}),
+        )
+        .expect("store last channel");
+
+    assert!(
+        legacy_destination(&kernel, agent, &CronDelivery::LastChannel),
+        "a remembered channel is a destination the empty run suppresses"
+    );
+    assert!(legacy_destination(
+        &kernel,
+        agent,
+        &CronDelivery::Channel {
+            channel: "telegram".to_string(),
+            to: "chat-1".to_string(),
+        }
+    ));
+    assert!(!legacy_destination(&kernel, agent, &CronDelivery::None));
+}
+
+/// The legacy `[delivery] kind = "channel"` wing must record under the same
+/// budget as the fan-out wing; before this, its record waited on a busy chat
+/// with no deadline at all, inside a scheduler lane permit.
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_delivery_record_is_bounded_by_its_budget() {
+    use super::cron_bridge::cron_deliver_response;
+    use librefang_types::scheduler::CronDelivery;
+
+    struct SlowRecorder {
+        delay: std::time::Duration,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::cron_delivery::CronDeliveryRecorder for SlowRecorder {
+        async fn record_publication(
+            &self,
+            _channel_type: &str,
+            _recipient: &str,
+            _account_id: Option<&str>,
+            _body: &str,
+        ) {
+            tokio::time::sleep(self.delay).await;
+        }
+    }
+
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+    register_adapter(
+        &kernel,
+        "telegram",
+        Arc::new(RecordingChannelAdapter::new("telegram")),
+    );
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+
+    let recorder = SlowRecorder {
+        delay: std::time::Duration::from_millis(300),
+    };
+    let started = std::time::Instant::now();
+    cron_deliver_response(
+        &kernel,
+        job_agent,
+        "delivered but not recorded in time",
+        &CronDelivery::Channel {
+            channel: "telegram".to_string(),
+            to: "chat-1".to_string(),
+        },
+        &recorder,
+        std::time::Duration::from_millis(20),
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < std::time::Duration::from_millis(250),
+        "the legacy record must not wait past its budget, waited {elapsed:?}"
+    );
+    let session_id = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-1"), false);
+    assert!(
+        session_texts(&kernel, session_id).is_empty(),
+        "a record that ran out of budget must not appear in the session"
+    );
+}

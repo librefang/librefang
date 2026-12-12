@@ -116,7 +116,7 @@ Each entry uses a tagged-union shape with `type` selecting the variant.
 |---|---|---|---|
 | `channel` | `channel_type`, `recipient` | `thread_id`, `account_id` | `channel_type` matches the adapter key in `[channels]` (`"telegram"`, `"slack"`, `"discord"`, …). `account_id` resolves to `<channel>:<account_id>` for multi-account setups. |
 | `webhook` | `url` | `auth_header` | URL must start with `http://` or `https://`. URL length capped at 2048. SSRF-blocked hosts are rejected at validation time (see below). |
-| `local_file` | `path` | `append` (default `false`) | Path must be **workspace-relative** — absolute paths and `..` traversal are rejected. With `append = true` the file is opened for append; with `false` (default) each fire overwrites it. |
+| `local_file` | `path` | `append` (default `false`) | Path must be **workspace-relative** — absolute paths and `..` traversal are rejected. With `append = true` the file is opened for append; with `false` (default) each fire overwrites it. A run that produced no output leaves the file untouched. |
 | `email` | `to` | `subject_template` | Routes through the `"email"` channel adapter — that adapter must be registered under `[channels]`. `{job}` placeholder in `subject_template` is replaced with the job name at send time. |
 
 ### Failure isolation
@@ -164,6 +164,9 @@ For a job that deliberately has nothing to say to anybody, use `[SILENT]`.
 
 An empty fire that suppresses something is logged once, for both `[delivery]` and `delivery_targets` (`Cron: job produced no output`, with `kept` and `skipped` counts), and stays visible in the job's run history.
 A job whose only target is a liveness webhook suppresses nothing and logs nothing.
+
+If the ping has to stay on the same machine, neither target covers it: `local_file` writes nothing on an empty run, and a `webhook` aimed at a loopback or private address is refused when the job is created.
+That signal belongs in `pre_check_script`, which runs on every fire before the agent is woken and does not depend on what the run produced.
 
 ---
 

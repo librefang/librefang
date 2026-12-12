@@ -103,7 +103,7 @@ subject_template = "Daily digest from {job}"
 |---|---|---|---|
 | `channel` | `channel_type`, `recipient` | `thread_id`, `account_id` | `channel_type` 对应 `[channels]` 里的 adapter key（`"telegram"` / `"slack"` / `"discord"` …）。多账号场景下 `account_id` 解析为 `<channel>:<account_id>`。 |
 | `webhook` | `url` | `auth_header` | URL 必须以 `http://` 或 `https://` 开头。URL 长度上限 2048。SSRF 黑名单中的 host 在校验时拒绝（见下文）。 |
-| `local_file` | `path` | `append`（默认 `false`） | 路径必须**相对 workspace** — 绝对路径和 `..` 穿越被拒。`append = true` 以追加打开；`false`（默认）每次触发都覆盖。 |
+| `local_file` | `path` | `append`（默认 `false`） | 路径必须**相对 workspace** — 绝对路径和 `..` 穿越被拒。`append = true` 以追加打开；`false`（默认）每次触发都覆盖。没有产出输出的触发不会改动文件。 |
 | `email` | `to` | `subject_template` | 走 `"email"` channel adapter — 该 adapter 必须在 `[channels]` 里注册。`subject_template` 里的 `{job}` 占位符在发送时替换成 job 名称。 |
 
 ### 失败隔离
@@ -136,6 +136,9 @@ subject_template = "Daily digest from {job}"
 
 如果空触发确实跳过了某些投递，会记一条日志，`[delivery]` 和 `delivery_targets` 都覆盖（`Cron: job produced no output`，带 `kept` 和 `skipped` 计数），并且仍可在任务的运行历史中看到。
 只有存活检测 webhook 一个目标的任务不会跳过任何内容，因此也不会记这条日志。
+
+如果这个 ping 必须留在本机，两个目标都帮不上忙：`local_file` 在空触发时不写文件，而指向 loopback 或私有地址的 `webhook` 在创建任务时就会被拒。
+这个信号应该放在 `pre_check_script` 里 —— 它每次触发都会在唤醒 agent 之前运行，与本次产出无关。
 
 ---
 
