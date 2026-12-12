@@ -158,19 +158,30 @@ timed-out target, an `email` / `webhook` / `local_file` target, and a
 - A target addressed by sidecar instance name resolves to the channel type, so
   the record lands in the same session as the conversation itself.
 
-Recording is best-effort: if it fails, the failure is logged and the message
-still counts as delivered.
+Recording is best-effort: it runs after the send, and a failure to record is
+logged while the message still counts as delivered. It also waits for a turn
+that is already running in that chat — the alternative would let that turn's
+final save overwrite the record — so a turn that outlasts the record's budget
+leaves the message delivered and the record skipped, with a warning.
 
 ### Empty output
 
-A fire that produces no output publishes nothing: no `delivery`, no
-`delivery_targets` entry, and no record. Earlier releases substituted a
-`(cron heartbeat: empty output)` marker so liveness-style jobs kept firing; that
-marker is gone, because once deliveries are part of a chat's history it reads as
-something the agent said. For machine liveness use a `webhook` or `local_file`
-target; for a job that deliberately has nothing to say, use `[SILENT]`. Empty
-fires stay visible in the logs (`Cron fan-out: job produced no output …`) and in
-the job's run history.
+A fire that produces no output publishes nothing to a conversation: no
+`[delivery]` channel, no `channel` or `email` entry of `delivery_targets`, and no
+record in any chat. Earlier releases substituted a `(cron heartbeat: empty
+output)` marker so liveness-style jobs kept firing; that marker is gone, because
+once deliveries are part of a chat's history it reads as something the agent
+said.
+
+Machine destinations are not conversations. `webhook` and `local_file` targets
+still fire on an empty run, with an empty `output`, so a receiver whose question
+is "did the job run" keeps its signal — that is the liveness role the retired
+marker used to fill. For a job that deliberately has nothing to say to anybody,
+use `[SILENT]`.
+
+Empty fires are logged once, for both `[delivery]` and `delivery_targets`
+(`Cron: job produced no output; conversational deliveries skipped`), and stay
+visible in the job's run history.
 
 ---
 

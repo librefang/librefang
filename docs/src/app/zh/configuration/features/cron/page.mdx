@@ -122,11 +122,15 @@ subject_template = "Daily digest from {job}"
 - 指向同一个会话的两个 `channel` 目标只记录一次。但**发送本身不变**：重复的目标仍然发送两次。
 - 用 sidecar 实例名寻址的目标会解析回 channel 类型，所以记录落在会话本身的 session 里。
 
-记录是尽力而为的：失败只记日志，消息仍然算作已送达。
+记录是尽力而为的：它在发送之后运行，失败只记日志，消息仍然算作已送达。它还会等待该会话中已经在运行的回合（否则那个回合最后的保存会覆盖记录），因此超过记录预算的回合会让消息照常送达、记录被跳过并留下一条警告。
 
 ### 空输出
 
-没有产出输出的触发不发布任何东西：不走 `delivery`、不走任何 `delivery_targets`、也不留记录。早期版本会替换成 `(cron heartbeat: empty output)` 标记，好让存活检测型任务继续发送；这个标记已经去掉，因为一旦投递进入会话历史，它读起来就像 agent 真的说了这句话。机器存活检测请用 `webhook` 或 `local_file` 目标；确实无话可说的任务请用 `[SILENT]`。空触发仍可在日志（`Cron fan-out: job produced no output …`）和任务的运行历史中看到。
+没有产出输出的触发不会向任何会话发布内容：不走 `[delivery]` 的 channel、不走任何 `channel` 或 `email` 类型的 `delivery_targets`、也不在任何会话里留下记录。早期版本会替换成 `(cron heartbeat: empty output)` 标记，好让存活检测型任务继续发送；这个标记已经去掉，因为一旦投递进入会话历史，它读起来就像 agent 真的说了这句话。
+
+机器目标不是会话。`webhook` 和 `local_file` 目标在空触发时仍会照常触发（`output` 为空字符串），因此只关心"任务有没有跑"的接收方仍然能收到信号 —— 这正是被撤掉的标记原来承担的存活检测角色。确实对谁都不需要说话的任务请用 `[SILENT]`。
+
+空触发会记一条日志，`[delivery]` 和 `delivery_targets` 都覆盖（`Cron: job produced no output; conversational deliveries skipped`），并且仍可在任务的运行历史中看到。
 
 ---
 

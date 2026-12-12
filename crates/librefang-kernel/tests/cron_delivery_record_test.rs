@@ -42,6 +42,8 @@ struct RecordingChannelAdapter {
     name: String,
     channel_type: ChannelType,
     sent: Arc<Mutex<Vec<String>>>,
+    /// Refuse every send, the way a dead token or an unparseable recipient does.
+    fail: bool,
 }
 
 impl RecordingChannelAdapter {
@@ -50,6 +52,14 @@ impl RecordingChannelAdapter {
             name: channel_type.to_string(),
             channel_type: ChannelType::Custom(channel_type.to_string()),
             sent,
+            fail: false,
+        }
+    }
+
+    fn failing(channel_type: &str, sent: Arc<Mutex<Vec<String>>>) -> Self {
+        Self {
+            fail: true,
+            ..Self::new(channel_type, sent)
         }
     }
 }
@@ -78,6 +88,9 @@ impl ChannelAdapter for RecordingChannelAdapter {
         user: &ChannelUser,
         content: ChannelContent,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if self.fail {
+            return Err(format!("mock: forced failure on '{}'", self.name).into());
+        }
         if let ChannelContent::Text(text) = content {
             self.sent
                 .lock()
@@ -331,4 +344,110 @@ async fn silent_and_empty_output_leave_no_record() {
         messages(&kernel, session_id).is_empty(),
         "the retired heartbeat marker must not reappear as a phantom publication"
     );
+}
+
+/// A send that failed published nothing, so the conversation must stay empty.
+///
+/// The fan-out wing has its own test for this; the legacy wing — the one this
+/// PR was written for — did not, and a record added above the `match` would
+/// have written "the agent said this" about a message nobody received.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_legacy_send_is_not_recorded() {
+    let (kernel, _tmp) = boot(Some("chat-owner"));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    kernel.channel_adapters_ref().insert(
+        "telegram".to_string(),
+        Arc::new(RecordingChannelAdapter::failing("telegram", sent.clone())),
+    );
+
+    let owner = spawn_agent(&kernel, "chat-owner", None);
+    let job_agent = spawn_agent(&kernel, "job-agent", None);
+
+    let delivery = CronDelivery::Channel {
+        channel: "telegram".to_string(),
+        to: "chat-9".to_string(),
+    };
+    kernel
+        .clone()
+        .deliver_cron_output(
+            job_agent,
+            "hourly",
+            "never delivered",
+            false,
+            &delivery,
+            &[],
+        )
+        .await;
+
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "the adapter refused the send"
+    );
+    let session_id = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-9"), false);
+    assert!(
+        messages(&kernel, session_id).is_empty(),
+        "a failed delivery must not be recorded as published"
+    );
+}
+
+/// An empty run is not a publication, but it is still a fire: a machine
+/// destination keeps answering "did the job run", while the conversation gets
+/// nothing — the liveness signal the retired heartbeat marker used to carry,
+/// without a transcript line the agent never said.
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_output_still_fires_machine_targets() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let (kernel, _tmp) = boot(Some("chat-owner"));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    kernel.channel_adapters_ref().insert(
+        "telegram".to_string(),
+        Arc::new(RecordingChannelAdapter::new("telegram", sent.clone())),
+    );
+
+    let owner = spawn_agent(&kernel, "chat-owner", None);
+    let job_agent = spawn_agent(&kernel, "job-agent", None);
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+
+    let targets = vec![
+        CronDeliveryTarget::Channel {
+            channel_type: "telegram".to_string(),
+            recipient: "chat-9".to_string(),
+            thread_id: None,
+            account_id: None,
+        },
+        CronDeliveryTarget::Webhook {
+            url: format!("{}/hook", server.uri()),
+            auth_header: None,
+        },
+    ];
+    kernel
+        .clone()
+        .deliver_cron_output(
+            job_agent,
+            "hourly",
+            "",
+            false,
+            &CronDelivery::None,
+            &targets,
+        )
+        .await;
+
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "a conversation receives nothing when the run had nothing to say"
+    );
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        1,
+        "a liveness webhook must still see the fire"
+    );
+    let session_id = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-9"), false);
+    assert!(messages(&kernel, session_id).is_empty());
 }

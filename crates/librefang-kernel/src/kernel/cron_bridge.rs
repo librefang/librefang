@@ -20,9 +20,9 @@ impl LibreFangKernel {
     /// Keeping this operation on the kernel gives scheduled fires and manual `POST /api/schedules/{id}/run` calls one delivery path.
     /// Delivery is intentionally best-effort: adapter failures are logged by the helpers and do not turn a successfully completed action into a failed action.
     ///
-    /// Every channel delivery also leaves a record in the target chat's session
-    /// (see [`KernelCronDeliveryRecorder`]), so the next turn in that
-    /// conversation knows what was published from it.
+    /// Every channel delivery also leaves a record in the target chat's session (see [`KernelCronDeliveryRecorder`]), so the next turn in that conversation knows what was published from it.
+    ///
+    /// A run that produced no output is reported here rather than in either wing, because a job can be configured with only `[delivery]` and no `delivery_targets` — the very migration this record exists for.
     pub async fn deliver_cron_output(
         self: &Arc<Self>,
         agent_id: AgentId,
@@ -34,6 +34,19 @@ impl LibreFangKernel {
     ) {
         if silent {
             return;
+        }
+
+        // One line per empty fire, for both wings.
+        // It used to live inside the fan-out helper, which is not called when a job has only `[delivery]` configured, so the promise "you will see it in the log" held for exactly the configurations that did not need it.
+        if output.is_empty()
+            && (!delivery_targets.is_empty()
+                || !matches!(delivery, librefang_types::scheduler::CronDelivery::None))
+        {
+            tracing::warn!(
+                job = %job_name,
+                targets = delivery_targets.len(),
+                "Cron: job produced no output; conversational deliveries skipped"
+            );
         }
 
         let recorder: Arc<dyn crate::cron_delivery::CronDeliveryRecorder> =
@@ -51,12 +64,10 @@ impl LibreFangKernel {
     }
 }
 
-/// Writes a successful channel delivery into the target conversation's
-/// session, through the kernel's owner/binding resolution.
+/// Writes a successful channel delivery into the target conversation's session, through the kernel's owner/binding resolution.
 ///
-/// One recorder per fire, shared by the legacy wing and the fan-out engine, so
-/// both describe a publication the same way. The job name and the producing
-/// agent travel with it instead of being threaded through every call site.
+/// One recorder per fire, shared by the legacy wing and the fan-out engine, so both describe a publication the same way.
+/// The job name and the producing agent travel with it instead of being threaded through every call site.
 struct KernelCronDeliveryRecorder {
     kernel: Arc<LibreFangKernel>,
     agent_id: AgentId,
@@ -96,8 +107,14 @@ impl crate::cron_delivery::CronDeliveryRecorder for KernelCronDeliveryRecorder {
                 session_id = %session_id,
                 "Cron: delivery already recorded by the channel_send mirror"
             ),
-            // The kernel already warned, with the job name; there is nothing
-            // left to say here.
+            RecordingOutcome::SaveFailed(session_id) => tracing::warn!(
+                job = %self.job_name,
+                channel = %channel_type,
+                recipient = %recipient,
+                session_id = %session_id,
+                "Cron: the delivery was recorded but the conversation session could not be saved"
+            ),
+            // The kernel already warned, with the job name; there is nothing left to say here.
             RecordingOutcome::NoOwner => {}
         }
     }
@@ -177,6 +194,18 @@ impl crate::cron_delivery::CronChannelSender for KernelCronBridge {
     }
 }
 
+/// Does this target describe a conversation with a human?
+///
+/// `Channel` and `Email` carry text a person reads, so a run with nothing to say must not send them anything.
+/// `Webhook` and `LocalFile` are machine destinations answering "did the job fire", so they keep firing on an empty run.
+fn is_conversational(target: &librefang_types::scheduler::CronDeliveryTarget) -> bool {
+    matches!(
+        target,
+        librefang_types::scheduler::CronDeliveryTarget::Channel { .. }
+            | librefang_types::scheduler::CronDeliveryTarget::Email { .. }
+    )
+}
+
 /// Fan out `output` to every target in `delivery_targets` concurrently.
 ///
 /// Best-effort: never returns an error, because the cron job itself has
@@ -184,16 +213,9 @@ impl crate::cron_delivery::CronChannelSender for KernelCronBridge {
 /// counted and logged. The legacy single-destination `delivery` field is
 /// handled separately by [`cron_deliver_response`].
 ///
-/// **Empty output is not a delivery.** A job that produced nothing publishes
-/// nothing, records nothing, and leaves the targets untouched — the same rule
-/// the legacy wing has always applied. This used to substitute a heartbeat
-/// marker so liveness-style jobs could keep firing; that marker is gone because
-/// once a delivery is written into the chat's history it stops being a harmless
-/// liveness signal and becomes a false record of something the agent said. What
-/// remains for operators is the `warn!` below, the run history
-/// (`last_run`/`next_run`), a `webhook`/`local_file` target for machine
-/// liveness, and the `[SILENT]` marker for a job that deliberately has nothing
-/// to say.
+/// **Empty output is not a publication.** A job that produced nothing sends nothing to a conversation and records nothing there; that used to be a `(cron heartbeat: empty output)` marker, which a recorded transcript would show as something the agent said.
+/// Machine destinations are not conversations: `webhook` and `local_file` keep firing on an empty run, because their question is "did the job fire", and an operator monitoring them would otherwise lose exactly the liveness signal the retired marker existed to provide.
+/// The `[SILENT]` marker remains the way to say "this run deliberately has nothing to say" for every target at once.
 ///
 /// `LocalFile` targets resolve inside `agent_id`'s workspace; an agent with no workspace gets those targets refused rather than written relative to the daemon's current directory.
 pub(super) async fn cron_fan_out_targets(
@@ -207,12 +229,19 @@ pub(super) async fn cron_fan_out_targets(
     if targets.is_empty() {
         return;
     }
-    if output.is_empty() {
-        tracing::warn!(
-            job = %job_name,
-            targets = targets.len(),
-            "Cron fan-out: job produced no output; nothing was delivered or recorded"
-        );
+    // Deferred so the filtered slice can borrow from it only when it exists.
+    let machine_only: Vec<librefang_types::scheduler::CronDeliveryTarget>;
+    let targets: &[librefang_types::scheduler::CronDeliveryTarget] = if output.is_empty() {
+        machine_only = targets
+            .iter()
+            .filter(|target| !is_conversational(target))
+            .cloned()
+            .collect();
+        &machine_only
+    } else {
+        targets
+    };
+    if targets.is_empty() {
         return;
     }
     let sender: Arc<dyn crate::cron_delivery::CronChannelSender> = Arc::new(KernelCronBridge {
@@ -284,10 +313,8 @@ async fn post_legacy_webhook(
 
 /// Deliver a cron job's agent response to the configured delivery target.
 ///
-/// A successful `Channel` send (configured pair or remembered last channel) is
-/// then recorded in that chat's session via `recorder`. Order matters: the
-/// record describes what the human actually received, so it follows the send
-/// and never runs when the send failed.
+/// A successful `Channel` send (configured pair or remembered last channel) is then recorded in that chat's session via `recorder`.
+/// Order matters: the record describes what the human actually received, so it follows the send and never runs when the send failed.
 pub(super) async fn cron_deliver_response(
     kernel: &LibreFangKernel,
     agent_id: AgentId,

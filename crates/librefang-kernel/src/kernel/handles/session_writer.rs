@@ -1,14 +1,9 @@
-//! [`kernel_handle::SessionWriter`] — splice content blocks into an agent's
-//! current session. Used by the API attachment-upload path to inject
-//! image / file blocks ahead of the next user turn so the agent can refer
-//! to them by name. Falls back to a fresh session on miss (rare; only when
-//! the registered session id has been pruned).
+//! [`kernel_handle::SessionWriter`] — splice content blocks into an agent's current session.
+//! Used by the API attachment-upload path to inject image / file blocks ahead of the next user turn so the agent can refer to them by name.
+//! Falls back to a fresh session on miss (rare; only when the registered session id has been pruned).
 //!
-//! Also home to [`LibreFangKernel::record_published_channel_delivery`], the
-//! writer that a scheduled delivery uses to leave a record of what it
-//! published in the target conversation's session. It lives next to
-//! `append_to_session` because the two share one lock discipline and must not
-//! drift apart.
+//! Also home to [`LibreFangKernel::record_published_channel_delivery`], the writer that a scheduled delivery uses to leave a record of what it published in the target conversation's session.
+//! It lives next to `append_to_session` because the two share one lock discipline and must not drift apart.
 
 use librefang_runtime::kernel_handle;
 use librefang_types::agent::{AgentId, SessionId};
@@ -16,39 +11,40 @@ use librefang_types::message::{Message, MessageContent, Role};
 
 use super::super::LibreFangKernel;
 
-/// How far back [`record_published_channel_delivery`] looks for an envelope
-/// already written by `channel_send` for the same publication.
+/// How far back [`record_published_channel_delivery`] looks for an envelope already written by `channel_send` for the same publication.
 ///
-/// This is a cost ceiling, not a semantic boundary: publication and delivery
-/// are seconds apart, so twenty messages is far more than any plausible burst
-/// of inbound traffic between them. Missing the dedupe costs one extra line in
-/// a transcript — nothing is lost, nothing leaks.
+/// This is a cost ceiling, not a semantic boundary: publication and delivery are seconds apart, so twenty messages is far more than any plausible burst of inbound traffic between them.
+/// Missing the dedupe costs one extra line in a transcript — nothing is lost, nothing leaks.
 const MIRROR_DEDUPE_WINDOW: usize = 20;
 
 /// What [`LibreFangKernel::record_published_channel_delivery`] ended up doing.
 ///
-/// Returned rather than logged so the caller can name the outcome in its own
-/// log line, with its own source label, without re-stating the resolution
-/// rules.
+/// Returned rather than logged so the caller can name the outcome in its own log line, with its own source label, without re-stating the resolution rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecordingOutcome {
-    /// The publication was appended to the conversation's session.
+    /// The publication was appended to the conversation's session and saved.
     Recorded(SessionId),
     /// An identical `channel_send` mirror for this text was already there.
     Duplicate(SessionId),
+    /// The message was staged but the session could not be saved.
+    SaveFailed(SessionId),
     /// No agent owns this channel/chat, so there is no session to write to.
     NoOwner,
 }
 
-/// The envelope `channel_send` writes into a chat's session for an outbound
-/// message (#4824), reproduced byte for byte.
+/// Result of staging a message into a session and saving it.
 ///
-/// Two writers describe one class of event — "an agent published this text
-/// into this chat" — so they must produce one shape. A parser-free field such
-/// as `"kind":"cron"` was considered and rejected: no consumer reads it, and
-/// a second shape is how two writers start disagreeing about the same event.
-/// The provable equality with the mirror is pinned by
-/// `cron_delivery_mirror_parity_test` in `librefang-api`.
+/// `SessionWriter::append_to_session` returns nothing, so it can only log a failed save; a caller that *reports* the outcome — the publication record — has to know whether the row actually landed.
+struct AppendOutcome {
+    total_messages: usize,
+    save_error: Option<String>,
+}
+
+/// The envelope `channel_send` writes into a chat's session for an outbound message (#4824), reproduced byte for byte.
+///
+/// Two writers describe one class of event — "an agent published this text into this chat" — so they must produce one shape.
+/// A parser-free field such as `"kind":"cron"` was considered and rejected: no consumer reads it, and a second shape is how two writers start disagreeing about the same event.
+/// The provable equality with the mirror is pinned by `cron_delivery_mirror_parity_test` in `librefang-api`.
 fn publication_envelope(from: AgentId, body: &str) -> String {
     format!(
         "{{\"mirror_from\":{},\"body\":{}}}",
@@ -57,8 +53,7 @@ fn publication_envelope(from: AgentId, body: &str) -> String {
     )
 }
 
-/// `(mirror_from, body)` when `text` is a mirror envelope, `None` for any other
-/// text (a real user message, an attachment-only message, plain prose).
+/// `(mirror_from, body)` when `text` is a mirror envelope, `None` for any other text (a real user message, an attachment-only message, plain prose).
 fn parse_envelope(text: &str) -> Option<(String, String)> {
     #[derive(serde::Deserialize)]
     struct Envelope {
@@ -72,20 +67,12 @@ fn parse_envelope(text: &str) -> Option<(String, String)> {
 
 /// Does the session's tail already carry this exact publication?
 ///
-/// Walks backwards from the newest message and stops at the first mirror
-/// envelope, at the first `Assistant` message (a real turn in this
-/// conversation means anything before it is history, not this publication),
-/// or after [`MIRROR_DEDUPE_WINDOW`] messages.
+/// Walks backwards from the newest message and stops at the first `Assistant` message (a real turn in this conversation means anything before it is history, not this publication) or after [`MIRROR_DEDUPE_WINDOW`] messages.
+/// Every envelope in that stretch is compared, not only the newest one: two agents can publish the same text, and stopping at the first envelope would then miss the other agent's copy and record the text twice.
 ///
-/// Non-envelope `User` messages are skipped rather than treated as a boundary:
-/// the live case this dedupe exists for is exactly the one where the inbound
-/// router slipped a new inbound message into the chat between `channel_send`'s
-/// mirror and this delivery — it takes `agent_msg_locks[owner]`, which the turn
-/// just released. Comparing only against the newest message would miss there.
-/// Stopping at `Assistant` is what keeps the rule honest the other way: a
-/// publication that repeats identical text on a schedule must record again
-/// after a real turn, or the transcript would show one publication where a
-/// human saw the message a dozen times.
+/// Non-envelope `User` messages are skipped rather than treated as a boundary.
+/// The live case this dedupe exists for is exactly the one where the inbound router slipped a new inbound message into the chat between `channel_send`'s mirror and this delivery — it takes `agent_msg_locks[owner]`, which the turn just released, so comparing only against the newest message would miss there.
+/// Stopping at `Assistant` is what keeps the rule honest the other way: a publication that repeats identical text on a schedule must record again after a real turn, or the transcript would show one publication where a human saw the message a dozen times.
 fn tail_holds_publication(messages: &[Message], from: AgentId, body: &str) -> bool {
     let from = from.to_string();
     for message in messages.iter().rev().take(MIRROR_DEDUPE_WINDOW) {
@@ -101,47 +88,30 @@ fn tail_holds_publication(messages: &[Message], from: AgentId, body: &str) -> bo
         let Some((mirror_from, mirrored_body)) = parse_envelope(text) else {
             continue;
         };
-        return mirror_from == from && mirrored_body == body;
+        if mirror_from == from && mirrored_body == body {
+            return true;
+        }
     }
     false
 }
 
 impl LibreFangKernel {
-    /// Leave a record of a published channel delivery in the target
-    /// conversation's session, so the next turn in that chat knows what was
-    /// sent.
+    /// Leave a record of a published channel delivery in the target conversation's session, so the next turn in that chat knows what was sent.
     ///
-    /// `body` is the exact text that went over the wire; `origin` is the agent
-    /// that produced it, not the conversation's owner. `source` is a label for
-    /// logs and diagnostics only — it never enters the envelope and never
-    /// influences which session is chosen; cron passes the job name, a forward
-    /// path would pass `task <id>`.
+    /// `body` is the exact text that went over the wire; `origin` is the agent that produced it, not the conversation's owner.
+    /// `source` is a label for logs and diagnostics only — it never enters the envelope and never influences which session is chosen; cron passes the job name, a forward path would pass `task <id>`.
     ///
-    /// Writes to the **owner's** session, resolved the same way inbound
-    /// dispatch resolves it (`[[bindings]]` first, then the channel's
-    /// `default_agent`). Writing to the producing agent's canonical session
-    /// instead would be worse than not writing at all: the next inbound message
-    /// in this chat lands in the owner's channel session, so the publication
-    /// would sit in a session nobody ever reads. The accepted consequence is
-    /// that a publication aimed at a chat that never received an inbound
-    /// message now creates that session — bounded by `NoOwner` when the channel
-    /// has neither a binding nor a `default_agent`.
+    /// Writes to the **owner's** session, resolved the same way inbound dispatch resolves it (`[[bindings]]` first, then the channel's `default_agent`).
+    /// Writing to the producing agent's canonical session instead would be worse than not writing at all: the next inbound message in this chat lands in the owner's channel session, so the publication would sit in a session nobody ever reads.
+    /// The accepted consequence is that a publication aimed at a chat that never received an inbound message now creates that session — bounded by `NoOwner` when the channel has neither a binding nor a `default_agent`.
     ///
-    /// Lock discipline: `agent_msg_locks[owner]` **then** `session_msg_locks[sid]`
-    /// when `sid` is not the owner's canonical session. That is the global
-    /// acquisition order (`send_message_full`, `cron_prune_session`,
-    /// `reset_one_session`), and it is what makes the write survive a turn that
-    /// is in flight on the same session: an override turn
-    /// (`session_id_override`) holds only `session_msg_locks[sid]`, and its
-    /// final `save_session` is a last-writer-wins upsert that would otherwise
-    /// erase this record — the #8868 failure mode. A turn never waits for the
-    /// other lock, so agent → session cannot form a cycle.
+    /// Lock discipline: `agent_msg_locks[owner]` **then** `session_msg_locks[sid]` when `sid` is not the owner's canonical session.
+    /// That is the global acquisition order (`send_message_full`, `cron_prune_session`, `reset_one_session`), and it is what makes the write land *after* a turn that is in flight on the same session: an override turn (`session_id_override`) holds only `session_msg_locks[sid]`, and its final `save_session` is a last-writer-wins upsert that would otherwise erase this record — the #8868 failure mode.
+    /// A turn never waits for the other lock, so agent → session cannot form a cycle.
+    /// Waiting for those locks is the whole cost of this call, and the caller's budget has to cover it; the write itself is synchronous and cannot hang.
     ///
-    /// The `held_agent_locks::scope` wrapper is load-bearing, not decoration:
-    /// `append_to_session` skips re-locking only when it sees `is_held(owner)`
-    /// on this task, and the registries are task-locals that do not exist
-    /// outside a scope. Without it the write would try to take the lock this
-    /// very future holds and park the worker forever.
+    /// The `held_agent_locks::scope` wrapper is load-bearing, not decoration: `append_message_to_session` skips re-locking only when it sees `is_held(owner)` on this task, and the registries are task-locals that do not exist outside a scope.
+    /// Without it the write would try to take the lock this very future holds and park the worker forever.
     pub(crate) async fn record_published_channel_delivery(
         &self,
         origin: AgentId,
@@ -152,14 +122,13 @@ impl LibreFangKernel {
         body: &str,
     ) -> RecordingOutcome {
         use librefang_runtime::held_agent_locks;
-        use librefang_runtime::kernel_handle::{ChannelSender as _, SessionWriter as _};
+        use librefang_runtime::kernel_handle::ChannelSender as _;
 
         let owner = match self.resolve_channel_owner(channel, recipient, account_id) {
             Some(owner) => owner,
             None => {
-                // `warn!`, not `debug!`: the message reached the human and the
-                // chat's history says nothing about it. That silence is what
-                // #8862 was about on the `channel_send` side.
+                // `warn!`, not `debug!`: the message reached the human and the chat's history says nothing about it.
+                // That silence is what #8862 was about on the `channel_send` side.
                 tracing::warn!(
                     source = %source,
                     channel,
@@ -170,10 +139,8 @@ impl LibreFangKernel {
             }
         };
 
-        // A sidecar instance name (`bot-a`) is not a session scope anywhere
-        // else — inbound dispatch, `channel_session_id` and the bridge's `/new`
-        // all use the channel *type*. Resolving it back keeps this record in
-        // the chat's session instead of `<instance>:<chat>` (#8862).
+        // A sidecar instance name (`bot-a`) is not a session scope anywhere else — inbound dispatch, `channel_session_id` and the bridge's `/new` all use the channel *type*.
+        // Resolving it back keeps this record in the chat's session instead of `<instance>:<chat>` (#8862).
         let scope_channel = self
             .channel_scope_name(channel)
             .unwrap_or_else(|| channel.to_string());
@@ -194,8 +161,7 @@ impl LibreFangKernel {
             let _agent_guard = agent_lock.lock_owned().await;
             let _held_agent = held_agent_locks::HeldLockGuard::register(owner);
 
-            // Declared after the agent guard so drop order is
-            // session-then-agent, the reverse of acquisition.
+            // Declared after the agent guard so drop order is session-then-agent, the reverse of acquisition.
             let _session_locks = if canonical_session_id == Some(session_id) {
                 None
             } else {
@@ -231,11 +197,8 @@ impl LibreFangKernel {
                 return RecordingOutcome::Duplicate(session_id);
             }
 
-            // `Role::User`, matching the `channel_send` mirror: the text was
-            // published *into* this conversation, not generated in it. An
-            // `Assistant` message here would attribute the text to the
-            // session's owner (frequently a different agent) and fabricate a
-            // turn with no tool calls behind it.
+            // `Role::User`, matching the `channel_send` mirror: the text was published *into* this conversation, not generated in it.
+            // An `Assistant` message here would attribute the text to the session's owner (frequently a different agent) and fabricate a turn with no tool calls behind it.
             let message = Message {
                 role: Role::User,
                 content: MessageContent::Text(publication_envelope(origin, body)),
@@ -243,16 +206,85 @@ impl LibreFangKernel {
                 timestamp: Some(chrono::Utc::now()),
             };
 
-            self.append_to_session(session_id, owner, message);
-            tracing::debug!(
-                source = %source,
-                session_id = %session_id,
-                origin = %origin,
-                "publication record: appended to the conversation session"
-            );
-            RecordingOutcome::Recorded(session_id)
+            let append = self.append_message_to_session(session_id, owner, message);
+            match append.save_error {
+                Some(error) => {
+                    tracing::warn!(
+                        source = %source,
+                        session_id = %session_id,
+                        error = %error,
+                        "publication record: failed to save the conversation session"
+                    );
+                    RecordingOutcome::SaveFailed(session_id)
+                }
+                None => {
+                    tracing::debug!(
+                        source = %source,
+                        session_id = %session_id,
+                        origin = %origin,
+                        "publication record: appended to the conversation session"
+                    );
+                    RecordingOutcome::Recorded(session_id)
+                }
+            }
         })
         .await
+    }
+
+    /// The body of [`kernel_handle::SessionWriter::append_to_session`], with the save result returned instead of only logged.
+    ///
+    /// `already_held` is the #5126 self-re-entry guard: when this task holds `agent_msg_locks[agent_id]` (an outer `send_message_full` frame, or the publication record that took it itself), re-acquiring would self-deadlock — `block_in_place` runs on the same task and does not release the held async mutex.
+    /// The lockless path is still exclusive: holding the lock implies no other writer exists for the duration.
+    fn append_message_to_session(
+        &self,
+        session_id: SessionId,
+        agent_id: AgentId,
+        message: Message,
+    ) -> AppendOutcome {
+        use librefang_runtime::held_agent_locks;
+
+        let already_held = held_agent_locks::is_held(agent_id);
+        let _guard: Option<tokio::sync::OwnedMutexGuard<()>> = if already_held {
+            None
+        } else {
+            let lock = self
+                .agents
+                .agent_msg_locks
+                .entry(agent_id)
+                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+                .clone();
+            Some(tokio::task::block_in_place(|| lock.blocking_lock_owned()))
+        };
+
+        let mut session = match self.memory.substrate.get_session(session_id) {
+            Ok(Some(s)) => s,
+            _ => librefang_memory::session::Session {
+                id: session_id,
+                agent_id,
+                parent_session_id: None,
+                messages: Vec::new(),
+                context_window_tokens: 0,
+                label: None,
+                model_override: None,
+                reasoning_effort: None,
+                messages_generation: 0,
+                last_repaired_generation: None,
+                peer_id: None,
+            },
+        };
+
+        session.push_message(message);
+        let total_messages = session.messages.len();
+
+        AppendOutcome {
+            total_messages,
+            save_error: self
+                .memory
+                .substrate
+                .save_session(&session)
+                .err()
+                .map(|e| e.to_string()),
+        }
     }
 }
 
@@ -276,85 +308,22 @@ impl kernel_handle::SessionWriter for LibreFangKernel {
         agent_id: librefang_types::agent::AgentId,
         message: librefang_types::message::Message,
     ) {
-        // #5126: this path runs from inside `channel_send`'s mirror
-        // (`mirror_channel_send_to_session`). When the resolved channel
-        // `owner` is the *same* agent whose turn is currently executing,
-        // the outer `send_message_full(owner)` already holds
-        // `agent_msg_locks[owner]` on THIS task. Re-acquiring it here via
-        // `block_in_place(|| lock.blocking_lock())` would self-deadlock —
-        // `block_in_place` runs on the same task and does not release the
-        // held async mutex; no other task exists to wake the blocking
-        // waiter.
-        //
-        // Correctness of the lockless path (chosen over "skip the write"):
-        // the mirror writes `SessionId::for_sender_scope(owner, channel,
-        // recipient)` — a uuid_v5-derived session id *distinct* from the
-        // agent loop's own `entry.session_id`. The outer
-        // `send_message_full` never writes this mirror session on its own
-        // path, so skipping here would silently lose the mirror message
-        // (#4824's whole point). The `agent_msg_locks[owner]` mutex exists
-        // *only* to serialize concurrent cross-task writers to this agent's
-        // sessions; if this task already holds it, mutual exclusion
-        // guarantees there is no other writer for the duration, so this
-        // task has exclusive access and can perform the read-modify-write
-        // directly. We therefore proceed WITHOUT re-locking instead of
-        // skipping. The held-set is populated at the single agent-scoped
-        // acquisition site in `send_message_full_inner`, and the task-local
-        // is visible inside `block_in_place` (same task).
-        let already_held = librefang_runtime::held_agent_locks::is_held(agent_id);
-        let _guard: Option<tokio::sync::OwnedMutexGuard<()>> = if already_held {
-            None
-        } else {
-            // Acquire the per-agent lock using block_in_place so this is safe
-            // from both async contexts and spawn_blocking threads.
-            // `blocking_lock_owned` (vs `blocking_lock`) yields an owned
-            // guard so it can be held in this `Option` past the lock
-            // `Arc`'s local scope.
-            let lock = self
-                .agents
-                .agent_msg_locks
-                .entry(agent_id)
-                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
-                .clone();
-            Some(tokio::task::block_in_place(|| lock.blocking_lock_owned()))
-        };
-
-        // Load existing session or create a fresh one for this (agent, session) pair.
-        let mut session = match self.memory.substrate.get_session(session_id) {
-            Ok(Some(s)) => s,
-            _ => librefang_memory::session::Session {
-                id: session_id,
-                agent_id,
-                parent_session_id: None,
-                messages: Vec::new(),
-                context_window_tokens: 0,
-                label: None,
-                model_override: None,
-                reasoning_effort: None,
-                messages_generation: 0,
-                last_repaired_generation: None,
-                peer_id: None,
-            },
-        };
-
-        session.push_message(message);
-        let total_messages = session.messages.len();
-
-        if let Err(e) = self.memory.substrate.save_session(&session) {
-            tracing::warn!(
+        // The lock discipline and the #5126 self-re-entry guard live in `append_message_to_session`, shared with the publication record, which needs the save result this trait method has no way to return.
+        let outcome = self.append_message_to_session(session_id, agent_id, message);
+        match outcome.save_error {
+            Some(e) => tracing::warn!(
                 agent_id = ?agent_id,
                 session_id = ?session_id,
-                total_messages,
+                total_messages = outcome.total_messages,
                 error = %e,
                 "append_to_session: failed to save session"
-            );
-        } else {
-            tracing::debug!(
+            ),
+            None => tracing::debug!(
                 agent_id = ?agent_id,
                 session_id = ?session_id,
-                total_messages,
+                total_messages = outcome.total_messages,
                 "append_to_session: mirrored channel_send into session"
-            );
+            ),
         }
     }
 

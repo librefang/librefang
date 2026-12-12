@@ -31,14 +31,12 @@ const WEBHOOK_TIMEOUT_SECS: u64 = 30;
 /// long any single target can stall the overall fan-out.
 const PER_TARGET_TIMEOUT_SECS: u64 = 60;
 
-/// Per-target wall-clock timeout for the *publication record* that follows a
-/// successful channel send.
+/// Wall clock allowed for the *publication record* that follows a successful channel send, waiting included.
 ///
-/// Deliberately separate from [`PER_TARGET_TIMEOUT_SECS`]: a record that does
-/// not finish must read as "delivered, not recorded", never as "not
-/// delivered". It is also much shorter, because the work behind it is one
-/// session read plus one session write.
-const RECORD_TIMEOUT_SECS: u64 = 10;
+/// Separate from [`PER_TARGET_TIMEOUT_SECS`] because it answers a different question: a record that does not finish must read as "delivered, not recorded", never as "not delivered".
+/// The same value, because the record's cost is not the session write — that one is synchronous — but waiting for the locks of a turn that is in flight on the same agent or session.
+/// A turn longer than this budget loses the record (with a `warn!`), which is the accepted trade: the message reached the human either way.
+const RECORD_BUDGET_SECS: u64 = 60;
 
 /// Per-target delivery outcome returned by [`CronDeliveryEngine::deliver`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,20 +101,12 @@ pub trait CronChannelSender: Send + Sync {
 /// adapter.
 #[async_trait]
 pub trait CronDeliveryRecorder: Send + Sync {
-    /// `channel_type` is the adapter key the send used (`"telegram"`, or a
-    /// sidecar instance name such as `"bot-a"`); `account_id` the account it
-    /// went out through; `body` is the exact text handed to
-    /// [`CronChannelSender::send_channel_message`].
+    /// `channel_type` is the adapter key the send used (`"telegram"`, or a sidecar instance name such as `"bot-a"`); `account_id` the account it went out through; `body` is the exact text handed to [`CronChannelSender::send_channel_message`].
     ///
-    /// Called only for a `Channel` target whose send returned `Ok`, after the
-    /// send. Implementations are best-effort: a failure here must never make
-    /// the caller report the delivery as failed.
+    /// Called only for a `Channel` target whose send returned `Ok`, after the send.
+    /// Implementations are best-effort: a failure here must never make the caller report the delivery as failed.
     ///
-    /// `thread_id` is not a parameter: a thread does not take part in the
-    /// session scope (same as inbound dispatch), so the record lands in the
-    /// chat's session regardless. It *is* part of the dedupe key in
-    /// [`CronDeliveryEngine::deliver`], because two threads of one chat are two
-    /// separate publications that both deserve a record.
+    /// `thread_id` is not a parameter: a thread takes no part in the session scope (same as inbound dispatch), so the record lands in the chat's session and one record covers every topic of that chat.
     async fn record_publication(
         &self,
         channel_type: &str,
@@ -144,9 +134,7 @@ pub struct CronDeliveryEngine {
     /// conversation's session. `None` (the historical behaviour, and every
     /// unit test that does not care) leaves delivery byte-identical.
     recorder: Option<Arc<dyn CronDeliveryRecorder>>,
-    /// Wall clock allowed per publication record; [`RECORD_TIMEOUT_SECS`] in
-    /// production, shortened by [`Self::with_record_timeout`] so a test does
-    /// not have to sleep for the real budget.
+    /// Wall clock allowed per publication record; [`RECORD_BUDGET_SECS`] in production, shortened by [`Self::with_record_timeout`] so a test does not have to sleep for the real budget.
     record_timeout: Duration,
 }
 
@@ -186,7 +174,7 @@ impl CronDeliveryEngine {
             http,
             local_file_root: None,
             recorder: None,
-            record_timeout: Duration::from_secs(RECORD_TIMEOUT_SECS),
+            record_timeout: Duration::from_secs(RECORD_BUDGET_SECS),
         }
     }
 
@@ -202,8 +190,8 @@ impl CronDeliveryEngine {
         self
     }
 
-    /// Shorten the publication-record budget. Tests only: production always
-    /// uses [`RECORD_TIMEOUT_SECS`].
+    /// Shorten the publication-record budget.
+    /// Tests only: production always uses [`RECORD_BUDGET_SECS`].
     #[cfg(test)]
     pub(crate) fn with_record_timeout(mut self, timeout: Duration) -> Self {
         self.record_timeout = timeout;
@@ -228,9 +216,7 @@ impl CronDeliveryEngine {
     /// indefinitely; a timed-out target is reported as a failure with an
     /// explicit "delivery timed out" error.
     ///
-    /// Once every send has settled, each successful `Channel` target is
-    /// recorded through [`Self::with_recorder`]'s sink — after the wire, never
-    /// instead of it, and never changing a [`DeliveryResult`].
+    /// Once every send has settled, each successful `Channel` target is recorded through [`Self::with_recorder`]'s sink — after the wire, never instead of it, and never changing a [`DeliveryResult`].
     pub async fn deliver(
         &self,
         targets: &[CronDeliveryTarget],
@@ -263,18 +249,12 @@ impl CronDeliveryEngine {
         });
         let results = join_all(futures).await;
 
-        // Record what was actually published — the tail of the fan-out, not
-        // `deliver_one`, for three reasons:
-        //
-        // 1. It is one sequential pass, so a duplicated target key cannot race
-        //    another `deliver_one` into writing the same publication twice.
-        // 2. The target variant is checked here, so `Email` (an address, not a
-        //    conversation) and the machine destinations can never be recorded
-        //    even though they go through `send_channel_message` too.
-        // 3. The sends and their `DeliveryResult`s stay byte-identical: a
-        //    recording failure only produces a `warn!`.
+        // Record what was actually published — the tail of the fan-out, not `deliver_one`, for three reasons.
+        // First, it is one sequential pass, so a duplicated target key cannot race another `deliver_one` into writing the same publication twice.
+        // Second, the target variant is checked here, so `Email` (an address, not a conversation) and the machine destinations can never be recorded even though they go through `send_channel_message` too.
+        // Third, the sends and their `DeliveryResult`s stay byte-identical: a problem with the record only produces a `warn!`.
         if let Some(recorder) = self.recorder.as_deref() {
-            let mut recorded: HashSet<(&str, &str, Option<&str>, Option<&str>)> = HashSet::new();
+            let mut recorded: HashSet<(&str, &str, Option<&str>)> = HashSet::new();
             for (target, result) in targets.iter().zip(results.iter()) {
                 if !result.success {
                     continue;
@@ -282,8 +262,8 @@ impl CronDeliveryEngine {
                 let CronDeliveryTarget::Channel {
                     channel_type,
                     recipient,
-                    thread_id,
                     account_id,
+                    ..
                 } = target
                 else {
                     continue;
@@ -292,14 +272,10 @@ impl CronDeliveryEngine {
                     channel_type.as_str(),
                     recipient.as_str(),
                     account_id.as_deref(),
-                    thread_id.as_deref(),
                 );
-                // Two entries for the same conversation are one publication
-                // as far as the transcript is concerned: the human sees two
-                // identical messages, and a second identical record would
-                // only teach the next turn that the job said it twice.
-                // The *sends* are still both made; collapsing them is a
-                // configuration-semantics change, not this one.
+                // Two entries for the same conversation are one publication as far as the transcript is concerned: the human sees two identical messages, and a second identical record would only teach the next turn that the job said it twice.
+                // `thread_id` is deliberately not part of the key: a thread does not take part in the session id either (same as inbound dispatch), so two topics of one chat still land in one session and one record describes them.
+                // The *sends* are still both made; collapsing them is a configuration-semantics change, not this one.
                 if !recorded.insert(key) {
                     warn!(
                         target = %result.target,
@@ -319,9 +295,8 @@ impl CronDeliveryEngine {
                 {
                     warn!(
                         target = %result.target,
-                        timeout_secs = RECORD_TIMEOUT_SECS,
-                        "Cron fan-out: recording the delivery in the conversation session \
-                         timed out (the message itself was delivered)"
+                        budget = ?self.record_timeout,
+                        "Cron fan-out: recording the delivery in the conversation session ran out of budget (the message itself was delivered)"
                     );
                 }
             }
@@ -1181,6 +1156,34 @@ mod tests {
         assert_eq!(sender.calls().len(), 3, "sends are unchanged");
         let recipients: Vec<String> = recorder.calls().into_iter().map(|c| c.1).collect();
         assert_eq!(recipients, vec!["chat-1".to_string(), "chat-2".to_string()]);
+    }
+
+    /// A thread is not a session boundary, so two targets that differ only by
+    /// topic are one publication in the transcript — and one record.
+    #[tokio::test]
+    async fn thread_targets_of_one_chat_record_once() {
+        let sender = MockSender::new();
+        let recorder = RecordingRecorder::new();
+        let engine = test_engine(sender.clone()).with_recorder(recorder.clone());
+
+        let targets = vec![
+            channel_target("telegram", "chat-1", Some("topic-a"), None),
+            channel_target("telegram", "chat-1", Some("topic-b"), None),
+        ];
+        let results = engine.deliver(&targets, "job", "payload").await;
+
+        assert_eq!(results.len(), 2, "one result per configured target");
+        assert_eq!(
+            sender.calls().len(),
+            2,
+            "both topics still receive the message"
+        );
+        assert_eq!(
+            recorder.calls().len(),
+            1,
+            "one chat, one session, one record: {:?}",
+            recorder.calls()
+        );
     }
 
     /// A record that does not land within its budget is a logging problem, not
