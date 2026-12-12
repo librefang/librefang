@@ -314,7 +314,10 @@ impl CronDeliveryEngine {
                 let remaining =
                     record_deadline.saturating_duration_since(tokio::time::Instant::now());
                 if remaining.is_zero() {
-                    let unrecorded = targets.len() - attempt;
+                    let unrecorded = targets[attempt..]
+                        .iter()
+                        .filter(|target| matches!(target, CronDeliveryTarget::Channel { .. }))
+                        .count();
                     warn!(
                         target = %result.target,
                         unrecorded,

@@ -205,12 +205,16 @@ impl crate::cron_delivery::CronChannelSender for KernelCronBridge {
 /// Only `webhook`: its question is "did the job fire", and an empty body is a meaningful answer.
 /// A conversation (`channel`, `email`) must stay silent — dropping the heartbeat marker is the point.
 /// `local_file` is not a liveness channel either: with `append = false` an empty body truncates the last report, and with `append = true` it appends a blank line; both destroy more than the ping is worth, and a file monitor that needs the ping has `webhook`.
-/// The legacy `[delivery]` wing is separate and fires nothing at all on an empty response (`cron_deliver_response` returns before its `match`), including its webhook — `empty_run_split` below counts it as suppressed.
+/// The legacy `[delivery]` wing is separate and fires nothing at all on an empty response (`cron_deliver_response` returns before its `match`), including its webhook — `legacy_destination` below decides whether an empty run had one to suppress.
 fn survives_an_empty_run(target: &librefang_types::scheduler::CronDeliveryTarget) -> bool {
+    use librefang_types::scheduler::CronDeliveryTarget;
+
+    // Every variant is named, so a fifth one is a compile error here rather than a silent "does not fire on an empty run".
     match target {
-        librefang_types::scheduler::CronDeliveryTarget::Webhook { .. } => true,
-        // Explicit rather than a `matches!` arm so a new variant is a decision here, not a silent default.
-        _ => false,
+        CronDeliveryTarget::Webhook { .. } => true,
+        CronDeliveryTarget::Channel { .. }
+        | CronDeliveryTarget::Email { .. }
+        | CronDeliveryTarget::LocalFile { .. } => false,
     }
 }
 

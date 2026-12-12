@@ -150,7 +150,8 @@ The next agent turn therefore knows what the job published from that conversatio
 
 Recording is best-effort: it runs after the send, and a failure to record is logged while the message still counts as delivered.
 It also waits for a turn that is already running in that chat, because the alternative would let that turn's final save overwrite the record.
-The budget for that wait is a margin above the model's own turn timeout, so a healthy turn does not outlast it; a turn that somehow does leaves the message delivered and the record skipped, with a warning.
+The budget for that wait is a cap of 60 seconds on how long a fire will wait for a busy chat, not a margin over the turn: no constant bounds a turn, so the record gives way instead.
+Past the cap the publication is not recorded and a warning names it; the message itself still counts as delivered.
 
 ### Empty output
 
@@ -166,7 +167,8 @@ An empty fire that suppresses something is logged once, for both `[delivery]` an
 A job whose only target is a liveness webhook suppresses nothing and logs nothing.
 
 If the ping has to stay on the same machine, neither target covers it: `local_file` writes nothing on an empty run, and a `webhook` aimed at a loopback or private address is refused when the job is created.
-That signal belongs in `pre_check_script`, which runs on every fire before the agent is woken and does not depend on what the run produced.
+For an `agent_turn` job that signal belongs in `pre_check_script` (the script has to live under `<home_dir>/scripts/`), which runs on every *scheduled* fire before the agent is woken and does not depend on what the run produced; it does not run for a manual `POST /api/schedules/{id}/run`.
+A `workflow` job has no such hook, so its liveness signal has to leave the machine: an external webhook endpoint or a channel adapter.
 
 ---
 
