@@ -25851,12 +25851,16 @@ async fn mid_turn_completion_publishes_to_the_configured_conversation_and_record
         .settle_unconsumed_completions(agent, &Arc::new(tokio::sync::Mutex::new(rx_repeat)), None)
         .await;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // One lock, held in a binding: taking it twice — once for `len`, once for the
+    // failure message — self-deadlocks a non-reentrant mutex, and the test would
+    // hang exactly when the invariant it checks is broken.
+    let sent = primary_sent.lock().unwrap();
     assert_eq!(
-        primary_sent.lock().unwrap().len(),
+        sent.len(),
         1,
-        "an already-published completion must not be published again by the drain: {:?}",
-        primary_sent.lock().unwrap()
+        "an already-published completion must not be published again by the drain: {sent:?}"
     );
+    drop(sent);
 
     kernel.shutdown();
 }
@@ -26351,12 +26355,13 @@ async fn an_unread_completion_is_published_at_turn_end() {
         .settle_unconsumed_completions(agent, &rx, Some(&sender_ctx))
         .await;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let sent = primary_sent.lock().unwrap();
     assert_eq!(
-        primary_sent.lock().unwrap().len(),
+        sent.len(),
         1,
-        "a second settlement must not republish: {:?}",
-        primary_sent.lock().unwrap()
+        "a second settlement must not republish: {sent:?}"
     );
+    drop(sent);
 
     kernel.shutdown();
 }
@@ -26661,12 +26666,13 @@ async fn a_stalled_publication_record_neither_parks_the_caller_nor_records() {
     .expect("the caller must not wait for the record")
     .expect("a stalled record is not an error");
     assert!(published, "the delivery itself already happened");
+    let sent = primary_sent.lock().unwrap();
     assert_eq!(
-        primary_sent.lock().unwrap().len(),
+        sent.len(),
         sent_before + 1,
-        "the message must go out before the record is attempted: {:?}",
-        primary_sent.lock().unwrap()
+        "the message must go out before the record is attempted: {sent:?}"
     );
+    drop(sent);
 
     kernel.shutdown();
 }
