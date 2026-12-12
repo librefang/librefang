@@ -28,7 +28,7 @@ pub(crate) enum RecordingOutcome {
     Duplicate(SessionId),
     /// The message was staged but the session could not be saved.
     SaveFailed(SessionId),
-    /// A turn is running in that conversation, so the record was skipped rather than made to wait.
+    /// A turn is running on the chat's owning agent, so the record was skipped rather than made to wait.
     Busy(SessionId),
     /// No agent owns this channel/chat, so there is no session to write to.
     NoOwner,
@@ -110,8 +110,9 @@ impl LibreFangKernel {
     /// Lock discipline: `agent_msg_locks[owner]` **then** `session_msg_locks[sid]` when `sid` is not the owner's canonical session.
     /// That is the global acquisition order (`send_message_full`, `cron_prune_session`, `reset_one_session`), and taking it is what keeps the write from landing under a turn that is in flight on the same session: an override turn (`session_id_override`) holds only `session_msg_locks[sid]`, and its final `save_session` is a last-writer-wins upsert that would otherwise erase this record — the #8868 failure mode.
     /// Both locks are taken **without waiting**.
-    /// A record is an annotation on a message that was already delivered, and every attempt to bound the wait instead — 10 s, a minute, a budget per fire — either expired during a healthy turn or let one busy chat starve the records of the idle ones.
-    /// A conversation with a turn in flight is therefore skipped with a `warn!` and the fire moves on; nothing here can park a scheduler lane or an HTTP caller.
+    /// A record is an annotation on a message that was already delivered, and every attempt to bound the wait instead — 10 s, a minute, a budget per fire — either expired during a healthy turn or multiplied the cost across the fire's targets.
+    /// A chat whose owning agent has a turn in flight is therefore skipped with a `warn!` and the fire moves on.
+    /// Waiting for a turn is what this method no longer does; the only time it adds is one session read and one SQLite write, the latter bounded by the substrate's own busy timeout.
     ///
     /// The `held_agent_locks::scope` wrapper is load-bearing, not decoration: `append_message_to_session` skips re-locking only when it sees `is_held(owner)` on this task, and the registries are task-locals that do not exist outside a scope.
     /// Without it the write would try to take the lock this very future holds and park the worker forever.
@@ -161,23 +162,39 @@ impl LibreFangKernel {
                 .entry(owner)
                 .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
                 .clone();
-            let _agent_guard = match agent_lock.try_lock_owned() {
-                Ok(guard) => guard,
-                Err(_) => {
-                    tracing::warn!(
-                        source = %source,
-                        channel,
-                        recipient,
-                        session_id = %session_id,
-                        "publication record: a turn is running in that conversation, skipping the record"
-                    );
-                    return RecordingOutcome::Busy(session_id);
+            // Re-entry guard, the #5126 shape: when *this task* already holds the
+            // owner's lock — a caller that records from inside its own turn — a
+            // non-blocking acquisition would fail against itself and report a busy
+            // chat that does not exist.
+            //
+            // This is only correct because `held_agent_locks::scope` shares the
+            // outer frame's registry instead of allocating a fresh one; if it ever
+            // started shadowing, this branch would silently become dead and every
+            // in-turn record would report `Busy`.
+            let already_held = held_agent_locks::is_held(owner);
+            let _agent_guard = if already_held {
+                None
+            } else {
+                match agent_lock.try_lock_owned() {
+                    Ok(guard) => Some(guard),
+                    Err(_) => {
+                        tracing::warn!(
+                            source = %source,
+                            channel,
+                            recipient,
+                            session_id = %session_id,
+                            "publication record: a turn is running on this agent, skipping the record"
+                        );
+                        return RecordingOutcome::Busy(session_id);
+                    }
                 }
             };
             let _held_agent = held_agent_locks::HeldLockGuard::register(owner);
 
             // Declared after the agent guard so drop order is session-then-agent, the reverse of acquisition.
-            let _session_locks = if canonical_session_id == Some(session_id) {
+            let _session_locks = if canonical_session_id == Some(session_id)
+                || held_agent_locks::is_session_held(session_id)
+            {
                 None
             } else {
                 let session_lock = self
@@ -187,15 +204,15 @@ impl LibreFangKernel {
                     .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
                     .clone();
                 match session_lock.try_lock_owned() {
-                    Ok(guard) => Some((
-                        guard,
-                        held_agent_locks::HeldSessionLockGuard::register(session_id),
-                    )),
+                    Ok(guard) => {
+                        let held = held_agent_locks::HeldSessionLockGuard::register(session_id);
+                        Some((guard, held))
+                    }
                     Err(_) => {
                         tracing::warn!(
                             source = %source,
                             session_id = %session_id,
-                            "publication record: a turn is running in that conversation, skipping the record"
+                            "publication record: a turn is running on this agent, skipping the record"
                         );
                         return RecordingOutcome::Busy(session_id);
                     }

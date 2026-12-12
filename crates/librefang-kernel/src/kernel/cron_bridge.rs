@@ -54,9 +54,10 @@ impl LibreFangKernel {
                 job_name: job_name.to_string(),
             });
 
-        // The record never waits for a conversation in use, so there is no budget to
-        // share and no deadline to hand between the wings: one busy chat cannot deny
-        // another the record of its own publication.
+        // The record never waits for a turn, so there is no budget to share and no
+        // deadline to hand between the wings. The lock it does take is per agent,
+        // which is the real boundary: a turn on the chat's owner skips the records
+        // of every chat that agent owns, and the docs say so.
         cron_deliver_response(self, agent_id, output, delivery, recorder.as_ref()).await;
         if !delivery_targets.is_empty() {
             cron_fan_out_targets(self, agent_id, job_name, output, delivery_targets, recorder)
@@ -111,7 +112,7 @@ impl crate::cron_delivery::CronDeliveryRecorder for KernelCronDeliveryRecorder {
             RecordingOutcome::Busy(session_id) => tracing::debug!(
                 job = %self.job_name,
                 session_id = %session_id,
-                "Cron: a turn is running in that conversation, so the delivery is not recorded"
+                "Cron: a turn is running on the chat's owning agent, so the delivery is not recorded"
             ),
             RecordingOutcome::SaveFailed(session_id) => tracing::warn!(
                 job = %self.job_name,
@@ -416,7 +417,7 @@ async fn post_legacy_webhook(
 /// Deliver a cron job's agent response to the configured delivery target.
 ///
 /// A successful `Channel` send (configured pair or remembered last channel) is then recorded in that chat's session via `recorder`.
-/// The record never waits for a conversation in use — `record_published_channel_delivery` takes the locks without blocking — so neither a busy chat nor a slow send can hold this wing up.
+/// The record never waits for a turn: `record_published_channel_delivery` takes the locks without blocking, so a slow send and a busy agent cannot hold this wing up waiting.
 /// Order matters: the record describes what the human actually received, so it follows the send and never runs when the send failed.
 pub(super) async fn cron_deliver_response(
     kernel: &LibreFangKernel,

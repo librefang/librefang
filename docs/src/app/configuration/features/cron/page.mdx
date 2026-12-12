@@ -149,8 +149,9 @@ The next agent turn therefore knows what the job published from that conversatio
 - A target addressed by sidecar instance name resolves to the channel type, so the record lands in the same session as the conversation itself.
 
 Recording is best-effort: it runs after the send, and a failure to record is logged while the message still counts as delivered.
-It takes the same locks a turn in that chat holds, so that turn's final save can never overwrite the record — but it takes them without waiting.
-A conversation with a turn already running is therefore skipped and the publication is simply not recorded there: a busy chat costs the fire nothing, and no record ever holds a scheduler lane or an HTTP caller open.
+It takes the same locks a turn holds, so that turn's final save can never overwrite the record — but it takes them without waiting.
+The lock is per **agent**, not per conversation: a turn in flight on the chat's owning agent means the publication is not recorded, in that chat and in every other chat that agent owns.
+The record is therefore lost rather than delayed, and what it costs the fire is one session read and one write — never a wait for the turn.
 
 ### Empty output
 
