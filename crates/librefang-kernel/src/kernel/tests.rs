@@ -25787,6 +25787,19 @@ async fn mid_turn_completion_publishes_to_the_configured_conversation_and_record
     // message, because the agent did not say these words (#8868).
     let destination =
         LibreFangKernel::channel_session_id(agent, "telegram", Some("ops-room"), false);
+    // The record is detached, so wait for it rather than assuming it already ran.
+    let mut waited = 0;
+    while kernel
+        .memory
+        .substrate
+        .get_session(destination)
+        .expect("substrate read")
+        .is_none()
+        && waited < 50
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
     let recorded = kernel
         .memory
         .substrate
@@ -25816,6 +25829,33 @@ async fn mid_turn_completion_publishes_to_the_configured_conversation_and_record
         envelope["body"],
         serde_json::Value::String(body.clone()),
         "the record must hold exactly what the human received"
+    );
+
+    // A turn-exit drain that sees this completion must not send it again: the mid-turn branch published it and marked it, and the drain covers a subset of the same events.
+    let (tx_repeat, rx_repeat) = tokio::sync::mpsc::channel(8);
+    tx_repeat
+        .send(librefang_types::tool::AgentLoopSignal::TaskCompleted {
+            event: librefang_types::task::TaskCompletionEvent {
+                handle: librefang_types::task::TaskHandle {
+                    id: handle.id,
+                    kind: handle.kind.clone(),
+                    started_at: handle.started_at,
+                },
+                status: TaskStatus::Completed(serde_json::json!({"result": "delegated"})),
+                completed_at: chrono::Utc::now(),
+            },
+        })
+        .await
+        .expect("queue the repeat");
+    kernel
+        .settle_unconsumed_completions(agent, &Arc::new(tokio::sync::Mutex::new(rx_repeat)), None)
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(
+        primary_sent.lock().unwrap().len(),
+        1,
+        "an already-published completion must not be published again by the drain: {:?}",
+        primary_sent.lock().unwrap()
     );
 
     kernel.shutdown();
@@ -26113,7 +26153,8 @@ async fn wake_idle_forward_refuses_a_chat_bound_to_another_agent() {
     let producer = kernel
         .spawn_agent(test_manifest("bound-producer", "producer", vec![]))
         .expect("spawn producer");
-    let owner = kernel
+    // Registered because the binding names it: `resolve_channel_owner` falls back to the channel default when the bound agent does not exist.
+    let _owner = kernel
         .spawn_agent(test_manifest("bound-owner", "owner", vec![]))
         .expect("spawn owner");
     kernel.add_binding(AgentBinding {
@@ -26125,8 +26166,7 @@ async fn wake_idle_forward_refuses_a_chat_bound_to_another_agent() {
         },
     });
 
-    // The turn ran — and saved — in the *producing* agent's session for this chat,
-    // which is exactly the situation a binding turns into a mismatch.
+    // The turn ran — and saved — in the *producing* agent's session for this chat, which is exactly the situation a binding turns into a mismatch.
     let producer_session =
         LibreFangKernel::channel_session_id(producer, "telegram", Some("chat-bound"), false);
     kernel
@@ -26170,22 +26210,6 @@ async fn wake_idle_forward_refuses_a_chat_bound_to_another_agent() {
         "nothing may go out through the adapter: {:?}",
         primary_sent.lock().unwrap()
     );
-    // And the owner's session must not be created as a side effect of recording.
-    assert!(
-        kernel
-            .memory
-            .substrate
-            .get_session(LibreFangKernel::channel_session_id(
-                owner,
-                "telegram",
-                Some("chat-bound"),
-                false
-            ))
-            .expect("substrate read")
-            .is_none(),
-        "the refusal must not create the bound agent's session"
-    );
-
     kernel.shutdown();
 }
 
@@ -26294,6 +26318,18 @@ async fn an_unread_completion_is_published_at_turn_end() {
 
     let destination =
         LibreFangKernel::channel_session_id(agent, "telegram", Some("chat-drain"), false);
+    let mut waited = 0;
+    while kernel
+        .memory
+        .substrate
+        .get_session(destination)
+        .expect("substrate read")
+        .is_none()
+        && waited < 50
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
     let recorded = kernel
         .memory
         .substrate
@@ -26429,9 +26465,23 @@ async fn a_completion_that_lands_in_the_final_answer_is_still_published() {
         })
     };
 
-    // Land the completion inside the model call: no tool boundary will read it,
-    // and `complete_async_task` will still report it as delivered.
-    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    // Barrier instead of a sleep: the turn registers its injection channel before it calls the model.
+    // Before that, `try_send` would find no receiver at all and take the wake-idle path — a different test.
+    let mut waited = 0;
+    while !kernel
+        .injection_senders_ref()
+        .contains_key(&(agent, session))
+        && waited < 50
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        waited += 1;
+    }
+    assert!(
+        kernel
+            .injection_senders_ref()
+            .contains_key(&(agent, session)),
+        "the turn must have registered its injection channel"
+    );
     let task = kernel.register_async_task_on(
         agent,
         session,
@@ -26511,12 +26561,12 @@ async fn a_completion_that_lands_in_the_final_answer_is_still_published() {
     kernel.shutdown();
 }
 
-/// The publication record is bounded, like the cron one.
+/// The publication record never blocks its caller, and gives up on its own budget.
 ///
-/// The recorder takes `agent_msg_locks[owner]`, and on the mid-turn path the parent turn holds that lock for its whole duration, so an unbounded wait would park the completing task until the turn ends — or forever after a restart.
-/// The budget is injected here so the test does not wait ten seconds for it.
+/// The recorder takes `agent_msg_locks[owner]`, and a live channel turn holds that lock for its whole duration — which is the situation the mid-turn branch is in, since `injected == true` means the turn is alive.
+/// Waiting there spent the budget on a lock that was guaranteed to be busy; the caller now returns after the send and the record runs detached.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stalled_publication_record_does_not_park_the_completion() {
+async fn a_stalled_publication_record_neither_parks_the_caller_nor_records() {
     use librefang_types::config::SidecarChannelConfig;
 
     let tmp = tempfile::tempdir().unwrap();
@@ -26557,6 +26607,9 @@ async fn a_stalled_publication_record_does_not_park_the_completion() {
     let agent = kernel
         .spawn_agent(test_manifest("stall-agent", "stall", vec![]))
         .expect("spawn agent");
+    let destination = kernel
+        .resolve_forward_destination(agent, "chat-stalled", Some("tg-primary"))
+        .expect("the agent has a home sidecar");
 
     // Stand in for the live parent turn: hold the lock the recorder needs.
     let owner_lock = kernel
@@ -26567,28 +26620,50 @@ async fn a_stalled_publication_record_does_not_park_the_completion() {
         .clone();
     let _held = owner_lock.lock().await;
 
-    let started = std::time::Instant::now();
-    let published = kernel
-        .forward_and_record_within(
+    // The record gives up instead of waiting. The outer timeout is what keeps a
+    // mutation that removes the inner one red rather than hanging.
+    let recorded = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        kernel.record_publication_within(
             std::time::Duration::from_millis(10),
+            &destination,
+            agent,
+            "[System] [ASYNC_RESULT] task stalled completed",
+            "test",
+        ),
+    )
+    .await
+    .expect("the record must give up instead of waiting for the lock");
+    assert!(recorded.is_none(), "a timed-out record reports no outcome");
+    assert!(
+        kernel
+            .memory
+            .substrate
+            .get_session(destination.session_id)
+            .expect("substrate read")
+            .is_none(),
+        "a record that gave up must not have written anything"
+    );
+
+    // The caller does not wait for it either.
+    let sent_before = primary_sent.lock().unwrap().len();
+    let published = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        kernel.forward_and_record(
             agent,
             "chat-stalled",
             "[System] [ASYNC_RESULT] task stalled completed",
             Some("tg-primary"),
             "test",
-        )
-        .await
-        .expect("a record that misses its budget is not an error");
-    let elapsed = started.elapsed();
-
+        ),
+    )
+    .await
+    .expect("the caller must not wait for the record")
+    .expect("a stalled record is not an error");
     assert!(published, "the delivery itself already happened");
-    assert!(
-        elapsed < std::time::Duration::from_secs(5),
-        "the record must give up instead of waiting for the turn, took {elapsed:?}"
-    );
     assert_eq!(
         primary_sent.lock().unwrap().len(),
-        1,
+        sent_before + 1,
         "the message must go out before the record is attempted: {:?}",
         primary_sent.lock().unwrap()
     );

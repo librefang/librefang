@@ -465,7 +465,7 @@ impl LibreFangKernel {
     /// The home instance stays the fallback for tasks registered without an account — workflows, background processes, and callerless sends.
     ///
     /// `None` means there is nothing to address at all (no registry entry, no sidecar record): best-effort callers treat that as "nothing was sent", not as an error.
-    fn resolve_forward_destination(
+    pub(crate) fn resolve_forward_destination(
         &self,
         agent_id: AgentId,
         chat_id: &str,
@@ -503,11 +503,8 @@ impl LibreFangKernel {
         let scope_channel = self
             .channel_scope_name(&record.ctx.channel)
             .unwrap_or_else(|| record.ctx.channel.clone());
-        // Same owner resolution the recorder performs, so `session_id` here and
-        // the session the record lands in can never be two different ones. A
-        // binding that routes this chat to another agent makes the two disagree
-        // by construction, and that disagreement is exactly the silent-loss case
-        // the guard exists to refuse (#6022 / #4824 / #8862).
+        // Same owner resolution the recorder performs, so `session_id` here and the session the record lands in can never be two different ones.
+        // A binding that routes this chat to another agent makes the two disagree by construction, and that disagreement is exactly the silent-loss case the guard exists to refuse (#6022 / #4824 / #8862).
         let owner = self
             .resolve_channel_owner(&record.ctx.channel, chat_id, Some(record.instance.as_str()))
             .unwrap_or(agent_id);
@@ -580,6 +577,21 @@ impl LibreFangKernel {
             .await
         {
             Ok(session) => session.is_some_and(|session| {
+                if saved.new_messages_start > session.messages.len() {
+                    // Pruning and fold rewrites move the history after the loop
+                    // reported its start, so the anchor can end up past the end and
+                    // the check below then refuses a response that may well be
+                    // recorded. The clamp keeps that from being a slice error; this
+                    // keeps it from being silent.
+                    tracing::warn!(
+                        agent = %agent_id,
+                        session_id = %saved.session_id,
+                        anchor = saved.new_messages_start,
+                        messages = session.messages.len(),
+                        reason = "stale_turn_anchor",
+                        "completion forward: the turn's message anchor is past the end of the session"
+                    );
+                }
                 Self::delivery_is_recorded(
                     &session.messages,
                     saved.new_messages_start,
@@ -620,38 +632,16 @@ impl LibreFangKernel {
     ///
     /// This covers the mid-turn `chat_id: None` destination — the home channel's configured `default_conversation` (#6266) — and the completions the loop never read, where the destination comes from the turn's own sender context.
     /// Neither has a turn running in it and no other path publishes this text, so the record created here is the first and only copy rather than a duplicate of anything.
-    /// It goes through the same recorder the cron delivery uses, in the order that keeps the human's copy and the session's copy from diverging in the wrong direction: resolve, send, record.
+    /// The order is the cron one: resolve, send, record.
     ///
-    /// Recording after the send is the cron discipline, and it leaves one gap: a delivery whose record fails is a message the human holds and the session does not.
+    /// The **send** happens here because the caller is waiting for it; the **record** is detached, because on every path that reaches this function something else may hold `agent_msg_locks[owner]` — the parent turn, on the mid-turn branch, for its whole duration.
+    /// Waiting in the caller spent the record's budget on a lock that was guaranteed to be busy, and then gave up: every mid-turn publication read as "delivered, not recorded".
+    ///
+    /// Recording after the send leaves one gap: a delivery whose record fails is a message the human holds and the session does not.
     /// Writing first would instead leave a record of a delivery that never happened, which misleads the agent on its next turn — the worse of the two, and the reason the order is not symmetrical.
-    ///
-    /// The recorded body is the text handed to the adapter, not the bytes it puts on the wire: an adapter that does not format its own messages goes through `outbound_wire_text`, so for those the human sees a reformatted copy while the transcript keeps the original.
-    ///
-    /// The record is bounded, like the cron one: the recorder takes `agent_msg_locks[owner]`, and the mid-turn path can run while that lock is held elsewhere, so an unbounded wait would park the completing task.
+    /// The recorded body is the text handed to the adapter, not the bytes it puts on the wire: an adapter that does not format its own messages goes through `outbound_wire_text`.
     pub(crate) async fn forward_and_record(
         &self,
-        agent_id: AgentId,
-        chat_id: &str,
-        body: &str,
-        account_id: Option<&str>,
-        source: &str,
-    ) -> KernelResult<bool> {
-        self.forward_and_record_within(
-            FORWARD_RECORD_TIMEOUT,
-            agent_id,
-            chat_id,
-            body,
-            account_id,
-            source,
-        )
-        .await
-    }
-
-    /// [`Self::forward_and_record`] with the record budget injected, so a test can observe the timeout without waiting ten seconds.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn forward_and_record_within(
-        &self,
-        record_budget: std::time::Duration,
         agent_id: AgentId,
         chat_id: &str,
         body: &str,
@@ -670,10 +660,49 @@ impl LibreFangKernel {
             return Ok(false);
         };
         self.send_forward(&destination, body).await?;
+        let Some(kernel) = self.self_handle.get().and_then(|weak| weak.upgrade()) else {
+            // No handle means no task to record in, and waiting here is the failure this function exists to avoid.
+            tracing::warn!(
+                agent = %agent_id,
+                chat_id,
+                source,
+                reason = "record_skipped_no_kernel_handle",
+                "completion forward: delivered, but there is no kernel handle to record the publication with"
+            );
+            return Ok(true);
+        };
+        let body = body.to_string();
+        let source = source.to_string();
+        tokio::spawn(async move {
+            kernel
+                .record_publication_within(
+                    FORWARD_RECORD_TIMEOUT,
+                    &destination,
+                    agent_id,
+                    &body,
+                    &source,
+                )
+                .await;
+        });
+        Ok(true)
+    }
+
+    /// Record one published delivery, giving up after `budget`.
+    ///
+    /// Returns the recorder's outcome, or `None` when the budget ran out — the delivery already happened either way, so a missing record is a warning and never an error.
+    /// The budget is a parameter so a test can observe the give-up without waiting ten seconds.
+    pub(crate) async fn record_publication_within(
+        &self,
+        budget: std::time::Duration,
+        destination: &ForwardDestination,
+        origin: AgentId,
+        body: &str,
+        source: &str,
+    ) -> Option<crate::kernel::handles::RecordingOutcome> {
         let recorded = tokio::time::timeout(
-            record_budget,
+            budget,
             self.record_published_channel_delivery(
-                agent_id,
+                origin,
                 source,
                 &destination.channel,
                 &destination.chat_id,
@@ -685,32 +714,30 @@ impl LibreFangKernel {
         let outcome = match recorded {
             Ok(outcome) => outcome,
             Err(_elapsed) => {
-                // The human already has the message; only the record is missing.
-                // A delivery that silently leaves no trace is the class this
-                // whole change exists to close, so it is a warning, not a debug.
+                // A delivery that silently leaves no trace is the class this change exists to close, so this is a warning, not a debug.
                 tracing::warn!(
-                    agent = %agent_id,
+                    agent = %origin,
                     source,
                     channel = %destination.channel,
-                    chat_id,
-                    budget_ms = record_budget.as_millis() as u64,
+                    chat_id = %destination.chat_id,
+                    budget_ms = budget.as_millis() as u64,
                     reason = "record_timeout",
                     "completion forward: publication record did not complete in time; delivered, not recorded"
                 );
-                return Ok(true);
+                return None;
             }
         };
         match outcome {
             crate::kernel::handles::RecordingOutcome::Recorded(session_id) => tracing::info!(
-                agent = %agent_id,
+                agent = %origin,
                 source,
                 channel = %destination.channel,
-                chat_id,
+                chat_id = %destination.chat_id,
                 session_id = %session_id,
                 "completion forward: publication recorded in the conversation session"
             ),
             crate::kernel::handles::RecordingOutcome::Duplicate(session_id) => tracing::debug!(
-                agent = %agent_id,
+                agent = %origin,
                 source,
                 session_id = %session_id,
                 "completion forward: an identical channel_send mirror already covers this text"
@@ -718,14 +745,19 @@ impl LibreFangKernel {
             // The recorder already warned, with the source label; there is nothing left to say here.
             crate::kernel::handles::RecordingOutcome::NoOwner => {}
         }
-        Ok(true)
+        Some(outcome)
     }
 
     /// Publish the completions a finished turn never read.
     ///
     /// The loop reads `AgentLoopSignal` only between tool calls (`agent_loop/tool_call.rs:1399`, called from the four tool-batch boundaries), while the injection channel stays open for the whole turn.
-    /// A `TaskCompleted` that lands in the final answer — when the model is producing text and will make no further tool call — is therefore accepted by `try_send`, counted as delivered by `complete_async_task` (which has already removed the registry entry, delete-on-delivery), and then dropped with the channel at teardown: the agent never sees it, and before this drain the human did not either.
-    /// Closing that window is what lets the mid-turn branch stop republishing the marker into the conversation it came from: the marker now reaches the human only when the agent did not get it, and it is recorded on the way out like any other publication.
+    /// A `TaskCompleted` that lands in the final answer — when the model is producing text and will make no further tool call — is therefore accepted by `try_send`, counted as delivered by `complete_async_task` (which has already removed the registry entry, delete-on-delivery), and then dropped with the channel at teardown.
+    /// Until this drain ran, that completion reached neither the agent nor the human.
+    ///
+    /// It runs **after** teardown, not before it: the queue survives the sender being removed, and a sender still registered while the drain reads would hand `try_send` one more success that the teardown then throws away.
+    /// The receiver this reads belongs to the turn, so teardown only takes it out of the maps.
+    ///
+    /// A completion the mid-turn branch published immediately is skipped: `complete_async_task` marks those, and this drain covers a strict subset of the same events.
     ///
     /// Only `TaskCompleted` is settled.
     /// The other signal kinds are logged and left alone: `Message` and `ApprovalResolved` feed the loop's own control flow, and deciding what "unread" means for them is a separate change.
@@ -754,11 +786,17 @@ impl LibreFangKernel {
         };
         for event in pending {
             let task_id = event.handle.id.to_string();
+            if self.events.take_completion_published(&event.handle.id) {
+                tracing::debug!(
+                    agent = %agent_id,
+                    task_id = %task_id,
+                    "drained completion was already published by the mid-turn branch; not repeating it"
+                );
+                continue;
+            }
             let body = super::task_registry::format_task_completion_text(&event);
-            // The turn's own conversation first: the marker belongs where the
-            // delegation came from. A turn that arrived from nowhere (the web UI)
-            // has no `chat_id` and falls back to the configured conversation,
-            // which is the same destination the mid-turn branch publishes to.
+            // The turn's own conversation first: the marker belongs where the delegation came from.
+            // A turn that arrived from nowhere (the web UI) has no `chat_id` and falls back to the configured conversation.
             let from_turn = sender_context
                 .and_then(|ctx| ctx.chat_id.clone())
                 .filter(|chat| !chat.is_empty());
@@ -770,8 +808,7 @@ impl LibreFangKernel {
                 None => (self.resolve_agent_default_conversation(agent_id), None),
             };
             let Some(chat_id) = chat_id else {
-                // Losing a completion without a word is the failure this whole
-                // change exists to remove, so an undeliverable one is loud.
+                // Losing a completion without a word is the failure this whole change exists to remove, so an undeliverable one is loud.
                 tracing::warn!(
                     agent = %agent_id,
                     task_id = %task_id,
@@ -781,41 +818,17 @@ impl LibreFangKernel {
                 continue;
             };
             let source = format!("drained task {task_id}");
-            let account_id = account_id.map(str::to_string);
-            // Detached, deliberately: this runs on the turn's own task, which
-            // still holds `agent_msg_locks[agent_id]` and releases it moments
-            // after this call. The recorder needs that same lock, and on one task
-            // it would wait for itself — the publication has to outlive the turn
-            // it was drained from. `forward_and_record` bounds the record, so a
-            // lock that never comes back costs a warning, not a parked task.
-            match self.self_handle.get().and_then(|weak| weak.upgrade()) {
-                Some(kernel) => {
-                    tokio::spawn(async move {
-                        if let Err(e) = kernel
-                            .forward_and_record(
-                                agent_id,
-                                &chat_id,
-                                &body,
-                                account_id.as_deref(),
-                                &source,
-                            )
-                            .await
-                        {
-                            tracing::warn!(
-                                agent = %agent_id,
-                                task_id = %task_id,
-                                error = %e,
-                                "draining an unread task completion: the forward failed"
-                            );
-                        }
-                    });
-                }
-                None => tracing::warn!(
+            if let Err(e) = self
+                .forward_and_record(agent_id, &chat_id, &body, account_id, &source)
+                .await
+            {
+                tracing::warn!(
                     agent = %agent_id,
                     task_id = %task_id,
-                    reason = "kernel_handle_missing",
-                    "agent loop finished with an unread task completion and no kernel handle to publish it"
-                ),
+                    chat_id,
+                    error = %e,
+                    "draining an unread task completion: the forward failed"
+                );
             }
         }
     }
@@ -834,11 +847,12 @@ impl LibreFangKernel {
         response: &str,
         hit_iteration_cap: bool,
     ) -> bool {
-        let Some(this_turn) = messages.get(new_messages_start..) else {
-            // The loop's marker points past the end of what was saved: nothing of
-            // this turn reached the session.
-            return false;
-        };
+        // Clamped the way the canonical-memory append clamps it: the loop reports
+        // the start it wrote from, but pruning and fold rewrites move
+        // `session.messages` afterwards, and an anchor left past the end would
+        // refuse a response that is in fact recorded.
+        let new_messages_start = new_messages_start.min(messages.len());
+        let this_turn = &messages[new_messages_start..];
         let tail: Vec<&Message> = this_turn
             .iter()
             .rev()
@@ -4031,15 +4045,14 @@ impl LibreFangKernel {
             // remove the parent turn's entry under the shared
             // (agent, session) key).
             if !loop_opts.is_fork {
-                // Publish anything the loop never read before the channel goes
-                // away — a completion that landed in the final answer would
-                // otherwise die here, unrecorded and unseen.
+                kernel_clone.teardown_injection_channel(agent_id, effective_session_id);
+                // After teardown, deliberately: the queue outlives the sender.
+                // A sender still registered while the drain reads would accept one more signal that the teardown then discards.
                 if let Some(rx) = injection_rx.as_ref() {
                     kernel_clone
                         .settle_unconsumed_completions(agent_id, rx, turn_conversation.as_ref())
                         .await;
                 }
-                kernel_clone.teardown_injection_channel(agent_id, effective_session_id);
             }
 
             let latency_ms = start_time.elapsed().as_millis() as u64;

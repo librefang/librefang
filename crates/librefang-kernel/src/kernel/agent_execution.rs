@@ -1732,14 +1732,11 @@ impl LibreFangKernel {
             self.refresh_openrouter_catalog_after_model_not_found(&manifest, error);
         }
 
-        // Publish anything the loop never read before the channel goes away: a
-        // task completion that landed in the final answer would otherwise die
-        // here, unrecorded and unseen.
+        // Tear down first, then settle what the loop never read: the queue survives the sender.
+        // Draining first would leave a window where a still-registered sender hands `try_send` a success that the teardown then throws away.
+        self.teardown_injection_channel(agent_id, effective_session_id);
         self.settle_unconsumed_completions(agent_id, &injection_rx, sender_context)
             .await;
-
-        // Tear down injection channel after loop finishes.
-        self.teardown_injection_channel(agent_id, effective_session_id);
 
         // Clean up the interrupt handle regardless of outcome — the map must
         // not retain stale entries that would suppress cancellation on the

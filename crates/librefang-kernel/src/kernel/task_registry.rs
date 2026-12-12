@@ -401,18 +401,23 @@ impl LibreFangKernel {
                         // channel key alone cannot name the agent's own bot when
                         // the daemon runs several adapters of one type.
                         let source = format!("task {task_id}");
-                        let _ = kernel_arc
+                        let published = kernel_arc
                             .forward_and_record(entry.agent_id, &chat_id, &body, None, &source)
-                            .await
-                            .map_err(|e| {
-                                tracing::warn!(
-                                    task_id = %task_id,
-                                    chat_id = %chat_id,
-                                    error = %e,
-                                    "Async task: failed to forward completion to the configured \
-                                     home conversation (mid-turn path)"
-                                );
-                            });
+                            .await;
+                        // The turn-exit drain publishes what the loop never read, which on this path is a subset of what was just published.
+                        // Mark it, so the human does not get the same marker twice.
+                        if matches!(&published, Ok(true)) {
+                            self.events.mark_completion_published(task_id);
+                        }
+                        let _ = published.map_err(|e| {
+                            tracing::warn!(
+                                task_id = %task_id,
+                                chat_id = %chat_id,
+                                error = %e,
+                                "Async task: failed to forward completion to the configured \
+                                 home conversation (mid-turn path)"
+                            );
+                        });
                     }
                 }
             }

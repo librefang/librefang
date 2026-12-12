@@ -100,7 +100,16 @@ pub struct EventSubsystem {
     /// in `complete_async_task` can be expressed atomically without
     /// holding a DashMap shard guard across the `try_send` boundary.
     pub(crate) async_tasks: Mutex<HashMap<TaskId, PendingTask>>,
+    /// Completions whose marker already reached the channel, keyed by task id.
+    ///
+    /// `complete_async_task` publishes immediately on the `chat_id: None` path, while the turn-exit drain publishes whatever the loop never read — a strict subset of the same event set, to the same destination.
+    /// Without this mark the same completion would go out twice; the record would dedupe it, the human would not.
+    /// Age-bounded rather than reclaimed on use: an entry whose turn *read* the signal is never drained, so nothing else would ever remove it.
+    pub(crate) published_completions: Mutex<HashMap<TaskId, std::time::Instant>>,
 }
+
+/// How long a published-completion mark is kept, bounding the map above.
+const PUBLISHED_COMPLETION_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 
 impl EventSubsystem {
     pub(crate) fn new() -> Self {
@@ -114,7 +123,20 @@ impl EventSubsystem {
             route_divergence: DashMap::new(),
             session_stream_hub_gc_started: AtomicBool::new(false),
             async_tasks: Mutex::new(HashMap::new()),
+            published_completions: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Remember that `id`'s marker was published, so the turn-exit drain does not repeat it.
+    pub(crate) fn mark_completion_published(&self, id: TaskId) {
+        let mut published = self.published_completions.lock();
+        published.retain(|_, at| at.elapsed() < PUBLISHED_COMPLETION_TTL);
+        published.insert(id, std::time::Instant::now());
+    }
+
+    /// Whether `id`'s marker was already published — consuming the mark.
+    pub(crate) fn take_completion_published(&self, id: &TaskId) -> bool {
+        self.published_completions.lock().remove(id).is_some()
     }
 }
 
