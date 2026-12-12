@@ -325,6 +325,7 @@ impl LibreFangKernel {
         );
 
         Ok(AgentLoopResult {
+            queued: None,
             hit_iteration_cap: false,
             truncated_by_continuation: false,
             response,
@@ -404,6 +405,7 @@ impl LibreFangKernel {
         info!(agent = %entry.name, "Python agent execution complete");
 
         Ok(AgentLoopResult {
+            queued: None,
             hit_iteration_cap: false,
             truncated_by_continuation: false,
             response: result.response,

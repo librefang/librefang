@@ -1,0 +1,5 @@
+Add the durable per-conversation turn queue: a message sent while the agent is already working on that conversation now waits in SQLite instead of parking on the kernel's per-session lock, and the answer says so immediately with an admission id (#8849) (@DaBlitzStein).
+
+- Migration 68 adds `turn_queue` and `turn_queue_pauses`; `TurnQueueStore` owns enqueue, FIFO lane reads, claim-next under an `Immediate` transaction, discard, per-lane pause, and boot recovery that rewrites interrupted in-flight turns to `lost` for an explicit discard. Both tables join the agent-delete cascade.
+- The gate sits in both dispatch funnels before the serialization lock is taken; a runner drains the lane once the conversation is free, under a task-local bypass so its own turn cannot re-queue itself. Re-entrant dispatches proceed as before.
+- Operator surface: `GET/POST/DELETE /api/agents/{id}/queue…` (list, discard, pause, resume) and a strip above the composer that lists waiting turns, exposes discard, holds the lane, and reports a turn interrupted by a restart.

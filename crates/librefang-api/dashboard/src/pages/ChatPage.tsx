@@ -71,6 +71,7 @@ import {
   useUploadAgentFile,
 } from "../lib/mutations/agents";
 import { useSetSessionReasoning } from "../lib/mutations/sessions";
+import { TurnQueueStrip } from "../components/TurnQueueStrip";
 
 const isAuthUnavailable = (status?: string) =>
   !!status && status !== "configured" && status !== "validated_key" && status !== "configured_cli" && status !== "not_required" && status !== "auto_detected";
@@ -4728,6 +4729,12 @@ export function ChatPage() {
               MobileBottomTabs (lg:hidden, ~56px + safe-area), so we don't
               need a separate fixed bar here. */}
           <div className={`shrink-0 pt-2 px-2 pb-2 sm:pt-4 sm:px-4 sm:pb-4 border-t border-border-subtle bg-surface transition-opacity ${!selectedAgentId ? "opacity-30 pointer-events-none" : ""}`}>
+            <TurnQueueStrip
+              agentId={selectedAgentId ?? ""}
+              // The chat runs on the URL session when one is pinned, else on
+              // the agent's canonical session — the same lane the kernel gates.
+              sessionId={urlSessionId ?? selectedAgent?.session_id ?? ""}
+            />
             <ChatInput
               agentId={selectedAgentId ?? ""}
               onSend={sendMessage}

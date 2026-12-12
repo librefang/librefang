@@ -38,6 +38,7 @@ pub mod session;
 pub mod skill_version_store;
 pub mod structured;
 pub mod template_version_store;
+pub mod turn_queue;
 pub mod usage;
 pub mod workflow_store;
 
@@ -59,6 +60,7 @@ pub use substrate::{
     COMPACTION_SUMMARY_KEY_PREFIX, SESSION_SUMMARY_KEY_PREFIX,
 };
 pub use template_version_store::{TemplateVersionRow, TemplateVersionStore};
+pub use turn_queue::{QueueState, TurnQueueEntry, TurnQueueStore};
 pub use workflow_store::{WorkflowRunRow, WorkflowStore};
 
 // Re-export types for convenience

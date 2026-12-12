@@ -580,6 +580,11 @@ pub struct MessageResponse {
     /// auto-resolution that did not happen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Set when the conversation was already working and the message went to
+    /// the durable turn queue instead of running: the response is `202` and
+    /// this is the id the queue surface uses to show, discard or wait for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_admission_id: Option<String>,
 }
 
 /// Request to inject a message into a running agent's tool-execution loop (#956).
@@ -1233,6 +1238,7 @@ mod tests {
             thinking: None,
             owner_notice: None,
             session_id: None,
+            queued_admission_id: None,
         }
     }
 

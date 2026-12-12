@@ -25091,3 +25091,160 @@ fn taint_egress_deny_and_timeout_carry_reason_codes() {
         "plain deny"
     );
 }
+
+/// The turn queue's gate: while another task holds the conversation's
+/// serialization lock, a send must not park on it — it lands in the durable
+/// queue and returns at once with the admission id.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_to_a_busy_conversation_queues_instead_of_parking() {
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().to_path_buf();
+    std::fs::create_dir_all(home_dir.join("data")).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        mode: librefang_types::config::KernelMode::Stable,
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel should boot"));
+    kernel.set_self_handle();
+
+    let manifest = test_manifest("queue-busy", "Turn queue gate", vec![]);
+    let agent_id = kernel.spawn_agent(manifest).expect("spawn should succeed");
+    let session_id = kernel
+        .agents
+        .registry
+        .get(agent_id)
+        .expect("agent entry")
+        .session_id;
+
+    // Another task is mid-turn on the canonical session: hold the per-agent
+    // lock the non-streaming path takes when there is no session override.
+    let lock = kernel
+        .agents
+        .agent_msg_locks
+        .entry(agent_id)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let _held = lock.lock().await;
+
+    assert!(
+        kernel.turn_in_flight(agent_id, session_id),
+        "a held conversation lock must read as busy"
+    );
+
+    // Only the dashboard queues; a sender-less call keeps waiting on the lock.
+    let dashboard = SenderContext {
+        channel: crate::SYSTEM_CHANNEL_WEBUI.to_string(),
+        user_id: "operator".to_string(),
+        use_canonical_session: true,
+        ..SenderContext::default()
+    };
+    let result = kernel
+        .send_message_with_sender_context(agent_id, "second message while busy", &dashboard)
+        .await
+        .expect("a busy conversation must not fail the send");
+    let admission = result
+        .queued
+        .expect("the gate must report the admission id instead of running");
+    assert!(result.response.is_empty(), "no turn ran");
+
+    let store = librefang_memory::TurnQueueStore::new(kernel.memory.substrate.pool());
+    let lane = store
+        .lane(&agent_id.to_string(), &session_id.to_string())
+        .expect("lane read");
+    assert_eq!(lane.len(), 1, "exactly the queued message");
+    assert_eq!(lane[0].admission_id, admission);
+    assert_eq!(lane[0].body, "second message while busy");
+}
+
+/// A turn that was being served when the process died must come back as
+/// `lost` (discardable) after the next boot, not as a permanent `in_flight`
+/// row that no surface lists and no claim can reach.
+#[tokio::test(flavor = "multi_thread")]
+async fn boot_demotes_an_interrupted_queued_turn_to_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().to_path_buf();
+    std::fs::create_dir_all(home_dir.join("data")).unwrap();
+    let config = || KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        mode: librefang_types::config::KernelMode::Stable,
+        ..KernelConfig::default()
+    };
+
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config()).expect("kernel should boot"));
+    kernel.set_self_handle();
+    let agent_id = kernel
+        .spawn_agent(test_manifest("queue-boot", "Turn queue boot sweep", vec![]))
+        .expect("spawn should succeed");
+    let session_id = kernel
+        .agents
+        .registry
+        .get(agent_id)
+        .expect("agent entry")
+        .session_id;
+
+    let store = librefang_memory::TurnQueueStore::new(kernel.memory.substrate.pool());
+    let entry = store
+        .enqueue(
+            &agent_id.to_string(),
+            &session_id.to_string(),
+            "",
+            "",
+            "interrupted turn",
+        )
+        .expect("enqueue");
+    let claimed = store
+        .claim_next(&agent_id.to_string(), &session_id.to_string())
+        .expect("claim")
+        .expect("the head");
+    assert_eq!(claimed.admission_id, entry.admission_id);
+    // A second turn queued behind it must survive the restart as `pending`.
+    let behind = store
+        .enqueue(
+            &agent_id.to_string(),
+            &session_id.to_string(),
+            "",
+            "",
+            "queued behind",
+        )
+        .expect("enqueue behind");
+    // Simulate the process dying mid-turn: the first row stays `in_flight`.
+    drop(store);
+    kernel.shutdown();
+
+    let rebooted = Arc::new(LibreFangKernel::boot_with_config(config()).expect("second boot"));
+    // The sweep runs from `set_self_handle`, the first point with an `Arc`.
+    rebooted.set_self_handle();
+    let store = librefang_memory::TurnQueueStore::new(rebooted.memory.substrate.pool());
+    let lost = store
+        .list_state(
+            &agent_id.to_string(),
+            &session_id.to_string(),
+            librefang_memory::QueueState::Lost,
+        )
+        .expect("lost read");
+    assert_eq!(lost.len(), 1, "the interrupted turn must come back as lost");
+    assert_eq!(lost[0].admission_id, entry.admission_id);
+    assert!(store
+        .discard(&agent_id.to_string(), &lost[0].admission_id)
+        .expect("discard"));
+
+    // The boot sweep also restarted a runner for the lane (it had pending
+    // work), so the tail is either still pending or already claimed by it.
+    // What must never happen is the tail being demoted to `lost` along with
+    // the interrupted head.
+    let tail_lost = store
+        .list_state(
+            &agent_id.to_string(),
+            &session_id.to_string(),
+            librefang_memory::QueueState::Lost,
+        )
+        .expect("lost read")
+        .iter()
+        .any(|row| row.admission_id == behind.admission_id);
+    assert!(!tail_lost, "the queued tail must not be demoted");
+}

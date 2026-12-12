@@ -319,6 +319,10 @@ pub struct AgentLoopResult {
     /// Multiple notify_owner calls in the same turn are concatenated with
     /// "\n\n" by the tool handler before being placed here.
     pub owner_notice: Option<String>,
+    /// Set when the turn never ran because the conversation was busy: the
+    /// message is waiting in the durable turn queue under this admission id
+    /// (see `memory::turn_queue`). `None` on every turn that actually ran.
+    pub queued: Option<String>,
     /// The provider slot that actually served the LLM request (#4807
     /// review nit 10). When a fallback wrapper (`FallbackDriver` /
     /// `FallbackChain`) picks an alternative provider because the

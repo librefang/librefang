@@ -1197,6 +1197,65 @@ impl LibreFangKernel {
         .await
     }
 
+    /// Effective session a send would land in, without sending it.
+    ///
+    /// The turn queue needs the lane before dispatching: whether a message has
+    /// to wait is a property of `(agent, session)`, and the session is resolved
+    /// inside the send path by `session_mode`, the sender context and any
+    /// explicit override. This mirrors that resolution so the gate and the send
+    /// cannot disagree about which conversation a message belongs to.
+    pub fn dispatch_session_id(
+        &self,
+        agent_id: AgentId,
+        sender_context: Option<&SenderContext>,
+        session_mode_override: Option<librefang_types::agent::SessionMode>,
+        session_id_override: Option<SessionId>,
+    ) -> Option<SessionId> {
+        let entry = self.agents.registry.get(agent_id)?;
+        resolve_dispatch_session_id(
+            &entry.manifest.module,
+            agent_id,
+            entry.session_id,
+            entry.manifest.session_mode,
+            sender_context,
+            session_mode_override,
+            session_id_override,
+        )
+    }
+
+    /// Whether a turn is currently running for this lane.
+    ///
+    /// Reads the same serialization locks `send_message_full_inner` holds for
+    /// the whole agent loop: the per-session lock when the caller scoped to an
+    /// explicit session, the per-agent lock otherwise. The turn queue probes
+    /// this before dispatching, so a second message waits in the queue instead
+    /// of parking on the mutex for the length of the running turn.
+    pub fn turn_in_flight(&self, agent_id: AgentId, session_id: SessionId) -> bool {
+        // A lock this task already holds means the call is re-entrant (an
+        // `agent_send` inside a running turn, or the pre-loop compactor): it
+        // must proceed on the same task, not queue behind itself.
+        if librefang_runtime::held_agent_locks::is_session_held(session_id)
+            || librefang_runtime::held_agent_locks::is_held(agent_id)
+        {
+            return false;
+        }
+        // Otherwise a taken mutex means some *other* task is running a turn
+        // for this lane. `try_lock` is the only probe that answers that
+        // without parking the caller.
+        let session_busy = self
+            .agents
+            .session_msg_locks
+            .get(&session_id)
+            .is_some_and(|lock| lock.try_lock().is_err());
+        if session_busy {
+            return true;
+        }
+        self.agents
+            .agent_msg_locks
+            .get(&agent_id)
+            .is_some_and(|lock| lock.try_lock().is_err())
+    }
+
     /// Same as [`Self::send_message_full`] but threads an optional upstream
     /// [`SessionInterrupt`] so a parent session's `/stop` can cascade into
     /// this subagent's loop (issue #3044). Used by `tool_agent_send` when
@@ -1356,6 +1415,46 @@ impl LibreFangKernel {
             Some(_) => {}
         }
 
+        // Resolve the effective session id before the lock is taken: the turn
+        // queue gate needs the lane, and the gate must run *before* parking on
+        // the conversation mutex. The resolved id is also the one passed down
+        // as an explicit override, so the kernel and the log line agree even
+        // when `session_mode = "new"` would mint a fresh session.
+        let resolved_session_id: Option<SessionId> =
+            self.agents.registry.get(agent_id).and_then(|gate_entry| {
+                resolve_dispatch_session_id(
+                    &gate_entry.manifest.module,
+                    agent_id,
+                    gate_entry.session_id,
+                    gate_entry.manifest.session_mode,
+                    sender_context,
+                    session_mode_override,
+                    session_id_override,
+                )
+            });
+
+        // Turn queue gate: a second turn for the same conversation waits in
+        // the durable queue instead of parking on the session lock for the
+        // whole running turn. Nothing has been reserved yet on this path, so
+        // there is nothing to release.
+        // A send that carries content blocks (images, files) is not queued:
+        // the row stores the text only, so a replay would silently drop the
+        // attachments. It waits on the lock like any other caller until the
+        // queue can persist blocks.
+        let carries_blocks = content_blocks
+            .as_ref()
+            .is_some_and(|blocks| !blocks.is_empty());
+        if let Some(session_id) = resolved_session_id.filter(|_| !carries_blocks) {
+            if let Some(admission_id) =
+                self.enqueue_if_conversation_busy(agent_id, session_id, sender_context, message)
+            {
+                return Ok(AgentLoopResult {
+                    queued: Some(admission_id),
+                    ..AgentLoopResult::default()
+                });
+            }
+        }
+
         // When the caller supplies an explicit session_id, scope the lock to that
         // session so concurrent messages to *different* sessions of the same agent
         // are not serialized against each other (multi-tab / multi-session UIs).
@@ -1475,21 +1574,6 @@ impl LibreFangKernel {
             usd_reservation.release();
             return Ok(AgentLoopResult::default());
         }
-
-        // Resolve the effective session id up front for the LLM path so we
-        // can include it in supervisor / failure logs below, then pass it
-        // back down as the explicit override so the kernel and the log line
-        // agree on the id even when `session_mode = "new"` would otherwise
-        // mint a fresh session inside `execute_llm_agent`.
-        let resolved_session_id: Option<SessionId> = resolve_dispatch_session_id(
-            &entry.manifest.module,
-            agent_id,
-            entry.session_id,
-            entry.manifest.session_mode,
-            sender_context,
-            session_mode_override,
-            session_id_override,
-        );
 
         // Dispatch based on module type
         let result = match entry.manifest.module.as_str() {
@@ -2702,6 +2786,34 @@ impl LibreFangKernel {
                 },
             }
         };
+
+        // Turn queue gate (streaming path). Forks never queue: they share the
+        // parent's turn by construction.
+        if !loop_opts.is_fork {
+            if let Some(admission_id) = self.enqueue_if_conversation_busy(
+                agent_id,
+                effective_session_id,
+                sender_context,
+                message,
+            ) {
+                token_reservation.release();
+                usd_reservation.release();
+                // Capacity 1 and one send: `try_send` cannot fail here, and
+                // this dispatch path is synchronous, so nothing may await.
+                let (tx, rx) = tokio::sync::mpsc::channel(1);
+                let _ = tx.try_send(librefang_llm_driver::StreamEvent::Queued {
+                    admission_id: admission_id.clone(),
+                });
+                drop(tx);
+                let handle = tokio::spawn(async move {
+                    Ok(AgentLoopResult {
+                        queued: Some(admission_id),
+                        ..AgentLoopResult::default()
+                    })
+                });
+                return Ok((rx, handle));
+            }
+        }
 
         // Register the SessionInterrupt clone now that `effective_session_id`
         // is known. Forks deliberately skip this — they share the parent's
