@@ -11,6 +11,7 @@ use std::time::Duration;
 use librefang_runtime::kernel_handle::ChannelSender;
 use librefang_types::agent::AgentId;
 
+use super::handles::RecordingOutcome;
 use super::{KernelCronBridge, LibreFangKernel};
 
 impl LibreFangKernel {
@@ -18,6 +19,10 @@ impl LibreFangKernel {
     ///
     /// Keeping this operation on the kernel gives scheduled fires and manual `POST /api/schedules/{id}/run` calls one delivery path.
     /// Delivery is intentionally best-effort: adapter failures are logged by the helpers and do not turn a successfully completed action into a failed action.
+    ///
+    /// Every channel delivery also leaves a record in the target chat's session
+    /// (see [`KernelCronDeliveryRecorder`]), so the next turn in that
+    /// conversation knows what was published from it.
     pub async fn deliver_cron_output(
         self: &Arc<Self>,
         agent_id: AgentId,
@@ -31,9 +36,69 @@ impl LibreFangKernel {
             return;
         }
 
-        cron_deliver_response(self, agent_id, output, delivery).await;
+        let recorder: Arc<dyn crate::cron_delivery::CronDeliveryRecorder> =
+            Arc::new(KernelCronDeliveryRecorder {
+                kernel: self.clone(),
+                agent_id,
+                job_name: job_name.to_string(),
+            });
+
+        cron_deliver_response(self, agent_id, output, delivery, recorder.as_ref()).await;
         if !delivery_targets.is_empty() {
-            cron_fan_out_targets(self, agent_id, job_name, output, delivery_targets).await;
+            cron_fan_out_targets(self, agent_id, job_name, output, delivery_targets, recorder)
+                .await;
+        }
+    }
+}
+
+/// Writes a successful channel delivery into the target conversation's
+/// session, through the kernel's owner/binding resolution.
+///
+/// One recorder per fire, shared by the legacy wing and the fan-out engine, so
+/// both describe a publication the same way. The job name and the producing
+/// agent travel with it instead of being threaded through every call site.
+struct KernelCronDeliveryRecorder {
+    kernel: Arc<LibreFangKernel>,
+    agent_id: AgentId,
+    job_name: String,
+}
+
+#[async_trait::async_trait]
+impl crate::cron_delivery::CronDeliveryRecorder for KernelCronDeliveryRecorder {
+    async fn record_publication(
+        &self,
+        channel_type: &str,
+        recipient: &str,
+        account_id: Option<&str>,
+        body: &str,
+    ) {
+        let outcome = self
+            .kernel
+            .record_published_channel_delivery(
+                self.agent_id,
+                &self.job_name,
+                channel_type,
+                recipient,
+                account_id,
+                body,
+            )
+            .await;
+        match outcome {
+            RecordingOutcome::Recorded(session_id) => tracing::info!(
+                job = %self.job_name,
+                channel = %channel_type,
+                recipient = %recipient,
+                session_id = %session_id,
+                "Cron: delivery recorded in the conversation session"
+            ),
+            RecordingOutcome::Duplicate(session_id) => tracing::debug!(
+                job = %self.job_name,
+                session_id = %session_id,
+                "Cron: delivery already recorded by the channel_send mirror"
+            ),
+            // The kernel already warned, with the job name; there is nothing
+            // left to say here.
+            RecordingOutcome::NoOwner => {}
         }
     }
 }
@@ -112,11 +177,6 @@ impl crate::cron_delivery::CronChannelSender for KernelCronBridge {
     }
 }
 
-/// Sentinel body sent when the agent / workflow produced no output but the
-/// caller still wants every fan-out target invoked (heartbeat semantics).
-/// Plain text so all adapters render it identically.
-const CRON_EMPTY_OUTPUT_HEARTBEAT: &str = "(cron heartbeat: empty output)";
-
 /// Fan out `output` to every target in `delivery_targets` concurrently.
 ///
 /// Best-effort: never returns an error, because the cron job itself has
@@ -124,12 +184,16 @@ const CRON_EMPTY_OUTPUT_HEARTBEAT: &str = "(cron heartbeat: empty output)";
 /// counted and logged. The legacy single-destination `delivery` field is
 /// handled separately by [`cron_deliver_response`].
 ///
-/// **Empty output is not silently dropped.** When `output.is_empty()` we
-/// substitute a short heartbeat marker so every configured target still
-/// fires — the previous early-return swallowed the delivery entirely and
-/// broke liveness-style cron jobs (e.g. "ping #ops every hour even when I
-/// have nothing to say"). Cron jobs that genuinely want to skip empty-
-/// output runs should not configure fan-out targets at all.
+/// **Empty output is not a delivery.** A job that produced nothing publishes
+/// nothing, records nothing, and leaves the targets untouched — the same rule
+/// the legacy wing has always applied. This used to substitute a heartbeat
+/// marker so liveness-style jobs could keep firing; that marker is gone because
+/// once a delivery is written into the chat's history it stops being a harmless
+/// liveness signal and becomes a false record of something the agent said. What
+/// remains for operators is the `warn!` below, the run history
+/// (`last_run`/`next_run`), a `webhook`/`local_file` target for machine
+/// liveness, and the `[SILENT]` marker for a job that deliberately has nothing
+/// to say.
 ///
 /// `LocalFile` targets resolve inside `agent_id`'s workspace; an agent with no workspace gets those targets refused rather than written relative to the daemon's current directory.
 pub(super) async fn cron_fan_out_targets(
@@ -138,15 +202,19 @@ pub(super) async fn cron_fan_out_targets(
     job_name: &str,
     output: &str,
     targets: &[librefang_types::scheduler::CronDeliveryTarget],
+    recorder: Arc<dyn crate::cron_delivery::CronDeliveryRecorder>,
 ) {
     if targets.is_empty() {
         return;
     }
-    let payload: &str = if output.is_empty() {
-        CRON_EMPTY_OUTPUT_HEARTBEAT
-    } else {
-        output
-    };
+    if output.is_empty() {
+        tracing::warn!(
+            job = %job_name,
+            targets = targets.len(),
+            "Cron fan-out: job produced no output; nothing was delivered or recorded"
+        );
+        return;
+    }
     let sender: Arc<dyn crate::cron_delivery::CronChannelSender> = Arc::new(KernelCronBridge {
         kernel: kernel.clone(),
     });
@@ -161,8 +229,9 @@ pub(super) async fn cron_fan_out_targets(
         sender,
         shared_fan_out_http_client(),
     )
-    .with_local_file_root(workspace);
-    let results = engine.deliver(targets, job_name, payload).await;
+    .with_local_file_root(workspace)
+    .with_recorder(recorder);
+    let results = engine.deliver(targets, job_name, output).await;
     let total = results.len();
     let failures = results.iter().filter(|r| !r.success).count();
     let successes = total - failures;
@@ -214,11 +283,17 @@ async fn post_legacy_webhook(
 }
 
 /// Deliver a cron job's agent response to the configured delivery target.
+///
+/// A successful `Channel` send (configured pair or remembered last channel) is
+/// then recorded in that chat's session via `recorder`. Order matters: the
+/// record describes what the human actually received, so it follows the send
+/// and never runs when the send failed.
 pub(super) async fn cron_deliver_response(
     kernel: &LibreFangKernel,
     agent_id: AgentId,
     response: &str,
     delivery: &librefang_types::scheduler::CronDelivery,
+    recorder: &dyn crate::cron_delivery::CronDeliveryRecorder,
 ) {
     use librefang_types::scheduler::CronDelivery;
 
@@ -237,11 +312,18 @@ pub(super) async fn cron_deliver_response(
                     .memory
                     .substrate
                     .structured_set(agent_id, "delivery.last_channel", kv_val);
-            if let Err(e) = kernel
+            match kernel
                 .send_channel_message(channel, to, response, None, None)
                 .await
             {
-                tracing::warn!(channel = %channel, to = %to, error = %e, "Cron channel delivery failed");
+                Ok(_) => {
+                    recorder
+                        .record_publication(channel, to, None, response)
+                        .await
+                }
+                Err(e) => {
+                    tracing::warn!(channel = %channel, to = %to, error = %e, "Cron channel delivery failed");
+                }
             }
         }
         CronDelivery::LastChannel => {
@@ -259,11 +341,18 @@ pub(super) async fn cron_deliver_response(
                             recipient = %recipient,
                             "Cron: delivering to last channel"
                         );
-                        if let Err(e) = kernel
+                        match kernel
                             .send_channel_message(channel, recipient, response, None, None)
                             .await
                         {
-                            tracing::warn!(channel = %channel, recipient = %recipient, error = %e, "Cron last_channel delivery failed");
+                            Ok(_) => {
+                                recorder
+                                    .record_publication(channel, recipient, None, response)
+                                    .await
+                            }
+                            Err(e) => {
+                                tracing::warn!(channel = %channel, recipient = %recipient, error = %e, "Cron last_channel delivery failed");
+                            }
                         }
                     }
                 }
