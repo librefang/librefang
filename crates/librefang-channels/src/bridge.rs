@@ -618,7 +618,14 @@ pub trait ChannelBridgeHandle: Send + Sync {
     }
 
     /// Manage a cron job: add, del, or run.
-    async fn manage_schedule_text(&self, _action: &str, _args: &[String]) -> String {
+    ///
+    /// `sender_id` is the platform identity of the person who issued the command, the same id `cron_create` stamps a job created by an agent turn; `/schedule add` creates the same artifact from a slash command, so dropping it here would leave the job's memory rows unowned (#8711).
+    async fn manage_schedule_text(
+        &self,
+        _action: &str,
+        _args: &[String],
+        _sender_id: Option<&str>,
+    ) -> String {
         "Schedules not available.".to_string()
     }
 
@@ -7978,7 +7985,12 @@ async fn handle_command(
             let action = args[0].as_str();
             match action {
                 "add" | "del" | "run" => {
-                    handle.manage_schedule_text(action, &args[1..]).await
+                    // `sender_user_id` is the same per-user identity `build_sender_context` puts in `SenderContext.user_id`, so a job created by a slash command is owned by exactly the peer whose turns already write memory rows in this conversation.
+                    // An adapter that resolved no identity passes an empty string here, and that must reach the handle as `None` rather than as an owner whose name is nothing.
+                    let sender_id = Some(sender_user_id).filter(|pid| !pid.is_empty());
+                    handle
+                        .manage_schedule_text(action, &args[1..], sender_id)
+                        .await
                 }
                 _ => "Usage:\n  /schedule add <agent> <cron-5-fields> <message>\n  /schedule del <id-prefix>\n  /schedule run <id-prefix>".to_string(),
             }
@@ -8961,6 +8973,105 @@ mod tests {
         // Verify send_message echoes
         let response = handle.send_message(agent_id, "hello").await.unwrap();
         assert_eq!(response, "Echo: hello");
+    }
+
+    /// Records what `/schedule add` hands the bridge handle, which is the half of the cron ownership wiring the API-side test cannot see: `handle_command` is what decides whose identity the job is created for.
+    struct ScheduleRecorderHandle {
+        seen: Mutex<Vec<Option<String>>>,
+    }
+
+    #[async_trait]
+    impl ChannelBridgeHandle for ScheduleRecorderHandle {
+        async fn send_message(&self, _agent_id: AgentId, _message: &str) -> Result<String, String> {
+            Ok(String::new())
+        }
+        async fn find_agent_by_name(&self, _name: &str) -> Result<Option<AgentId>, String> {
+            Ok(Some(AgentId::new()))
+        }
+        async fn list_agents(&self) -> Result<Vec<(AgentId, String)>, String> {
+            Ok(Vec::new())
+        }
+        async fn spawn_agent_by_name(&self, _manifest_name: &str) -> Result<AgentId, String> {
+            Err("spawn not implemented in mock".to_string())
+        }
+        async fn manage_schedule_text(
+            &self,
+            _action: &str,
+            _args: &[String],
+            sender_id: Option<&str>,
+        ) -> String {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(sender_id.map(str::to_string));
+            "recorded".to_string()
+        }
+        fn record_consumer_lag(&self, _n: u64, _ctx: &'static str) {
+            // Test mock: no event bus to forward to.
+        }
+    }
+
+    /// Run `/schedule add` from `sender` with an already-resolved per-user identity, and return what the handle was told the owner is.
+    async fn schedule_add_owner(
+        sender: ChannelUser,
+        sender_user_id: &str,
+    ) -> Option<Option<String>> {
+        let recorder = Arc::new(ScheduleRecorderHandle {
+            seen: Mutex::new(Vec::new()),
+        });
+        let handle: Arc<dyn ChannelBridgeHandle> = recorder.clone();
+        let router = Arc::new(AgentRouter::new());
+        let args: Vec<String> = ["add", "coder", "0", "9", "*", "*", "*", "probe"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+
+        handle_command(
+            "schedule",
+            &args,
+            &handle,
+            &router,
+            None,
+            &sender,
+            &ChannelType::Slack,
+            None,
+            None,
+            sender_user_id,
+        )
+        .await;
+
+        let seen = recorder.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1, "the handle must be asked once: {seen:?}");
+        Some(seen.into_iter().next().unwrap())
+    }
+
+    /// #8711: `/schedule add` must record the person who issued the command, not the conversation it arrived in.
+    /// In a group chat `platform_id` is the chat and the speaker only exists under `SENDER_USER_ID_KEY`; using the former would give every member's job the same owner (the room) and using the latter's empty fallback would give it none.
+    #[tokio::test]
+    async fn schedule_add_hands_the_per_user_identity_to_the_handle() {
+        let group = ChannelUser {
+            platform_id: "C0DESIGN".to_string(),
+            display_name: "design room".to_string(),
+            librefang_user: None,
+        };
+        let owner = schedule_add_owner(group, "U09ABC").await;
+        assert_eq!(
+            owner,
+            Some(Some("U09ABC".to_string())),
+            "the per-user sender id owns the job, not the chat id that shares it with the room"
+        );
+
+        let unidentified = ChannelUser {
+            platform_id: String::new(),
+            display_name: String::new(),
+            librefang_user: None,
+        };
+        let owner = schedule_add_owner(unidentified, "").await;
+        assert_eq!(
+            owner,
+            Some(None),
+            "an adapter that resolved no identity must hand the handle `None`, not an empty owner"
+        );
     }
 
     #[tokio::test]

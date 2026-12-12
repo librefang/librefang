@@ -11,7 +11,6 @@
 
 use std::sync::Arc;
 
-use librefang_channels::types::SenderContext;
 use librefang_types::agent::{AgentId, AgentState, SessionId};
 use librefang_types::event::{Event, EventPayload, EventTarget};
 
@@ -24,7 +23,7 @@ use super::cron_compaction::{
 use super::cron_script::cron_script_wake_gate;
 use super::{
     resolve_cron_max_messages, resolve_cron_max_tokens, resolve_cron_warn_threshold, spawn_logged,
-    LibreFangKernel, SYSTEM_CHANNEL_CRON,
+    LibreFangKernel,
 };
 
 /// Record the outcome of an `AgentTurn` fire whose agent loop returned `Ok`.
@@ -253,19 +252,7 @@ pub(super) async fn dispatch_due_jobs(
                     effective_session_mode = ?effective_session_mode,
                     "cron session_mode resolved"
                 );
-                let cron_sender = SenderContext {
-                    channel: SYSTEM_CHANNEL_CRON.to_string(),
-                    user_id: job.peer_id.clone().unwrap_or_default(),
-                    display_name: SYSTEM_CHANNEL_CRON.to_string(),
-                    is_group: false,
-                    was_mentioned: false,
-                    thread_id: None,
-                    account_id: None,
-                    is_internal_cron: true,
-                    is_internal_system: true,
-                    ..Default::default()
-                };
-                let sender_ctx_owned = Some(cron_sender);
+                let sender_ctx_owned = Some(crate::cron::cron_sender_context(&job));
                 let (mode_override, fire_session_override) =
                     crate::cron::cron_fire_session_override(
                         agent_id,
@@ -1626,5 +1613,253 @@ mod dispatch_tests {
         );
 
         kernel.shutdown();
+    }
+}
+
+/// The `peer_id` of every episodic row whose content contains `needle`.
+///
+/// Read straight from the substrate because that column is the assertion's subject and it is not echoed on `MemoryFragment`; the recall below is then the user-visible half of the same fact.
+/// Substrate errors panic here rather than returning an empty list: "no row" and "the pool or the query is broken" would otherwise be the same observation, and the failure would be reported as the cron path's fault.
+#[cfg(test)]
+fn episodic_row_peers(kernel: &LibreFangKernel, needle: &str) -> Vec<Option<String>> {
+    let conn = kernel
+        .memory
+        .substrate
+        .pool()
+        .get()
+        .expect("substrate pool must be open");
+    let mut stmt = conn
+        .prepare(
+            "SELECT peer_id FROM memories WHERE scope = ?1 AND content LIKE ?2 ORDER BY created_at DESC",
+        )
+        .expect("episodic peer query must prepare");
+    let pattern = format!("%{needle}%");
+    let rows = stmt
+        .query_map((librefang_types::memory::EPISODIC_SCOPE, &pattern), |row| {
+            row.get::<_, Option<String>>(0)
+        })
+        .expect("episodic peer query must run");
+    rows.map(|row| row.expect("peer_id must decode")).collect()
+}
+
+/// Shut the kernel down when the test's body ends, however it ends.
+///
+/// `Vec<Option<String>>` assertions panic on the unhappy path, and a panic would otherwise drop the `TempDir` underneath a kernel whose background loops are still running — turning an assertion failure into an unrelated I/O panic.
+#[cfg(test)]
+struct ShutdownOnDrop(Arc<LibreFangKernel>);
+
+#[cfg(test)]
+impl Drop for ShutdownOnDrop {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
+/// Poll for the episodic row a fired turn writes, since `dispatch_due_jobs` returns before any job's turn finishes.
+#[cfg(test)]
+async fn await_cron_episodic_row(kernel: &LibreFangKernel, needle: &str) -> Vec<Option<String>> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let peers = episodic_row_peers(kernel, needle);
+        if !peers.is_empty() {
+            return peers;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cron fire wrote no episodic row containing {needle} within 30s"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(test)]
+mod peer_owner_tests {
+    //! #8711: a cron job that declares its owner must write memory that owner can recall, and one that declares none must keep writing unowned rows.
+    //!
+    //! The chain under test is `CronJob.peer_id` → `cron_sender_context` → `SenderContext.user_id` → the turn's `sender_user_id` → the episodic row's `peer_id`.
+    //! Every link existed before this test but none of it was covered, which is why the gap in #8711 was read as "nothing populates or reads the field": the read lives in this file, not in `cron.rs`, where the issue looked.
+
+    use super::{await_cron_episodic_row, dispatch_due_jobs, ShutdownOnDrop};
+    use crate::kernel::LibreFangKernel;
+    use librefang_types::agent::{AgentId, AgentManifest, ModelConfig};
+    use librefang_types::config::{DefaultModelConfig, KernelConfig};
+    use librefang_types::memory::Memory;
+    use librefang_types::memory::{MemoryFilter, EPISODIC_SCOPE};
+    use librefang_types::scheduler::{CronAction, CronDelivery, CronJob, CronJobId, CronSchedule};
+    use std::sync::Arc;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const OWNER: &str = "tg-owner-8711";
+
+    /// Boot a kernel whose agent answers from a mock OpenAI-compatible backend, so a cron fire runs the real agent loop and the real episodic write without dialling a provider.
+    async fn kernel_with_agent() -> (Arc<LibreFangKernel>, tempfile::TempDir, AgentId, MockServer) {
+        let backend = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "chatcmpl-8711",
+                "object": "chat.completion",
+                "choices": [{
+                    "index": 0,
+                    "message": { "role": "assistant", "content": "acknowledged" },
+                    "finish_reason": "stop"
+                }],
+                "usage": { "prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7 }
+            })))
+            .mount(&backend)
+            .await;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home_dir = tmp.path().to_path_buf();
+        std::fs::create_dir_all(home_dir.join("data")).unwrap();
+        let config = KernelConfig {
+            home_dir: home_dir.clone(),
+            data_dir: home_dir.join("data"),
+            default_model: DefaultModelConfig::driverless(),
+            ..KernelConfig::default()
+        };
+        let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+        LibreFangKernel::set_self_handle(&kernel);
+
+        let manifest = AgentManifest {
+            name: "cron-owner-agent".to_string(),
+            description: "cron peer ownership regression".to_string(),
+            author: "test".to_string(),
+            module: "builtin:chat".to_string(),
+            model: ModelConfig {
+                provider: "testprov".to_string(),
+                model: "mock-8711".to_string(),
+                base_url: Some(backend.uri()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let agent_id = kernel.spawn_agent(manifest).expect("agent spawns");
+        (kernel, tmp, agent_id, backend)
+    }
+
+    fn agent_turn_job(agent_id: AgentId, message: &str, peer_id: Option<&str>) -> CronJob {
+        CronJob {
+            id: CronJobId::new(),
+            agent_id,
+            name: "cron-owner-probe".to_string(),
+            enabled: true,
+            schedule: CronSchedule::Every { every_secs: 3600 },
+            action: CronAction::AgentTurn {
+                message: message.to_string(),
+                model_override: None,
+                timeout_secs: Some(60),
+                pre_check_script: None,
+                pre_script: None,
+                silent_marker: None,
+            },
+            delivery: CronDelivery::None,
+            delivery_targets: Vec::new(),
+            peer_id: peer_id.map(str::to_string),
+            session_mode: None,
+            created_at: chrono::Utc::now(),
+            last_run: None,
+            next_run: None,
+            owner: None,
+        }
+    }
+
+    /// Dispatch one job through the real cron path and wait for the episodic row its turn writes.
+    async fn fire_and_await_row(
+        kernel: &Arc<LibreFangKernel>,
+        job: CronJob,
+        probe: &str,
+    ) -> Vec<Option<String>> {
+        let job_id = kernel
+            .workflows
+            .cron_scheduler
+            .add_job(job, false)
+            .expect("job is accepted");
+        let due = vec![kernel
+            .workflows
+            .cron_scheduler
+            .get_job(job_id)
+            .expect("job was stored")];
+        dispatch_due_jobs(kernel, due).await;
+        await_cron_episodic_row(kernel, probe).await
+    }
+
+    async fn recall_as(
+        kernel: &LibreFangKernel,
+        agent_id: AgentId,
+        probe: &str,
+        peer: &str,
+    ) -> usize {
+        kernel
+            .memory
+            .substrate
+            .recall(
+                probe,
+                10,
+                Some(MemoryFilter {
+                    agent_id: Some(agent_id),
+                    scope: Some(EPISODIC_SCOPE.to_string()),
+                    peer_id: Some(peer.to_string()),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .expect("recall runs")
+            .len()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cron_fire_with_a_peer_writes_a_row_its_owner_can_recall() {
+        let (kernel, _tmp, agent_id, _backend) = kernel_with_agent().await;
+        let _shutdown = ShutdownOnDrop(kernel.clone());
+        let probe = "cron-owner-probe-alpha";
+        // `-`-separated so the LIKE/FTS fallback and the tokenising path both find it, whatever the substrate picks.
+        let message = format!("{probe} report status");
+
+        let peers = fire_and_await_row(
+            &kernel,
+            agent_turn_job(agent_id, &message, Some(OWNER)),
+            probe,
+        )
+        .await;
+
+        assert_eq!(
+            peers,
+            vec![Some(OWNER.to_string())],
+            "a job with `peer_id` must write its episodic row under that peer, not NULL"
+        );
+        assert_eq!(
+            recall_as(&kernel, agent_id, probe, OWNER).await,
+            1,
+            "the owner's peer-scoped recall must find the row the job's fire wrote"
+        );
+        assert_eq!(
+            recall_as(&kernel, agent_id, probe, "tg-someone-else").await,
+            0,
+            "another peer must not see it — the strict `peer_id = ?` predicate is the isolation boundary and this PR does not touch it"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cron_fire_without_a_peer_keeps_writing_an_unowned_row() {
+        let (kernel, _tmp, agent_id, _backend) = kernel_with_agent().await;
+        let _shutdown = ShutdownOnDrop(kernel.clone());
+        let probe = "cron-owner-probe-beta";
+        let message = format!("{probe} report status");
+
+        let peers =
+            fire_and_await_row(&kernel, agent_turn_job(agent_id, &message, None), probe).await;
+
+        assert_eq!(
+            peers,
+            vec![None],
+            "a job that declares no owner must keep the historical unowned row — this PR adds no writer, it only stops dropping an owner that was declared"
+        );
+        assert_eq!(
+            recall_as(&kernel, agent_id, probe, OWNER).await,
+            0,
+            "an unowned row stays invisible to a peer-scoped recall, which is the policy part of #8711 this PR deliberately leaves alone"
+        );
     }
 }

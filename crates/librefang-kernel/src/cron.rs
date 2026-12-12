@@ -1316,6 +1316,28 @@ pub fn compute_next_run_after_opt(
 // Per-fire session derivation
 // ---------------------------------------------------------------------------
 
+/// The `SenderContext` a cron fire runs under.
+///
+/// [`CronJob::peer_id`] is the only place a scheduled job can declare who owns the facts it produces, and this is where that declaration reaches the turn: the value becomes `SenderContext.user_id`, the kernel stamps it on the turn as `sender_user_id`, and the agent loop writes it as the episodic row's `peer_id`.
+/// A job with no `peer_id` yields an empty `user_id`, which the kernel's sender-metadata stamp skips, so the per-turn episodic write has no `peer_id` and the row stays unowned — the historical behaviour, unchanged.
+/// Without this the row would be `peer_id = NULL`, and the strict `peer_id = ?` filter on any peer-scoped recall would make it invisible (#8711).
+///
+/// This is also what makes a manual `/schedule run` agree with a scheduled fire: both go through the job's own context instead of an anonymous one, so one job cannot have two different memory owners.
+pub fn cron_sender_context(job: &CronJob) -> librefang_channels::types::SenderContext {
+    librefang_channels::types::SenderContext {
+        channel: crate::kernel::SYSTEM_CHANNEL_CRON.to_string(),
+        user_id: job.peer_id.clone().unwrap_or_default(),
+        display_name: crate::kernel::SYSTEM_CHANNEL_CRON.to_string(),
+        is_group: false,
+        was_mentioned: false,
+        thread_id: None,
+        account_id: None,
+        is_internal_cron: true,
+        is_internal_system: true,
+        ..Default::default()
+    }
+}
+
 /// Compute `(session_mode_override, session_id_override)` for a cron fire.
 ///
 /// `session_mode = Some(New)` means each fire must land on its own isolated
