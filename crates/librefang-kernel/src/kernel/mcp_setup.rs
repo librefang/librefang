@@ -21,6 +21,12 @@ use crate::McpSubsystemApi;
 /// recognise it — named once here rather than spelled out at each site.
 const OAUTH_NEEDS_AUTH: &str = "OAUTH_NEEDS_AUTH";
 
+/// How many configured MCP servers a bootstrap or hot-reload walk dials at once.
+///
+/// Bounded rather than unbounded because every `stdio` server is a process spawn — some are `npx -y` launchers that resolve a package on a cold cache — and 22 simultaneous spawns on the daemon's boot path are an outage of their own.
+/// Four is the compromise between the serial walk this replaces and that spike: a stall now costs one of four slots for at most `MCP_INITIALIZE_TIMEOUT` (120 s) instead of blocking every server behind it indefinitely (#8864), and a healthy list still walks in roughly a quarter of the serial time.
+const MAX_CONCURRENT_MCP_CONNECTS: usize = 4;
+
 /// Coerce the trait-borrowed `Arc<dyn McpOAuthProvider + Send + Sync>` to
 /// the unsized `Arc<dyn McpOAuthProvider>` that `McpServerConfig` expects.
 fn oauth_provider_clone(
@@ -152,6 +158,22 @@ fn scrub_url(url: &str) -> String {
     }
 }
 
+/// What [`LibreFangKernel::connect_mcp_server_entry`] did with one configured server.
+///
+/// The connect paths differ only in how they *word* an outcome, so the outcome travels back to them and the side effects stay in one place.
+enum McpConnectOutcome {
+    /// A live connection was published; `tools` is how many tools it contributed.
+    Connected { tools: usize },
+    /// Another connect path already holds a live connection for this server, so this dial was skipped.
+    AlreadyConnected,
+    /// The server is in `NeedsAuth` — either already was, or just answered 401 and wants the UI-driven OAuth flow.
+    NeedsAuth,
+    /// The entry declares no transport, so there is nothing to dial.
+    NoTransport,
+    /// The dial failed; the error has already reached the health monitor and the audit log.
+    Failed { error: String },
+}
+
 impl LibreFangKernel {
     /// Connect an MCP server and wire its transport-health reporter (#7963).
     ///
@@ -211,62 +233,55 @@ impl LibreFangKernel {
         )
     }
 
-    /// Connect to all configured MCP servers and cache their tool definitions.
+    /// Whether this server already holds a live connection in the daemon-global pool.
+    async fn mcp_connection_is_live(&self, server_name: &str) -> bool {
+        self.mcp
+            .mcp_connections
+            .lock()
+            .await
+            .iter()
+            .any(|c| c.name() == server_name)
+    }
+
+    /// Translate a configured MCP server entry into the config the transport layer dials.
     ///
-    /// Idempotent: servers that already have a live connection are skipped.
-    /// Called at boot and after hot-reload adds/updates MCP server config.
-    pub async fn connect_mcp_servers(self: &Arc<Self>) {
+    /// `None` means the entry declares no transport, so there is nothing to dial.
+    /// The transport kind and its credential-scrubbed target come back alongside because [`Self::reconnect_mcp_server`] has to name both in [`McpReconnectError::ConnectFailed`] *after* the config has moved into the dial, and re-deriving them there would be a second match to keep in step with this one.
+    fn mcp_server_config_from_entry(
+        self: &Arc<Self>,
+        server_config: &librefang_types::config::McpServerConfigEntry,
+    ) -> Option<(
+        librefang_runtime::mcp::McpServerConfig,
+        &'static str,
+        String,
+    )> {
         use librefang_runtime::mcp::{McpServerConfig, McpTransport};
         use librefang_types::config::McpTransportEntry;
 
-        let _connection_op = self.mcp.mcp_connection_ops.lock().await;
-        let servers = self
-            .mcp
-            .effective_mcp_servers
-            .read()
-            .map(|s| s.clone())
-            .unwrap_or_default();
+        let dialed = match server_config.transport.as_ref()? {
+            McpTransportEntry::Stdio { command, args } => McpTransport::Stdio {
+                command: command.clone(),
+                args: args.clone(),
+            },
+            McpTransportEntry::Sse { url } => McpTransport::Sse { url: url.clone() },
+            McpTransportEntry::Http { url } => McpTransport::Http { url: url.clone() },
+            McpTransportEntry::HttpCompat {
+                base_url,
+                headers,
+                tools,
+            } => McpTransport::HttpCompat {
+                base_url: base_url.clone(),
+                headers: headers.clone(),
+                tools: tools.clone(),
+            },
+        };
+        let kind = transport_kind(&dialed);
+        let target = connect_target(&dialed);
 
-        for server_config in &servers {
-            if self.mcp_connection_requires_auth(&server_config.name).await {
-                continue;
-            }
-            // Skip servers that already have a live connection (idempotent).
-            {
-                let conns = self.mcp.mcp_connections.lock().await;
-                if conns.iter().any(|c| c.name() == server_config.name) {
-                    continue;
-                }
-            }
-
-            let transport_entry = match &server_config.transport {
-                Some(t) => t,
-                None => {
-                    tracing::warn!(name = %server_config.name, "MCP server has no transport configured, skipping");
-                    continue;
-                }
-            };
-            let transport = match transport_entry {
-                McpTransportEntry::Stdio { command, args } => McpTransport::Stdio {
-                    command: command.clone(),
-                    args: args.clone(),
-                },
-                McpTransportEntry::Sse { url } => McpTransport::Sse { url: url.clone() },
-                McpTransportEntry::Http { url } => McpTransport::Http { url: url.clone() },
-                McpTransportEntry::HttpCompat {
-                    base_url,
-                    headers,
-                    tools,
-                } => McpTransport::HttpCompat {
-                    base_url: base_url.clone(),
-                    headers: headers.clone(),
-                    tools: tools.clone(),
-                },
-            };
-
-            let mcp_config = McpServerConfig {
+        Some((
+            McpServerConfig {
                 name: server_config.name.clone(),
-                transport,
+                transport: dialed,
                 timeout_secs: server_config.timeout_secs,
                 env: server_config.env.clone(),
                 headers: server_config.headers.clone(),
@@ -276,58 +291,128 @@ impl LibreFangKernel {
                 taint_policy: server_config.taint_policy.clone(),
                 taint_rule_sets: self.snapshot_taint_rules(),
                 roots: self.mcp_roots_for_server(server_config),
-            };
+            },
+            kind,
+            target,
+        ))
+    }
 
-            match self.connect_mcp_wired(mcp_config).await {
-                Ok(conn) => {
-                    let tool_count = conn.tools().len();
-                    // Cache tool definitions
-                    if let Ok(mut tools) = self.mcp.mcp_tools.lock() {
-                        tools.extend(conn.tools().iter().cloned());
-                        self.mcp
-                            .mcp_generation
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
+    /// Add a freshly dialled connection to the pool and its tools to the cache; returns its tool count.
+    ///
+    /// Both steps under the `mcp_connections` lock, because [`Self::take_mcp_connections`] rebuilds the tool cache from whatever the pool holds.
+    /// A cache extension that is not ordered against that rebuild can be wiped by a rebuild that started between the extension and the push, which leaves a live server whose tools no agent can call.
+    async fn publish_mcp_connection(&self, conn: librefang_runtime::mcp::McpConnection) -> usize {
+        let tool_count = conn.tools().len();
+        let mut conns = self.mcp.mcp_connections.lock().await;
+        if let Ok(mut tools) = self.mcp.mcp_tools.lock() {
+            tools.extend(conn.tools().iter().cloned());
+            self.mcp
+                .mcp_generation
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        conns.push(conn);
+        tool_count
+    }
+
+    /// Dial one configured MCP server and publish it if it answers.
+    ///
+    /// Holds that server's own connect lock for the whole dial and re-checks "needs auth" and "already connected" *under* the lock: two paths can both find a server unconnected before either dials, and the loser has to discover that it lost instead of publishing a second connection for the same name.
+    /// That re-check is what the subsystem-wide mutex used to provide by brute force — at the cost of making one stalled server block every other server (#8864).
+    ///
+    /// Every side effect the connect paths share lives here so they cannot drift apart: the OAuth sentinel becomes `NeedsAuth`, a failure reaches the health monitor, a success reaches the pool and the tool cache.
+    /// Logging stays with the caller, which is the only part the boot, hot-reload and OAuth-retry paths word differently.
+    async fn connect_mcp_server_entry(
+        self: &Arc<Self>,
+        server_config: &librefang_types::config::McpServerConfigEntry,
+    ) -> McpConnectOutcome {
+        let server_op = self.mcp.connection_lock(&server_config.name);
+        let _server_op = server_op.lock().await;
+
+        if self.mcp_connection_requires_auth(&server_config.name).await {
+            return McpConnectOutcome::NeedsAuth;
+        }
+        if self.mcp_connection_is_live(&server_config.name).await {
+            return McpConnectOutcome::AlreadyConnected;
+        }
+        let Some((mcp_config, _, _)) = self.mcp_server_config_from_entry(server_config) else {
+            return McpConnectOutcome::NoTransport;
+        };
+
+        match self.connect_mcp_wired(mcp_config).await {
+            Ok(conn) => McpConnectOutcome::Connected {
+                tools: self.publish_mcp_connection(conn).await,
+            },
+            Err(e) => {
+                let err_str = e.to_string();
+                // The OAuth-needed signal is not a connect failure: the server answered 401 and the PKCE flow belongs to the UI, which records the state and waits for the operator.
+                if err_str == OAUTH_NEEDS_AUTH {
                     info!(
                         server = %server_config.name,
-                        tools = tool_count,
-                        "MCP server connected"
+                        "MCP server requires OAuth — waiting for UI-driven auth"
                     );
-                    // Update extension health if this is an extension-provided server
-                    self.mcp
-                        .mcp_health
-                        .report_ok(&server_config.name, tool_count);
-                    self.mcp.mcp_connections.lock().await.push(conn);
+                    self.mcp.mcp_auth_states.lock().await.insert(
+                        server_config.name.clone(),
+                        librefang_runtime::mcp_oauth::McpAuthState::NeedsAuth,
+                    );
                 }
-                Err(e) => {
-                    let err_str = e.to_string();
-
-                    // Check if this is an OAuth-needed signal (HTTP 401 from an
-                    // MCP server that supports OAuth). The MCP connection layer
-                    // returns "OAUTH_NEEDS_AUTH" when auth is required but defers
-                    // the actual PKCE flow to the API layer.
-                    if err_str == OAUTH_NEEDS_AUTH {
-                        info!(
-                            server = %server_config.name,
-                            "MCP server requires OAuth — waiting for UI-driven auth"
-                        );
-                        self.mcp.mcp_auth_states.lock().await.insert(
-                            server_config.name.clone(),
-                            librefang_runtime::mcp_oauth::McpAuthState::NeedsAuth,
-                        );
-                    } else {
-                        warn!(
-                            server = %server_config.name,
-                            error = %e,
-                            "Failed to connect to MCP server"
-                        );
-                    }
-                    self.mcp
-                        .mcp_health
-                        .report_error(&server_config.name, err_str);
-                }
+                self.mcp
+                    .mcp_health
+                    .report_error(&server_config.name, err_str);
+                McpConnectOutcome::Failed { error: e }
             }
         }
+    }
+
+    /// Connect to all configured MCP servers and cache their tool definitions.
+    ///
+    /// Idempotent: servers that already have a live connection are skipped.
+    /// Called at boot and after hot-reload adds/updates MCP server config.
+    ///
+    /// Servers are dialled with bounded concurrency ([`MAX_CONCURRENT_MCP_CONNECTS`]) instead of one after another, because a server that stalls must not stop the ones behind it from ever being attempted (#8864).
+    /// The walk still returns only after every server has settled, so the "MCP: N tools available" line below stays a whole-list statement.
+    pub async fn connect_mcp_servers(self: &Arc<Self>) {
+        use futures::StreamExt;
+
+        let _barrier = self.mcp.mcp_connect_barrier.read().await;
+        let servers = self
+            .mcp
+            .effective_mcp_servers
+            .read()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+
+        // Cheap sequential pre-pass: both checks take locks that must not be held across a dial, and every dial re-checks them under its own server lock anyway.
+        let mut pending = Vec::with_capacity(servers.len());
+        for server_config in servers {
+            if self.mcp_connection_requires_auth(&server_config.name).await {
+                continue;
+            }
+            // Skip servers that already have a live connection (idempotent).
+            if self.mcp_connection_is_live(&server_config.name).await {
+                continue;
+            }
+            pending.push(server_config);
+        }
+
+        futures::stream::iter(pending)
+            .for_each_concurrent(MAX_CONCURRENT_MCP_CONNECTS, |server_config| async move {
+                match self.connect_mcp_server_entry(&server_config).await {
+                    McpConnectOutcome::Connected { tools } => {
+                        info!(server = %server_config.name, tools, "MCP server connected")
+                    }
+                    McpConnectOutcome::Failed { error } => warn!(
+                        server = %server_config.name,
+                        error = %error,
+                        "Failed to connect to MCP server"
+                    ),
+                    McpConnectOutcome::NoTransport => warn!(
+                        name = %server_config.name,
+                        "MCP server has no transport configured, skipping"
+                    ),
+                    McpConnectOutcome::NeedsAuth | McpConnectOutcome::AlreadyConnected => {}
+                }
+            })
+            .await;
 
         let tool_count = self.mcp.mcp_tools.lock().map(|t| t.len()).unwrap_or(0);
         if tool_count > 0 {
@@ -372,7 +457,10 @@ impl LibreFangKernel {
     /// The removed `McpConnection` is closed explicitly before this returns.
     /// Returns `true` if a connection was found and removed.
     pub async fn disconnect_mcp_server(&self, name: &str) -> bool {
-        let _connection_op = self.mcp.mcp_connection_ops.lock().await;
+        // This server's lock, not a subsystem-wide one: a connect of some other server must not delay a disconnect that a hot-reload or an operator is waiting on (#8864).
+        // Taking it is still what makes "wait for the in-flight connect of *this* server before removing it" hold.
+        let server_op = self.mcp.connection_lock(name);
+        let _server_op = server_op.lock().await;
         // Extract the matching connection(s) so we can close them explicitly rather than relying on the implicit Drop path.
         // Explicit close ensures the underlying stdio child process is reaped before we return, which prevents subprocess leaks on hot-reload. (#3800)
         let removed_conns = self.take_mcp_connections(name).await;
@@ -403,21 +491,11 @@ impl LibreFangKernel {
     /// Looks up the server config, builds an `McpServerConfig`, and attempts
     /// to connect. On success, adds the connection and updates auth state.
     pub async fn retry_mcp_connection(self: &Arc<Self>, server_name: &str) {
-        use librefang_runtime::mcp::{McpServerConfig, McpTransport};
-        use librefang_types::config::McpTransportEntry;
-
-        let _connection_op = self.mcp.mcp_connection_ops.lock().await;
+        let _barrier = self.mcp.mcp_connect_barrier.read().await;
         if self.mcp_connection_requires_auth(server_name).await {
             return;
         }
-        if self
-            .mcp
-            .mcp_connections
-            .lock()
-            .await
-            .iter()
-            .any(|connection| connection.name() == server_name)
-        {
+        if self.mcp_connection_is_live(server_name).await {
             return;
         }
 
@@ -439,65 +517,13 @@ impl LibreFangKernel {
             }
         };
 
-        let transport_entry = match &server_config.transport {
-            Some(t) => t,
-            None => {
-                warn!(server = %server_name, "MCP server has no transport for retry");
-                return;
-            }
-        };
-
-        let transport = match transport_entry {
-            McpTransportEntry::Stdio { command, args } => McpTransport::Stdio {
-                command: command.clone(),
-                args: args.clone(),
-            },
-            McpTransportEntry::Sse { url } => McpTransport::Sse { url: url.clone() },
-            McpTransportEntry::Http { url } => McpTransport::Http { url: url.clone() },
-            McpTransportEntry::HttpCompat {
-                base_url,
-                headers,
-                tools,
-            } => McpTransport::HttpCompat {
-                base_url: base_url.clone(),
-                headers: headers.clone(),
-                tools: tools.clone(),
-            },
-        };
-
-        let mcp_config = McpServerConfig {
-            name: server_config.name.clone(),
-            transport,
-            timeout_secs: server_config.timeout_secs,
-            env: server_config.env.clone(),
-            headers: server_config.headers.clone(),
-            oauth_provider: Some(oauth_provider_clone(self)),
-            oauth_config: server_config.oauth.clone(),
-            taint_scanning: server_config.taint_scanning,
-            taint_policy: server_config.taint_policy.clone(),
-            taint_rule_sets: self.snapshot_taint_rules(),
-            roots: self.mcp_roots_for_server(&server_config),
-        };
-
-        match self.connect_mcp_wired(mcp_config).await {
-            Ok(conn) => {
-                let tool_count = conn.tools().len();
-                if let Ok(mut tools) = self.mcp.mcp_tools.lock() {
-                    tools.extend(conn.tools().iter().cloned());
-                    self.mcp
-                        .mcp_generation
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
+        match self.connect_mcp_server_entry(&server_config).await {
+            McpConnectOutcome::Connected { tools } => {
                 info!(
                     server = %server_name,
-                    tools = tool_count,
+                    tools,
                     "MCP server connected after OAuth"
                 );
-                self.mcp
-                    .mcp_health
-                    .report_ok(&server_config.name, tool_count);
-                self.mcp.mcp_connections.lock().await.push(conn);
-
                 // Update auth state to Authorized
                 self.mcp.mcp_auth_states.lock().await.insert(
                     server_name.to_string(),
@@ -507,22 +533,24 @@ impl LibreFangKernel {
                     },
                 );
             }
-            Err(e) => {
+            McpConnectOutcome::Failed { error } => {
                 warn!(
                     server = %server_name,
-                    error = %e,
+                    error = %error,
                     "MCP server retry after OAuth failed"
                 );
-                self.mcp
-                    .mcp_health
-                    .report_error(&server_config.name, e.to_string());
                 self.mcp.mcp_auth_states.lock().await.insert(
                     server_name.to_string(),
                     librefang_runtime::mcp_oauth::McpAuthState::Error {
-                        message: format!("Connection failed after auth: {e}"),
+                        message: format!("Connection failed after auth: {error}"),
                     },
                 );
             }
+            McpConnectOutcome::NoTransport => {
+                warn!(server = %server_name, "MCP server has no transport for retry")
+            }
+            // Both mean another path already answered this retry's question — the server wants a sign-in, or it just got connected.
+            McpConnectOutcome::NeedsAuth | McpConnectOutcome::AlreadyConnected => {}
         }
     }
 
@@ -533,10 +561,9 @@ impl LibreFangKernel {
     ///
     /// Returns the number of *newly connected* servers (not the total count).
     pub async fn reload_mcp_servers(self: &Arc<Self>) -> Result<usize, String> {
-        use librefang_runtime::mcp::{McpServerConfig, McpTransport};
-        use librefang_types::config::McpTransportEntry;
+        use futures::StreamExt;
 
-        let _connection_op = self.mcp.mcp_connection_ops.lock().await;
+        let _barrier = self.mcp.mcp_connect_barrier.read().await;
         let cfg = self.config.load_full();
         // 1. Reload the MCP catalog from disk (new templates may have landed
         //    after `registry_sync`). Atomic swap — readers never blocked.
@@ -622,84 +649,45 @@ impl LibreFangKernel {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
 
-        // 5. Connect new servers
-        let mut connected_count = 0;
-        for server_config in &new_servers {
-            if self.mcp_connection_requires_auth(&server_config.name).await {
-                continue;
-            }
-            let transport_entry = match &server_config.transport {
-                Some(t) => t,
-                None => {
-                    continue;
+        // 5. Connect new servers — same bounded concurrency as the boot walk, so a reload that adds several servers is not serialised behind every single handshake (#8864).
+        // By value, not `new_servers.iter()`: a borrowed item makes the stream's closure outlive-infer over one concrete lifetime, and `reload_mcp_servers` then no longer satisfies its `async fn` signature in `kernel_api.rs`.
+        let connected_count = futures::stream::iter(new_servers)
+            .map(|server_config| async move {
+                if self.mcp_connection_requires_auth(&server_config.name).await {
+                    return 0usize;
                 }
-            };
-            let transport = match transport_entry {
-                McpTransportEntry::Stdio { command, args } => McpTransport::Stdio {
-                    command: command.clone(),
-                    args: args.clone(),
-                },
-                McpTransportEntry::Sse { url } => McpTransport::Sse { url: url.clone() },
-                McpTransportEntry::Http { url } => McpTransport::Http { url: url.clone() },
-                McpTransportEntry::HttpCompat {
-                    base_url,
-                    headers,
-                    tools,
-                } => McpTransport::HttpCompat {
-                    base_url: base_url.clone(),
-                    headers: headers.clone(),
-                    tools: tools.clone(),
-                },
-            };
-
-            let mcp_config = McpServerConfig {
-                name: server_config.name.clone(),
-                transport,
-                timeout_secs: server_config.timeout_secs,
-                env: server_config.env.clone(),
-                headers: server_config.headers.clone(),
-                oauth_provider: Some(oauth_provider_clone(self)),
-                oauth_config: server_config.oauth.clone(),
-                taint_scanning: server_config.taint_scanning,
-                taint_policy: server_config.taint_policy.clone(),
-                taint_rule_sets: self.snapshot_taint_rules(),
-                roots: self.mcp_roots_for_server(server_config),
-            };
-
-            self.mcp.mcp_health.register(&server_config.name);
-
-            match self.connect_mcp_wired(mcp_config).await {
-                Ok(conn) => {
-                    let tool_count = conn.tools().len();
-                    if let Ok(mut tools) = self.mcp.mcp_tools.lock() {
-                        tools.extend(conn.tools().iter().cloned());
-                        self.mcp
-                            .mcp_generation
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                // Registered before the dial because `report_ok` / `report_error` only update a record that already exists.
+                self.mcp.mcp_health.register(&server_config.name);
+                match self.connect_mcp_server_entry(&server_config).await {
+                    McpConnectOutcome::Connected { tools } => {
+                        info!(
+                            server = %server_config.name,
+                            tools,
+                            "MCP server connected (hot-reload)"
+                        );
+                        1
                     }
-                    self.mcp
-                        .mcp_health
-                        .report_ok(&server_config.name, tool_count);
-                    info!(
-                        server = %server_config.name,
-                        tools = tool_count,
-                        "MCP server connected (hot-reload)"
-                    );
-                    self.mcp.mcp_connections.lock().await.push(conn);
-                    connected_count += 1;
+                    McpConnectOutcome::Failed { error } => {
+                        warn!(
+                            server = %server_config.name,
+                            error = %error,
+                            "Failed to connect MCP server"
+                        );
+                        0
+                    }
+                    McpConnectOutcome::NoTransport => {
+                        warn!(
+                            name = %server_config.name,
+                            "MCP server has no transport configured, skipping"
+                        );
+                        0
+                    }
+                    McpConnectOutcome::NeedsAuth | McpConnectOutcome::AlreadyConnected => 0,
                 }
-                Err(e) => {
-                    self.mcp
-                        .mcp_health
-                        .report_error(&server_config.name, e.to_string());
-                    warn!(
-                        server = %server_config.name,
-                        error = %e,
-                        "Failed to connect MCP server"
-                    );
-                }
-            }
-        }
+            })
+            .buffer_unordered(MAX_CONCURRENT_MCP_CONNECTS)
+            .fold(0usize, |total, connected| async move { total + connected })
+            .await;
 
         // 6. Remove connections for servers no longer in config
         let removed: Vec<String> = already_connected
@@ -718,30 +706,16 @@ impl LibreFangKernel {
         if !removed.is_empty() {
             // Extract the connections to remove so we can close them explicitly
             // after releasing the lock, preventing subprocess leaks on hot-reload. (#3800)
-            let conns_to_close: Vec<librefang_runtime::mcp::McpConnection> = {
-                let mut conns = self.mcp.mcp_connections.lock().await;
-                let mut extracted = Vec::new();
-                let mut i = 0;
-                while i < conns.len() {
-                    if removed.contains(&conns[i].name().to_string()) {
-                        extracted.push(conns.remove(i));
-                    } else {
-                        i += 1;
-                    }
-                }
-                // Rebuild tool cache with remaining connections.
-                if let Ok(mut tools) = self.mcp.mcp_tools.lock() {
-                    tools.clear();
-                    for conn in conns.iter() {
-                        tools.extend(conn.tools().iter().cloned());
-                    }
-                    self.mcp
-                        .mcp_generation
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                extracted
-            };
+            //
+            // Each removal holds that server's own connect lock, so a reconnect that is
+            // mid-dial cannot publish a connection for a server this walk has just decided
+            // no longer exists — the race the subsystem-wide mutex used to close by
+            // blocking everything.
+            let mut conns_to_close: Vec<librefang_runtime::mcp::McpConnection> = Vec::new();
             for name in &removed {
+                let server_op = self.mcp.connection_lock(name);
+                let _server_op = server_op.lock().await;
+                conns_to_close.extend(self.take_mcp_connections(name).await);
                 self.mcp.mcp_health.unregister(name);
                 info!(server = %name, "MCP server disconnected (removed)");
             }
@@ -765,10 +739,10 @@ impl LibreFangKernel {
         self: &Arc<Self>,
         id: &str,
     ) -> Result<usize, McpReconnectError> {
-        use librefang_runtime::mcp::{McpServerConfig, McpTransport};
-        use librefang_types::config::McpTransportEntry;
-
-        let _connection_op = self.mcp.mcp_connection_ops.lock().await;
+        // Only this server's lock: an operator (or the health loop) recovering one server must not queue behind a connect of an unrelated one — that is what made `POST /api/mcp/servers/{id}/reconnect` hang for minutes in #8864 instead of returning a result.
+        let _barrier = self.mcp.mcp_connect_barrier.read().await;
+        let server_op = self.mcp.connection_lock(id);
+        let _server_op = server_op.lock().await;
         // Find the config for this server
         let server_config = {
             let effective = self
@@ -793,66 +767,24 @@ impl LibreFangKernel {
 
         self.mcp.mcp_health.mark_reconnecting(id);
 
-        let transport_entry = match &server_config.transport {
-            Some(t) => t,
-            None => {
-                let error = McpReconnectError::NoTransport { id: id.to_string() };
-                self.mcp.mcp_health.report_error(id, error.to_string());
-                return Err(error);
-            }
-        };
-        let dialed = match transport_entry {
-            McpTransportEntry::Stdio { command, args } => McpTransport::Stdio {
-                command: command.clone(),
-                args: args.clone(),
-            },
-            McpTransportEntry::Sse { url } => McpTransport::Sse { url: url.clone() },
-            McpTransportEntry::Http { url } => McpTransport::Http { url: url.clone() },
-            McpTransportEntry::HttpCompat {
-                base_url,
-                headers,
-                tools,
-            } => McpTransport::HttpCompat {
-                base_url: base_url.clone(),
-                headers: headers.clone(),
-                tools: tools.clone(),
-            },
-        };
-
-        // Captured before `dialed` moves into the config: the failure arm needs them, and re-deriving there would be a second match to keep in step with this one.
-        let failed_transport = transport_kind(&dialed);
-        let failed_target = connect_target(&dialed);
-
-        let mcp_config = McpServerConfig {
-            name: server_config.name.clone(),
-            transport: dialed,
-            timeout_secs: server_config.timeout_secs,
-            env: server_config.env.clone(),
-            headers: server_config.headers.clone(),
-            oauth_provider: Some(oauth_provider_clone(self)),
-            oauth_config: server_config.oauth.clone(),
-            taint_scanning: server_config.taint_scanning,
-            taint_policy: server_config.taint_policy.clone(),
-            taint_rule_sets: self.snapshot_taint_rules(),
-            roots: self.mcp_roots_for_server(&server_config),
+        // The transport kind and scrubbed target come back from the builder because the failure arm below has to name them after the config has moved into the dial.
+        let Some((mcp_config, failed_transport, failed_target)) =
+            self.mcp_server_config_from_entry(&server_config)
+        else {
+            let error = McpReconnectError::NoTransport { id: id.to_string() };
+            self.mcp.mcp_health.report_error(id, error.to_string());
+            return Err(error);
         };
 
         match self.connect_mcp_wired(mcp_config).await {
             Ok(conn) => {
-                let tool_count = conn.tools().len();
-                if let Ok(mut tools) = self.mcp.mcp_tools.lock() {
-                    tools.extend(conn.tools().iter().cloned());
-                    self.mcp
-                        .mcp_generation
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
+                let tool_count = self.publish_mcp_connection(conn).await;
                 self.mcp.mcp_health.report_ok(id, tool_count);
                 info!(
                     server = %id,
                     tools = tool_count,
                     "MCP server reconnected"
                 );
-                self.mcp.mcp_connections.lock().await.push(conn);
                 // Cardinality: server label is the operator-configured MCP
                 // server id (bounded set), outcome is one of two fixed
                 // values. (#3495)
@@ -872,7 +804,7 @@ impl LibreFangKernel {
                     "outcome" => "failure",
                 )
                 .increment(1);
-                // The same sentinel `connect_mcp_servers` special-cases twenty lines up:
+                // The same sentinel `connect_mcp_server_entry` special-cases above:
                 // the server answered 401 and wants the UI-driven PKCE flow. Reporting
                 // that as "the server did not answer" would send the operator hunting a
                 // network fault when what they owe it is a sign-in. The pre-check above
@@ -1016,9 +948,10 @@ mod tests {
              `connect_mcp_wired` so the #7963 health reporter is always attached."
         );
         assert!(
-            helper_calls >= 5,
-            "expected at least five wired connect sites (boot connect, retry, reload, \
-             reconnect, per-agent pool), found {helper_calls}"
+            helper_calls >= 3,
+            "expected at least three wired connect sites (`connect_mcp_server_entry`, which \
+             boot connect, OAuth retry and hot reload now share, plus reconnect and the \
+             per-agent pool), found {helper_calls}"
         );
     }
 }

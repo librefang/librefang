@@ -43,8 +43,14 @@ pub trait McpSubsystemApi: Send + Sync {
 pub struct McpSubsystem {
     /// MCP server connections (lazily initialized at start_background_agents).
     pub(crate) mcp_connections: tokio::sync::Mutex<Vec<McpConnection>>,
-    /// Serializes connection creation so concurrent reload, retry, and reconnect paths cannot publish duplicate servers.
-    pub(crate) mcp_connection_ops: tokio::sync::Mutex<()>,
+    /// One connect lock per server name — see [`McpSubsystem::connection_lock`].
+    pub(crate) mcp_connection_locks:
+        std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Barrier between a whole-list replacement and individual server connects.
+    ///
+    /// Connect, retry and reconnect paths hold a *read* guard for the duration of their dial; a config hot reload that replaces the MCP server list holds the *write* guard, so it observes no half-applied result (a `NeedsAuth` published after it cleared the auth map) while unrelated servers are free to connect concurrently.
+    /// This is the read/write split of the global mutex it replaces (#8864): the mutual exclusion it has to provide is against a list swap, not between two servers.
+    pub(crate) mcp_connect_barrier: tokio::sync::RwLock<()>,
     /// Per-server MCP OAuth authentication state.
     pub(crate) mcp_auth_states: McpAuthStates,
     /// Pluggable OAuth provider for MCP server authorization flows.
@@ -93,7 +99,8 @@ impl McpSubsystem {
     ) -> Self {
         Self {
             mcp_connections: tokio::sync::Mutex::new(Vec::new()),
-            mcp_connection_ops: tokio::sync::Mutex::new(()),
+            mcp_connection_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
+            mcp_connect_barrier: tokio::sync::RwLock::new(()),
             mcp_auth_states: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             mcp_oauth_provider,
             mcp_tools: std::sync::Mutex::new(Vec::new()),
@@ -103,6 +110,25 @@ impl McpSubsystem {
             effective_mcp_servers: std::sync::RwLock::new(effective_mcp_servers),
             mcp_generation: AtomicU64::new(0),
         }
+    }
+
+    /// The lock that serialises connect, retry, reconnect and disconnect of one MCP server, creating it on first use.
+    ///
+    /// The invariant the old subsystem-wide mutex protected is per server — "at most one live connection per server" — so a per-server lock expresses it exactly, while a global one additionally makes every server wait behind whichever server is slowest.
+    /// In #8864 that cost was total: a wrapper process that never answered `initialize` held the lock for the whole bootstrap walk, the 19 servers behind it in the config were never dialled, and `POST /api/mcp/servers/{id}/reconnect` parked on the lock instead of failing.
+    ///
+    /// Entries are never evicted.
+    /// Eviction would have to prove no task still holds a clone, and a caller that gets a fresh lock while an older clone is in flight is exactly the duplicate connection this lock exists to prevent; the key set is bounded by the configured server list plus whatever names an operator adds and removes by hand.
+    pub(crate) fn connection_lock(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self
+            .mcp_connection_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            locks
+                .entry(name.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
     }
 }
 

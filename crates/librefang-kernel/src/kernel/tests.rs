@@ -7733,6 +7733,176 @@ async fn concurrent_mcp_connect_paths_register_one_connection_per_server() {
     kernel.shutdown();
 }
 
+/// A `stdio` MCP server that never answers the handshake.
+///
+/// A child that ignores its stdin is exactly the #8864 shape: the wrapper process stays alive, `initialize` never comes back, and the dial sits there until `MCP_INITIALIZE_TIMEOUT` expires.
+/// `sleep` rather than a shell one-liner because the transport rejects shell interpreters outright, and it exits long before the init timeout so a leaked child cannot outlive the test run.
+fn stalled_stdio_entry(name: &str) -> librefang_types::config::McpServerConfigEntry {
+    librefang_types::config::McpServerConfigEntry {
+        name: name.to_string(),
+        template_id: None,
+        transport: Some(librefang_types::config::McpTransportEntry::Stdio {
+            command: "sleep".to_string(),
+            args: vec!["30".to_string()],
+        }),
+        timeout_secs: 5,
+        env: Vec::new(),
+        headers: Vec::new(),
+        oauth: None,
+        taint_scanning: true,
+        taint_policy: None,
+    }
+}
+
+/// #8864: the walk must not stop at a server whose handshake never completes, and an operator's reconnect must not queue behind it.
+///
+/// The stalled server is deliberately first in config order — that is what the serial walk this replaces did: it reached this server, blocked in its `initialize`, and the 19 behind it were never dialled.
+/// What the health monitor sees (an `Error` record later, once the 120 s bound fires) is not what this pins; the *attempt* on the server behind it is.
+///
+/// Unix-only because the fixture needs a child process that reads nothing and stays alive; the lock semantics the other half of the fix changes are covered platform-independently by `two_concurrent_boot_walks_publish_one_connection_per_server`.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_mcp_handshake_does_not_block_other_servers_or_reconnect() {
+    use librefang_types::config::{HttpCompatToolConfig, McpServerConfigEntry, McpTransportEntry};
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let backend = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&backend)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = KernelConfig {
+        home_dir: tmp.path().to_path_buf(),
+        data_dir: tmp.path().join("data"),
+        ..KernelConfig::default()
+    };
+    config.mcp_servers.push(stalled_stdio_entry("aa-stalled"));
+    config.mcp_servers.push(McpServerConfigEntry {
+        name: "zz-healthy".to_string(),
+        template_id: None,
+        transport: Some(McpTransportEntry::HttpCompat {
+            base_url: backend.uri(),
+            headers: Vec::new(),
+            tools: vec![HttpCompatToolConfig {
+                name: "probe".to_string(),
+                path: "/probe".to_string(),
+                ..Default::default()
+            }],
+        }),
+        timeout_secs: 5,
+        env: Vec::new(),
+        headers: Vec::new(),
+        oauth: None,
+        taint_scanning: true,
+        taint_policy: None,
+    });
+
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("boot"));
+    let connector = {
+        let kernel = Arc::clone(&kernel);
+        tokio::spawn(async move { kernel.connect_mcp_servers().await })
+    };
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if kernel
+                .mcp
+                .mcp_connections
+                .lock()
+                .await
+                .iter()
+                .any(|c| c.name() == "zz-healthy")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a server queued behind a stalled handshake must still be dialled");
+
+    assert!(
+        !connector.is_finished(),
+        "the stalled handshake must still be in flight, or this test proves nothing about ordering"
+    );
+
+    let tools = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        kernel.reconnect_mcp_server("zz-healthy"),
+    )
+    .await
+    .expect("reconnect must not wait on a connect of another server")
+    .expect("reconnect of the healthy server");
+    assert_eq!(tools, 1, "the reconnect must publish the server's tools");
+
+    connector.abort();
+    let _ = connector.await;
+    kernel.shutdown();
+}
+
+/// The other half of #8864's lock change: different servers no longer serialise, so the "is it already connected" check has to be repeated *under* the per-server lock.
+/// Without that re-check both walks pass the pre-pass, both dial, and the same server ends up with two published connections.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_concurrent_boot_walks_publish_one_connection_per_server() {
+    use librefang_types::config::{HttpCompatToolConfig, McpServerConfigEntry, McpTransportEntry};
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let backend = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_millis(100)))
+        .mount(&backend)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = KernelConfig {
+        home_dir: tmp.path().to_path_buf(),
+        data_dir: tmp.path().join("data"),
+        ..KernelConfig::default()
+    };
+    config.mcp_servers.push(McpServerConfigEntry {
+        name: "one-server-two-walks".to_string(),
+        template_id: None,
+        transport: Some(McpTransportEntry::HttpCompat {
+            base_url: backend.uri(),
+            headers: Vec::new(),
+            tools: vec![HttpCompatToolConfig {
+                name: "probe".to_string(),
+                path: "/probe".to_string(),
+                ..Default::default()
+            }],
+        }),
+        timeout_secs: 5,
+        env: Vec::new(),
+        headers: Vec::new(),
+        oauth: None,
+        taint_scanning: true,
+        taint_policy: None,
+    });
+
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("boot"));
+    tokio::join!(kernel.connect_mcp_servers(), kernel.connect_mcp_servers());
+
+    assert_eq!(
+        kernel.mcp.mcp_connections.lock().await.len(),
+        1,
+        "two walks of the same server must publish one connection"
+    );
+    assert_eq!(
+        backend
+            .received_requests()
+            .await
+            .expect("recorded requests")
+            .len(),
+        1,
+        "the second walk has to notice under the server lock that the first one already dialled it"
+    );
+    kernel.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn disconnect_waits_for_inflight_mcp_connection_before_removing_it() {
     use librefang_types::config::{HttpCompatToolConfig, McpServerConfigEntry, McpTransportEntry};
@@ -7995,7 +8165,8 @@ async fn config_hot_reload_waits_for_inflight_mcp_auth_result_before_resetting_s
     kernel.set_self_handle();
     std::fs::write(tmp.path().join("config.toml"), changed_toml).expect("write changed config");
 
-    let connection_op = kernel.mcp.mcp_connection_ops.lock().await;
+    // The write side of the barrier #8864 put in place of the old global connect mutex.
+    let connection_op = kernel.mcp.mcp_connect_barrier.write().await;
     let mut reload_task = {
         let kernel = Arc::clone(&kernel);
         tokio::spawn(async move { kernel.reload_config().await })
