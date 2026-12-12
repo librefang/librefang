@@ -390,6 +390,12 @@ impl LibreFangKernel {
             // rather than guess a recipient.
             if entry.chat_id.as_deref().is_none_or(str::is_empty) {
                 if let Some(kernel_arc) = self.self_handle.get().and_then(|w| w.upgrade()) {
+                    // First statement of the branch, before the destination lookup
+                    // and the formatting: the drain runs on another thread and only
+                    // needs to know that this completion is spoken for here, so every
+                    // instruction between the queue insert and this mark is a window
+                    // where it would publish the same marker again.
+                    self.events.mark_completion_published(task_id);
                     if let Some(chat_id) =
                         kernel_arc.resolve_agent_default_conversation(entry.agent_id)
                     {
@@ -401,14 +407,11 @@ impl LibreFangKernel {
                         // channel key alone cannot name the agent's own bot when
                         // the daemon runs several adapters of one type.
                         let source = format!("task {task_id}");
-                        // The mark goes down before the send, not after it.
-                        // A turn can end — and its drain read the queue — while this send is still in flight, since a sidecar can take seconds to answer; a mark placed afterwards would let that drain publish the same marker a second time.
-                        // A send that fails puts the mark back, so the drain can still take it.
-                        self.events.mark_completion_published(task_id);
                         let published = kernel_arc
                             .forward_and_record(entry.agent_id, &chat_id, &body, None, &source)
                             .await;
-                        if !matches!(&published, Ok(true)) {
+                        let delivered = matches!(&published, Ok(true));
+                        if !delivered {
                             self.events.unmark_completion_published(&task_id);
                         }
                         let _ = published.map_err(|e| {
@@ -420,6 +423,31 @@ impl LibreFangKernel {
                                  home conversation (mid-turn path)"
                             );
                         });
+                        if !delivered {
+                            // Nothing reached the operator. The drain cannot take
+                            // this completion either — it consumed the mark, or it
+                            // will, and it runs at most once — so the result would
+                            // reach nobody. The wake-idle turn at least generates an
+                            // answer, and its forward is guarded like any other.
+                            if !self.spawn_wake_idle_turn(
+                                entry.agent_id,
+                                entry.session_id,
+                                &event,
+                                entry.chat_id.clone(),
+                                entry.account_id.clone(),
+                            ) {
+                                tracing::warn!(
+                                    task_id = %task_id,
+                                    reason = "wake_idle_not_spawned",
+                                    "Async task: publication failed and the wake-idle turn could not be spawned; the completion reached nobody"
+                                );
+                            }
+                        }
+                    } else {
+                        // No configured conversation to publish into: put the mark
+                        // back so nothing suppresses the completion on account of a
+                        // branch that had nowhere to send.
+                        self.events.unmark_completion_published(&task_id);
                     }
                 }
             }

@@ -26920,6 +26920,7 @@ async fn a_stalled_publication_record_neither_parks_the_caller_nor_records() {
 
     kernel.shutdown();
 }
+
 /// A response the session does not hold is not published, even when the destination is the right conversation.
 ///
 /// This is the negative half of the read-back: the positive half alone left "publish anyway when the check fails" indistinguishable from "refuse", since the check was never observed returning `false`.
@@ -27115,12 +27116,16 @@ async fn the_publication_record_lands_after_the_turn_that_holds_the_lock() {
             .is_none(),
         "no record while another turn holds the agent lock"
     );
-    assert_eq!(
-        primary_sent.lock().unwrap().len(),
-        1,
-        "the delivery itself already happened: {:?}",
-        primary_sent.lock().unwrap()
-    );
+    {
+        // Scoped rather than dropped by hand: the lint cannot see an explicit
+        // `drop`, and the next statement awaits.
+        let sent = primary_sent.lock().unwrap();
+        assert_eq!(
+            sent.len(),
+            1,
+            "the delivery itself already happened: {sent:?}"
+        );
+    }
 
     // A production ceiling outlives the turn, so the same call with the real
     // budget records once the turn releases the lock.
@@ -27430,7 +27435,12 @@ async fn a_turn_ending_mid_send_does_not_republish_the_marker() {
                 .expect("complete async task")
         })
     };
-    let entered_gate = entered.acquire().await.expect("the send is in flight");
+    // Bounded: if the completion never reaches the adapter, the test has to fail
+    // rather than wait on a permit that will not come.
+    let entered_gate = tokio::time::timeout(std::time::Duration::from_secs(10), entered.acquire())
+        .await
+        .expect("the adapter must see the send")
+        .expect("the send is in flight");
     entered_gate.forget();
 
     // The turn ends while that send is still in flight; its drain sees the same
@@ -27481,6 +27491,175 @@ async fn a_turn_ending_mid_send_does_not_republish_the_marker() {
          mid-send: {got:?}"
     );
 
+    kernel.shutdown();
+}
+
+/// A publication that fails does not swallow the completion: the wake-idle turn runs instead.
+///
+/// The drain cannot pick it up — it consumes the mark, and it runs at most once per turn — so without this fallback the result would reach nobody: the human gets no marker, and no turn is ever woken to produce an answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_publication_falls_back_to_a_wake_idle_turn() {
+    use librefang_channels::types::ChannelMessage;
+    use librefang_types::config::SidecarChannelConfig;
+    use librefang_types::task::{TaskKind, TaskStatus};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    struct FailingAdapter {
+        attempts: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl ChannelAdapter for FailingAdapter {
+        fn name(&self) -> &str {
+            "tg-primary"
+        }
+
+        fn channel_type(&self) -> ChannelType {
+            ChannelType::Custom("telegram".to_string())
+        }
+
+        fn account_id(&self) -> Option<&str> {
+            Some("tg-primary")
+        }
+
+        async fn start(
+            &self,
+        ) -> Result<
+            Pin<Box<dyn futures::Stream<Item = ChannelMessage> + Send>>,
+            Box<dyn std::error::Error + Send + Sync>,
+        > {
+            Ok(Box::pin(stream::empty()))
+        }
+
+        async fn send(
+            &self,
+            _user: &ChannelUser,
+            _content: ChannelContent,
+        ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            Err("transport is down".into())
+        }
+
+        async fn stop(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            Ok(())
+        }
+    }
+
+    let backend = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "message": {"content": "answer from the wake-idle turn"},
+                    "done": true,
+                    "done_reason": "stop",
+                })
+            ),
+            "application/json",
+        ))
+        .mount(&backend)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-failed-publish");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "failing-agent",
+                "default_conversation": "ops-room",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let adapter = Arc::new(FailingAdapter {
+        attempts: attempts.clone(),
+    });
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), adapter.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), adapter);
+
+    let mut manifest = test_manifest("failing-agent", "failing", vec![]);
+    manifest.model.provider = "ollama".to_string();
+    manifest.model.model = "llama3.2".to_string();
+    manifest.model.base_url = Some(backend.uri());
+    let agent = kernel.spawn_agent(manifest).expect("spawn agent");
+
+    // A live receiver selects the mid-turn branch, whose publication this test breaks.
+    let session = SessionId::new();
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    kernel.injection_senders_ref().insert((agent, session), tx);
+    let task = kernel.register_async_task(
+        agent,
+        session,
+        TaskKind::Delegation {
+            agent_id: agent,
+            prompt_hash: "failed-publish".to_string(),
+        },
+        None,
+    );
+    let delivered = kernel
+        .complete_async_task(
+            task.id,
+            TaskStatus::Completed(serde_json::json!({"result": "late"})),
+        )
+        .await
+        .expect("complete async task");
+    assert!(delivered, "the completion itself is still delivered");
+
+    // The publication was attempted and failed; the wake-idle turn is the fallback.
+    let answered = |kernel: &Arc<LibreFangKernel>| {
+        kernel
+            .memory
+            .substrate
+            .get_session(session)
+            .ok()
+            .flatten()
+            .is_some_and(|s| {
+                s.messages.iter().any(|m| {
+                    m.content
+                        .text_content()
+                        .contains("answer from the wake-idle turn")
+                })
+            })
+    };
+    let mut waited = 0;
+    while !answered(&kernel) && waited < 100 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
+    assert!(
+        attempts.load(Ordering::SeqCst) >= 1,
+        "the publication must have been attempted"
+    );
+    assert!(
+        answered(&kernel),
+        "a failed publication must wake the agent, or the completion reaches nobody"
+    );
+
+    // The channel has to be gone before the kernel shuts down; the wake-idle turn
+    // above is fire-and-forget by design.
+    kernel.teardown_injection_channel(agent, session);
     kernel.shutdown();
 }
 

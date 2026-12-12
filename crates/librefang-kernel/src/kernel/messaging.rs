@@ -660,7 +660,6 @@ impl LibreFangKernel {
     }
 
     /// [`Self::forward_and_record`] with the record ceiling injected, so a test can exercise "the lock is busy longer than the budget" without spending the production ceiling on it.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn forward_and_record_within(
         &self,
         record_budget: std::time::Duration,
