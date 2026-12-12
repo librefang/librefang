@@ -134,6 +134,44 @@ of being merged into `delivery_targets`: legacy single-destination jobs keep
 their existing semantics (the dispatcher's `cron_deliver_response` path) and
 new fan-out targets are layered on top without any migration required.
 
+### Conversation history
+
+A successful `channel` delivery also leaves a record in the target
+conversation's own session — the session the next inbound message in that chat
+is dispatched into. The next agent turn therefore knows what the job published
+from that conversation, instead of seeing a transcript that stops at the last
+human message.
+
+- The record is written **after** the send succeeded. A failed send, a
+timed-out target, an `email` / `webhook` / `local_file` target, and a
+  `[SILENT]` run record nothing.
+- It carries the same `{"mirror_from": …, "body": …}` envelope that the
+  `channel_send` tool writes for an outbound message, with the same attribution
+  (`mirror_from` is the agent that produced the text, not the chat's owner), so
+  both writers describe one publication the same way.
+- If the job already published the identical text through `channel_send` just
+  before, it is not recorded twice — the transcript keeps one entry for one
+  message the human saw. A real turn in that chat in between makes an identical
+  text a new publication again.
+- Two `channel` targets that address the same chat record once. The sends
+  themselves are unchanged: a duplicated target still delivers twice.
+- A target addressed by sidecar instance name resolves to the channel type, so
+  the record lands in the same session as the conversation itself.
+
+Recording is best-effort: if it fails, the failure is logged and the message
+still counts as delivered.
+
+### Empty output
+
+A fire that produces no output publishes nothing: no `delivery`, no
+`delivery_targets` entry, and no record. Earlier releases substituted a
+`(cron heartbeat: empty output)` marker so liveness-style jobs kept firing; that
+marker is gone, because once deliveries are part of a chat's history it reads as
+something the agent said. For machine liveness use a `webhook` or `local_file`
+target; for a job that deliberately has nothing to say, use `[SILENT]`. Empty
+fires stay visible in the logs (`Cron fan-out: job produced no output …`) and in
+the job's run history.
+
 ---
 
 ## SSRF Protection on Webhooks
