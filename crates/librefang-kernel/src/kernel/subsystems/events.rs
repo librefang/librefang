@@ -109,7 +109,9 @@ pub struct EventSubsystem {
 }
 
 /// How long a published-completion mark is kept, bounding the map above.
-const PUBLISHED_COMPLETION_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+///
+/// This has to outlive the turn that published it, because the mark is only consulted when that turn ends: an hour is far above any plausible turn, and a shorter value would let a long streamed answer end with the drain republishing a marker the human already has.
+const PUBLISHED_COMPLETION_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
 
 impl EventSubsystem {
     pub(crate) fn new() -> Self {
@@ -137,6 +139,13 @@ impl EventSubsystem {
     /// Whether `id`'s marker was already published — consuming the mark.
     pub(crate) fn take_completion_published(&self, id: &TaskId) -> bool {
         self.published_completions.lock().remove(id).is_some()
+    }
+
+    /// Drop `id`'s mark, after a publication that was marked up front failed.
+    ///
+    /// The mark goes down **before** the send, so a turn ending during that send cannot republish the same marker; a send that then fails has to put the mark back or the completion would be suppressed without ever reaching anyone.
+    pub(crate) fn unmark_completion_published(&self, id: &TaskId) {
+        self.published_completions.lock().remove(id);
     }
 }
 

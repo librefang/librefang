@@ -648,6 +648,28 @@ impl LibreFangKernel {
         account_id: Option<&str>,
         source: &str,
     ) -> KernelResult<bool> {
+        self.forward_and_record_within(
+            RECORD_WAIT_CEILING,
+            agent_id,
+            chat_id,
+            body,
+            account_id,
+            source,
+        )
+        .await
+    }
+
+    /// [`Self::forward_and_record`] with the record ceiling injected, so a test can exercise "the lock is busy longer than the budget" without spending the production ceiling on it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn forward_and_record_within(
+        &self,
+        record_budget: std::time::Duration,
+        agent_id: AgentId,
+        chat_id: &str,
+        body: &str,
+        account_id: Option<&str>,
+        source: &str,
+    ) -> KernelResult<bool> {
         let Some(destination) = self.resolve_forward_destination(agent_id, chat_id, account_id)
         else {
             tracing::warn!(
@@ -659,6 +681,26 @@ impl LibreFangKernel {
             );
             return Ok(false);
         };
+        // No owner means no session to record into, and on this path the record *is* the only copy of the event — a delivery here would be exactly the "delivered, not recorded" shape this change exists to remove.
+        // Checked before the send, so the refusal costs nothing and leaves nothing behind.
+        if self
+            .resolve_channel_owner(
+                &destination.channel,
+                &destination.chat_id,
+                Some(destination.instance.as_str()),
+            )
+            .is_none()
+        {
+            tracing::warn!(
+                agent = %agent_id,
+                chat_id,
+                source,
+                channel = %destination.channel,
+                reason = "no_owner_for_publication",
+                "completion forward: no agent owns this conversation, so there is no session to record the publication in; nothing sent"
+            );
+            return Ok(false);
+        }
         self.send_forward(&destination, body).await?;
         let Some(kernel) = self.self_handle.get().and_then(|weak| weak.upgrade()) else {
             // No handle means no task to record in, and waiting here is the failure this function exists to avoid.
@@ -675,13 +717,7 @@ impl LibreFangKernel {
         let source = source.to_string();
         tokio::spawn(async move {
             kernel
-                .record_publication_within(
-                    FORWARD_RECORD_TIMEOUT,
-                    &destination,
-                    agent_id,
-                    &body,
-                    &source,
-                )
+                .record_publication_within(record_budget, &destination, agent_id, &body, &source)
                 .await;
         });
         Ok(true)
@@ -764,9 +800,22 @@ impl LibreFangKernel {
     pub(crate) async fn settle_unconsumed_completions(
         &self,
         agent_id: AgentId,
+        session_id: SessionId,
         injection_rx: &Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<AgentLoopSignal>>>,
         sender_context: Option<&SenderContext>,
     ) {
+        // Load-bearing ordering, so a revert of it fails loudly in tests rather
+        // than in production: this runs after the teardown, and a sender still in
+        // the map would let `try_send` accept a signal that the teardown discards.
+        // A concurrent turn for the same key cannot race it — that turn waits on
+        // the session lock this one still holds.
+        debug_assert!(
+            !self
+                .events
+                .injection_senders
+                .contains_key(&(agent_id, session_id)),
+            "the injection channel must be torn down before the drain reads it"
+        );
         let pending: Vec<librefang_types::task::TaskCompletionEvent> = {
             let mut rx = injection_rx.lock().await;
             let mut pending = Vec::new();
@@ -818,18 +867,39 @@ impl LibreFangKernel {
                 continue;
             };
             let source = format!("drained task {task_id}");
-            if let Err(e) = self
-                .forward_and_record(agent_id, &chat_id, &body, account_id, &source)
-                .await
-            {
+            let account_id = account_id.map(str::to_string);
+            // Published from its own task, and the reason is a deadlock rather than
+            // latency: both drains run on the turn's task while it still holds
+            // `agent_msg_locks[agent]`, so calling the recorder inline here would
+            // park the task on a lock it is holding itself.
+            // Detaching also keeps an unresponsive adapter from holding the turn
+            // exit open for N × its send timeout.
+            // The record is detached one level further, inside `forward_and_record`.
+            // The cost is fire-and-forget: `shutdown()` is synchronous and does not
+            // track these tasks, and N publications to one chat are not ordered.
+            let Some(kernel) = self.self_handle.get().and_then(|weak| weak.upgrade()) else {
                 tracing::warn!(
                     agent = %agent_id,
                     task_id = %task_id,
-                    chat_id,
-                    error = %e,
-                    "draining an unread task completion: the forward failed"
+                    reason = "kernel_handle_missing",
+                    "agent loop finished with an unread task completion and no kernel handle to publish it"
                 );
-            }
+                continue;
+            };
+            tokio::spawn(async move {
+                if let Err(e) = kernel
+                    .forward_and_record(agent_id, &chat_id, &body, account_id.as_deref(), &source)
+                    .await
+                {
+                    tracing::warn!(
+                        agent = %agent_id,
+                        task_id = %task_id,
+                        chat_id,
+                        error = %e,
+                        "draining an unread task completion: the forward failed"
+                    );
+                }
+            });
         }
     }
 
@@ -849,8 +919,10 @@ impl LibreFangKernel {
     ) -> bool {
         // Clamped the way the canonical-memory append clamps it: the loop reports
         // the start it wrote from, but pruning and fold rewrites move
-        // `session.messages` afterwards, and an anchor left past the end would
-        // refuse a response that is in fact recorded.
+        // `session.messages` afterwards.
+        // A stale anchor still ends in a refusal — an empty window matches nothing —
+        // so the clamp buys the absence of a slice panic, not a delivery; the
+        // warning at the call site is what makes that refusal visible.
         let new_messages_start = new_messages_start.min(messages.len());
         let this_turn = &messages[new_messages_start..];
         let tail: Vec<&Message> = this_turn
@@ -942,11 +1014,12 @@ pub(crate) struct SavedResponse<'a> {
 /// The iteration cap puts the cut-off notice last and the prose one step back, with a `user` tool-results message in between; five is more than any exit needs, and the `new_messages_start` anchor keeps the window away from earlier turns.
 const DELIVERY_TAIL_WINDOW: usize = 5;
 
-/// Wall-clock budget for the publication record that follows a successful send.
+/// Ceiling on how long the **detached** publication record may wait.
 ///
-/// Deliberately the same magnitude as `cron_delivery::RECORD_TIMEOUT_SECS`, which bounds the identical recorder on the cron path: the work is one session read plus one session write, and a record that does not finish must read as "delivered, not recorded", never as "not delivered".
-/// The constant is repeated rather than imported because that one is private to the cron engine.
-const FORWARD_RECORD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// This is not an estimate of the work: the recorder begins by taking `agent_msg_locks[owner]`, and on the mid-turn path that lock belongs to the turn that just published — a REST- or dashboard-started turn holds it for the whole remainder of the turn.
+/// So the wait means "record once that turn releases the lock", and the ceiling is set to an hour for that reason: it matches `PUBLISHED_COMPLETION_TTL`, and no turn of that length can be queued against the same agent, so waiting cannot starve a later publication of the same agent.
+/// It stays finite because the alternative is a task parked forever on a lock nobody will release, in which case a warning is the honest outcome.
+pub(crate) const RECORD_WAIT_CEILING: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// An agent's home sidecar channel: the turn context plus the instance identity.
 ///
@@ -4050,7 +4123,12 @@ impl LibreFangKernel {
                 // A sender still registered while the drain reads would accept one more signal that the teardown then discards.
                 if let Some(rx) = injection_rx.as_ref() {
                     kernel_clone
-                        .settle_unconsumed_completions(agent_id, rx, turn_conversation.as_ref())
+                        .settle_unconsumed_completions(
+                            agent_id,
+                            effective_session_id,
+                            rx,
+                            turn_conversation.as_ref(),
+                        )
                         .await;
                 }
             }

@@ -401,13 +401,15 @@ impl LibreFangKernel {
                         // channel key alone cannot name the agent's own bot when
                         // the daemon runs several adapters of one type.
                         let source = format!("task {task_id}");
+                        // The mark goes down before the send, not after it.
+                        // A turn can end — and its drain read the queue — while this send is still in flight, since a sidecar can take seconds to answer; a mark placed afterwards would let that drain publish the same marker a second time.
+                        // A send that fails puts the mark back, so the drain can still take it.
+                        self.events.mark_completion_published(task_id);
                         let published = kernel_arc
                             .forward_and_record(entry.agent_id, &chat_id, &body, None, &source)
                             .await;
-                        // The turn-exit drain publishes what the loop never read, which on this path is a subset of what was just published.
-                        // Mark it, so the human does not get the same marker twice.
-                        if matches!(&published, Ok(true)) {
-                            self.events.mark_completion_published(task_id);
+                        if !matches!(&published, Ok(true)) {
+                            self.events.unmark_completion_published(&task_id);
                         }
                         let _ = published.map_err(|e| {
                             tracing::warn!(
