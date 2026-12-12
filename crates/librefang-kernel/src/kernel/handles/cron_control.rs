@@ -78,11 +78,18 @@ impl kernel_handle::CronControl for LibreFangKernel {
             action,
             delivery,
             delivery_targets,
-            peer_id: job_json["peer_id"].as_str().map(|s| s.to_string()),
+            // The memory owner the job's fires run under (`SenderContext.user_id`).
+            // Read from `job_json` because this handler does not see the turn: `tool_cron_create` replaces whatever the model put here with the turn's authenticated `sender_id` and removes the key when the turn has none, while `tool_schedule_create` only fills it in when the model left it out — so the value reaching this line is either the runtime layer's answer or a deliberate one from an authenticated REST caller, which is also how `POST /api/schedules` accepts it (#8711).
+            // An empty string is dropped rather than stored: it would fire as an owner whose name is nothing, and `peer_scoped_key` rejects an empty peer as ambiguous with global scope, so the row would land unowned with no diagnostic.
+            peer_id: job_json["peer_id"]
+                .as_str()
+                .filter(|pid| !pid.is_empty())
+                .map(str::to_string),
             // #7744: the principal the creating turn acted for. Note it is
             // read from the typed parameter and never from `job_json`, which
-            // is the model's own input — the same reason `peer_id` above is
-            // overwritten by the caller rather than trusted.
+            // is the model's own input — `peer_id` above is a routing key the
+            // runtime layer settles, `owner` is a principal nothing
+            // downstream may take from an untyped string.
             owner,
             session_mode,
             enabled: true,

@@ -8518,6 +8518,30 @@ async fn test_cron_create_preserves_peer_id() {
         "peer_id should be null when not provided"
     );
 
+    // An empty string is not an owner either: it has to reach the fire as `None` rather than as a peer whose name is nothing (#8711 review).
+    let job_empty_peer = serde_json::json!({
+        "name": "empty-peer-id",
+        "peer_id": "",
+        "schedule": { "kind": "cron", "expr": "0 * * * *" },
+        "action": { "kind": "agent_turn", "message": "ping" },
+    });
+    kernel
+        .cron_create(&agent_id, job_empty_peer, None)
+        .await
+        .expect("cron_create with an empty peer_id should succeed");
+    let jobs3 = kernel
+        .cron_list(&agent_id)
+        .await
+        .expect("cron_list should succeed");
+    let job3 = jobs3
+        .iter()
+        .find(|j| j["name"].as_str() == Some("empty-peer-id"))
+        .expect("third job should appear in list");
+    assert!(
+        job3["peer_id"].is_null(),
+        "an empty peer_id must be dropped, not stored as an owner"
+    );
+
     kernel.shutdown();
 }
 
