@@ -1,4 +1,4 @@
 Record a cron job's declared delivery in the target conversation's session, so the next turn in that chat knows what the job published.
 `delivery = { kind = "channel", … }` and every `channel` entry in `delivery_targets` sent the text and left the transcript untouched, so an agent reading the chat saw a conversation that stopped at the last human message and could not tell whether — or what — the scheduler had said in it.
 The record now carries the same `{"mirror_from": …}` envelope the `channel_send` tool already writes for an outbound message, is written only after the send succeeded (a failed target, an `email` / `webhook` / `local_file` target and a `[SILENT]` run record nothing), is deduplicated against an identical mirror already in the session's tail, and can never turn a delivered message into a failed delivery.
-It takes the agent-then-session lock order, so a turn running with a `session_id_override` cannot overwrite the record with its final `save_session` (@nevgenov)
+It takes the agent-then-session lock order, so a turn running with a `session_id_override` cannot overwrite the record with its final `save_session` (#8870) (@nevgenov)
