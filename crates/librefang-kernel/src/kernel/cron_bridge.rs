@@ -456,7 +456,9 @@ fn remaining_until(deadline: tokio::time::Instant) -> std::time::Duration {
 
 /// Deliver a cron job's agent response to the configured delivery target.
 ///
-/// A successful `Channel` send (configured pair or remembered last channel) is then recorded in that chat's session via `recorder`, within `budget` — the remainder of the fire's record deadline, so that a job with both wings cannot spend it twice.
+/// A successful `Channel` send (configured pair or remembered last channel) is then recorded in that chat's session via `recorder`, within `budget`.
+/// Returns the record deadline it created — or `None` when it had nothing to record — so the fan-out wing can spend the remainder of the same budget instead of starting a second one.
+/// The deadline starts at the first record attempt, not at the caller's entry: a slow send must not spend the budget meant for waiting on a busy chat.
 /// Order matters: the record describes what the human actually received, so it follows the send and never runs when the send failed.
 pub(super) async fn cron_deliver_response(
     kernel: &LibreFangKernel,
@@ -465,15 +467,19 @@ pub(super) async fn cron_deliver_response(
     delivery: &librefang_types::scheduler::CronDelivery,
     recorder: &dyn crate::cron_delivery::CronDeliveryRecorder,
     budget: std::time::Duration,
-) {
+) -> Option<tokio::time::Instant> {
     use librefang_types::scheduler::CronDelivery;
 
     if response.is_empty() {
-        return;
+        return None;
     }
 
+    // Created at the first record attempt, not here: a slow send must not spend
+    // the budget meant for waiting on a busy chat.
+    let mut record_deadline: Option<tokio::time::Instant> = None;
+
     match delivery {
-        CronDelivery::None => {}
+        CronDelivery::None => return None,
         CronDelivery::Channel { channel, to } => {
             tracing::debug!(channel = %channel, to = %to, "Cron: delivering to channel");
             // Persist as last channel for this agent (survives restarts)
@@ -487,7 +493,18 @@ pub(super) async fn cron_deliver_response(
                 .send_channel_message(channel, to, response, None, None)
                 .await
             {
-                Ok(_) => record_legacy_publication(recorder, channel, to, response, budget).await,
+                Ok(_) => {
+                    let deadline = *record_deadline
+                        .get_or_insert_with(|| tokio::time::Instant::now() + budget);
+                    record_legacy_publication(
+                        recorder,
+                        channel,
+                        to,
+                        response,
+                        remaining_until(deadline),
+                    )
+                    .await;
+                }
                 Err(e) => {
                     tracing::warn!(channel = %channel, to = %to, error = %e, "Cron channel delivery failed");
                 }
@@ -505,8 +522,16 @@ pub(super) async fn cron_deliver_response(
                     .await
                 {
                     Ok(_) => {
-                        record_legacy_publication(recorder, &channel, &recipient, response, budget)
-                            .await
+                        let deadline = *record_deadline
+                            .get_or_insert_with(|| tokio::time::Instant::now() + budget);
+                        record_legacy_publication(
+                            recorder,
+                            &channel,
+                            &recipient,
+                            response,
+                            remaining_until(deadline),
+                        )
+                        .await;
                     }
                     Err(e) => {
                         tracing::warn!(channel = %channel, recipient = %recipient, error = %e, "Cron last_channel delivery failed");
@@ -534,6 +559,11 @@ pub(super) async fn cron_deliver_response(
             }
         }
     }
+
+    // `record_deadline` is `None` when this fire had no record to attempt: the
+    // caller then starts the budget for the fan-out wing instead of handing it an
+    // already-running one.
+    record_deadline
 }
 
 // ---------------------------------------------------------------------------

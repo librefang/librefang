@@ -25801,3 +25801,113 @@ fn a_busy_chat_costs_one_record_budget_per_fire() {
         "both wings must share one record budget, took {elapsed:?}"
     );
 }
+
+/// A slow send must not spend the budget meant for waiting on a busy chat.
+///
+/// The fire-wide record deadline is created by the first wing that actually
+/// records, not when the delivery starts, so a 50-second legacy send leaves the
+/// full record budget rather than ten seconds of it.
+#[test]
+fn a_slow_legacy_send_does_not_spend_the_record_budget() {
+    use librefang_channels::types::{ChannelAdapter, ChannelContent, ChannelUser};
+    use librefang_types::scheduler::CronDelivery;
+
+    /// Adapter whose transport takes `delay` to accept a message.
+    struct SlowAdapter {
+        name: String,
+        channel_type: ChannelType,
+        delay: std::time::Duration,
+    }
+
+    #[async_trait]
+    impl ChannelAdapter for SlowAdapter {
+        fn name(&self) -> &str {
+            &self.name
+        }
+
+        fn channel_type(&self) -> ChannelType {
+            self.channel_type.clone()
+        }
+
+        async fn start(
+            &self,
+        ) -> Result<
+            Pin<Box<dyn futures::Stream<Item = librefang_channels::types::ChannelMessage> + Send>>,
+            Box<dyn std::error::Error + Send + Sync>,
+        > {
+            Ok(Box::pin(futures::stream::empty()))
+        }
+
+        async fn send(
+            &self,
+            _user: &ChannelUser,
+            _content: ChannelContent,
+        ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            tokio::time::sleep(self.delay).await;
+            Ok(())
+        }
+
+        async fn stop(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            Ok(())
+        }
+    }
+
+    let boot_runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("boot runtime");
+    let (kernel, _tmp) = boot_runtime
+        .block_on(async { boot_with_sidecar("telegram", "telegram", Some("chat-owner")) });
+
+    kernel.mesh.channel_adapters.insert(
+        "telegram".to_string(),
+        Arc::new(SlowAdapter {
+            name: "telegram".to_string(),
+            channel_type: ChannelType::Custom("telegram".to_string()),
+            delay: std::time::Duration::from_secs(50),
+        }),
+    );
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+
+    let paused = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("paused runtime");
+
+    let elapsed = paused.block_on(async {
+        let turn_lock = kernel
+            .agents
+            .agent_msg_locks
+            .entry(owner)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone();
+        let turn_guard = turn_lock.lock_owned().await;
+
+        let started = tokio::time::Instant::now();
+        kernel
+            .clone()
+            .deliver_cron_output(
+                job_agent,
+                "hourly",
+                "text",
+                false,
+                &CronDelivery::Channel {
+                    channel: "telegram".to_string(),
+                    to: "chat-1".to_string(),
+                },
+                &[],
+            )
+            .await;
+        let elapsed = started.elapsed();
+        drop(turn_guard);
+        elapsed
+    });
+
+    assert!(
+        elapsed >= std::time::Duration::from_secs(100),
+        "a 50 s send plus a 60 s record budget is ~110 s; {elapsed:?} means the send ate the budget"
+    );
+}

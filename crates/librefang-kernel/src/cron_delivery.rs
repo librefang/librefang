@@ -46,8 +46,8 @@ pub(crate) fn record_budget() -> Duration {
 
 /// Record one publication, giving up after `budget`. Returns `false` on timeout.
 ///
-/// One implementation for both wings: the fan-out engine passes the remainder of its pass deadline, the legacy single-destination wing passes [`record_budget`].
-/// `false` means "not recorded" — never an error, because the message itself is already out.
+/// One implementation for both wings: each passes whatever is left of the fire's record deadline, so the two wings spend one budget between them rather than one each.
+/// `false` means "not recorded" — never an error, because the message itself is already out, and a spent budget is decided here rather than left to whether `timeout(0, …)` happens to see the first poll, so both wings agree that an expired budget records nothing.
 pub(crate) async fn record_with_budget(
     recorder: &dyn CronDeliveryRecorder,
     channel_type: &str,
@@ -56,6 +56,9 @@ pub(crate) async fn record_with_budget(
     body: &str,
     budget: Duration,
 ) -> bool {
+    if budget.is_zero() {
+        return false;
+    }
     tokio::time::timeout(
         budget,
         recorder.record_publication(channel_type, recipient, account_id, body),
@@ -1209,6 +1212,30 @@ mod tests {
         assert_eq!(sender.calls().len(), 3, "sends are unchanged");
         let recipients: Vec<String> = recorder.calls().into_iter().map(|c| c.1).collect();
         assert_eq!(recipients, vec!["chat-1".to_string(), "chat-2".to_string()]);
+    }
+
+    /// An expired budget records nothing, and says so the same way on both
+    /// wings: leaving it to `timeout(0, …)` would depend on whether the first
+    /// poll of the recorder happened to be ready.
+    #[tokio::test]
+    async fn an_expired_budget_attempts_no_record() {
+        let recorder = RecordingRecorder::new();
+        assert!(
+            !record_with_budget(
+                &*recorder,
+                "telegram",
+                "chat-1",
+                None,
+                "text",
+                Duration::ZERO,
+            )
+            .await
+        );
+        assert_eq!(
+            recorder.started(),
+            0,
+            "a spent budget must not start a record at all"
+        );
     }
 
     /// The budget covers the whole record pass, not one target: three busy
