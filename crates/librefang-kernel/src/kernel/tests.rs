@@ -4164,8 +4164,12 @@ async fn forward_resolves_the_reported_account_alias() {
         .expect("spawn agent");
 
     // Exercised through the forward's own address resolution, which is the path
-    // that has to accept the alias — the mid-turn branch no longer publishes, and
-    // the wake-idle branch runs a full turn.
+    // that has to accept the alias. Deliberately not through `complete_async_task`:
+    // the mid-turn branch publishes nothing (the loop's own marker is the agent's
+    // signal), so an end-to-end assertion there would be green over a path that
+    // sends nothing. The account-carrying end-to-end path is the wake-idle turn —
+    // `wake_idle_forward_uses_the_account_the_task_came_from` — and the drain's,
+    // `an_unread_completion_is_published_at_turn_end`.
     let published = kernel
         .forward_and_record(agent, "chat-42", "alias answer", Some("bot-42"), "test")
         .await
@@ -4267,7 +4271,8 @@ async fn ambiguous_recorded_account_falls_back_instead_of_guessing() {
         .expect("spawn agent");
 
     // Driven through the forward's address resolution, which is where the account
-    // is looked up: no turn is needed to decide which adapter a delivery uses.
+    // is looked up: no turn is needed to decide which adapter a delivery uses, and
+    // the mid-turn branch publishes nothing to drive it through.
     let published = kernel
         .forward_and_record(agent, "chat-8", "ambiguous answer", Some("bot-42"), "test")
         .await
