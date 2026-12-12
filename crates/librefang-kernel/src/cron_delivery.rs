@@ -31,42 +31,6 @@ const WEBHOOK_TIMEOUT_SECS: u64 = 30;
 /// long any single target can stall the overall fan-out.
 const PER_TARGET_TIMEOUT_SECS: u64 = 60;
 
-/// Wall clock the delivery path will spend on the *publication record* before giving it up, for the whole pass rather than per target.
-///
-/// The record's cost is waiting for the locks of a turn that is in flight on the same agent or session, and no constant bounds such a turn: `message_timeout_secs` is an inactivity timeout for CLI drivers, the HTTP drivers bound one request each, and a turn is many requests plus tools.
-/// So this is not derived from any turn bound, because there is none to derive from.
-/// It is a deliberate cap on how long a fire — and an HTTP caller of `/api/schedules/{id}/run` — will wait for a busy chat, after which the publication is simply not recorded and a `warn!` names it.
-/// That trade is the whole design: the message reached the human, the record is an annotation, and an annotation must not hold a scheduler lane for minutes.
-const RECORD_BUDGET_SECS: u64 = 60;
-
-/// The budget for one record pass, see [`RECORD_BUDGET_SECS`].
-pub(crate) fn record_budget() -> Duration {
-    Duration::from_secs(RECORD_BUDGET_SECS)
-}
-
-/// Record one publication, giving up after `budget`. Returns `false` on timeout.
-///
-/// One implementation for both wings: each passes whatever is left of the fire's record deadline, so the two wings spend one budget between them rather than one each.
-/// `false` means "not recorded" — never an error, because the message itself is already out, and a spent budget is decided here rather than left to whether `timeout(0, …)` happens to see the first poll, so both wings agree that an expired budget records nothing.
-pub(crate) async fn record_with_budget(
-    recorder: &dyn CronDeliveryRecorder,
-    channel_type: &str,
-    recipient: &str,
-    account_id: Option<&str>,
-    body: &str,
-    budget: Duration,
-) -> bool {
-    if budget.is_zero() {
-        return false;
-    }
-    tokio::time::timeout(
-        budget,
-        recorder.record_publication(channel_type, recipient, account_id, body),
-    )
-    .await
-    .is_ok()
-}
-
 /// Per-target delivery outcome returned by [`CronDeliveryEngine::deliver`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeliveryResult {
@@ -133,6 +97,7 @@ pub trait CronDeliveryRecorder: Send + Sync {
     /// `channel_type` is the adapter key the send used (`"telegram"`, or a sidecar instance name such as `"bot-a"`); `account_id` the account it went out through; `body` is the exact text handed to [`CronChannelSender::send_channel_message`].
     ///
     /// Called only for a `Channel` target whose send returned `Ok`, after the send.
+    /// Implementations must not wait for a conversation that is in use: taking the session locks without blocking is what keeps a fire — and an HTTP caller of a manual run — from parking on a chat with a turn in flight.
     /// Implementations are best-effort: a failure here must never make the caller report the delivery as failed.
     ///
     /// `thread_id` is not a parameter: a thread takes no part in the session scope (same as inbound dispatch), so the record lands in the chat's session and one record covers every topic of that chat.
@@ -163,8 +128,6 @@ pub struct CronDeliveryEngine {
     /// conversation's session. `None` (the historical behaviour, and every
     /// unit test that does not care) leaves delivery byte-identical.
     recorder: Option<Arc<dyn CronDeliveryRecorder>>,
-    /// Wall clock allowed for the record pass of one fire; [`RECORD_BUDGET_SECS`] by default, and the remaining slice of that budget when the caller already spent part of it on the legacy wing or a test shortened it.
-    record_timeout: Duration,
 }
 
 impl CronDeliveryEngine {
@@ -203,7 +166,6 @@ impl CronDeliveryEngine {
             http,
             local_file_root: None,
             recorder: None,
-            record_timeout: Duration::from_secs(RECORD_BUDGET_SECS),
         }
     }
 
@@ -216,14 +178,6 @@ impl CronDeliveryEngine {
     /// mirror (#4824) closed for in-turn sends.
     pub fn with_recorder(mut self, recorder: Arc<dyn CronDeliveryRecorder>) -> Self {
         self.recorder = Some(recorder);
-        self
-    }
-
-    /// Set the record budget for this pass.
-    ///
-    /// The kernel passes what is left of the fire-wide deadline, so a job with both a legacy `[delivery]` and `delivery_targets` spends one budget across the two wings rather than one each; tests shorten it instead of waiting for the real one.
-    pub(crate) fn with_record_budget(mut self, budget: Duration) -> Self {
-        self.record_timeout = budget;
         self
     }
 
@@ -284,8 +238,7 @@ impl CronDeliveryEngine {
         // Third, the sends and their `DeliveryResult`s stay byte-identical: a problem with the record only produces a `warn!`.
         if let Some(recorder) = self.recorder.as_deref() {
             let mut recorded: HashSet<(&str, &str, Option<&str>)> = HashSet::new();
-            let record_deadline = tokio::time::Instant::now() + self.record_timeout;
-            for (attempt, (target, result)) in targets.iter().zip(results.iter()).enumerate() {
+            for (target, result) in targets.iter().zip(results.iter()) {
                 if !result.success {
                     continue;
                 }
@@ -313,37 +266,9 @@ impl CronDeliveryEngine {
                     );
                     continue;
                 }
-                // One deadline for the whole pass, not one per target: N targets must not multiply the time a fire — or an HTTP caller of a manual run — spends waiting for a busy chat.
-                let remaining =
-                    record_deadline.saturating_duration_since(tokio::time::Instant::now());
-                if remaining.is_zero() {
-                    let unrecorded = targets[attempt..]
-                        .iter()
-                        .filter(|target| matches!(target, CronDeliveryTarget::Channel { .. }))
-                        .count();
-                    warn!(
-                        target = %result.target,
-                        unrecorded,
-                        "Cron fan-out: the record budget for this delivery was spent; the remaining conversations are not recorded (the messages themselves were delivered)"
-                    );
-                    break;
-                }
-                if !record_with_budget(
-                    recorder,
-                    channel_type,
-                    recipient,
-                    account_id.as_deref(),
-                    output,
-                    remaining,
-                )
-                .await
-                {
-                    warn!(
-                        target = %result.target,
-                        budget = ?self.record_timeout,
-                        "Cron fan-out: recording the delivery in the conversation session ran out of budget (the message itself was delivered)"
-                    );
-                }
+                recorder
+                    .record_publication(channel_type, recipient, account_id.as_deref(), output)
+                    .await;
             }
         }
 
@@ -1045,37 +970,17 @@ mod tests {
 
     struct RecordingRecorder {
         calls: Mutex<Vec<RecordCall>>,
-        /// When set, the call sleeps this long before being captured — used to
-        /// drive the record timeout without a real wait.
-        delay: Option<Duration>,
-        /// How many calls were started, whether or not they completed: the
-        /// difference between "waited once" and "waited once per target".
-        started: std::sync::atomic::AtomicUsize,
     }
 
     impl RecordingRecorder {
         fn new() -> Arc<Self> {
             Arc::new(Self {
                 calls: Mutex::new(Vec::new()),
-                delay: None,
-                started: std::sync::atomic::AtomicUsize::new(0),
-            })
-        }
-
-        fn slow(delay: Duration) -> Arc<Self> {
-            Arc::new(Self {
-                calls: Mutex::new(Vec::new()),
-                delay: Some(delay),
-                started: std::sync::atomic::AtomicUsize::new(0),
             })
         }
 
         fn calls(&self) -> Vec<RecordCall> {
             self.calls.lock().unwrap().clone()
-        }
-
-        fn started(&self) -> usize {
-            self.started.load(std::sync::atomic::Ordering::SeqCst)
         }
     }
 
@@ -1088,11 +993,6 @@ mod tests {
             account_id: Option<&str>,
             body: &str,
         ) {
-            self.started
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if let Some(delay) = self.delay {
-                tokio::time::sleep(delay).await;
-            }
             self.calls.lock().unwrap().push((
                 channel_type.to_string(),
                 recipient.to_string(),
@@ -1214,55 +1114,6 @@ mod tests {
         assert_eq!(recipients, vec!["chat-1".to_string(), "chat-2".to_string()]);
     }
 
-    /// An expired budget records nothing, and says so the same way on both
-    /// wings: leaving it to `timeout(0, …)` would depend on whether the first
-    /// poll of the recorder happened to be ready.
-    #[tokio::test]
-    async fn an_expired_budget_attempts_no_record() {
-        let recorder = RecordingRecorder::new();
-        assert!(
-            !record_with_budget(
-                &*recorder,
-                "telegram",
-                "chat-1",
-                None,
-                "text",
-                Duration::ZERO,
-            )
-            .await
-        );
-        assert_eq!(
-            recorder.started(),
-            0,
-            "a spent budget must not start a record at all"
-        );
-    }
-
-    /// The budget covers the whole record pass, not one target: three busy
-    /// chats must not cost three budgets inside a scheduler lane.
-    #[tokio::test]
-    async fn record_budget_is_shared_across_the_pass() {
-        let recorder = RecordingRecorder::slow(Duration::from_millis(200));
-        let engine = test_engine(MockSender::new())
-            .with_recorder(recorder.clone())
-            .with_record_budget(Duration::from_millis(30));
-
-        let targets = vec![
-            channel_target("telegram", "chat-1", None, None),
-            channel_target("telegram", "chat-2", None, None),
-            channel_target("telegram", "chat-3", None, None),
-        ];
-        let results = engine.deliver(&targets, "job", "payload").await;
-
-        assert!(results.iter().all(|r| r.success), "{results:?}");
-        assert_eq!(
-            recorder.started(),
-            1,
-            "a per-target budget would start all three records"
-        );
-        assert!(recorder.calls().is_empty());
-    }
-
     /// A thread is not a session boundary, so two targets that differ only by
     /// topic are one publication in the transcript — and one record.
     #[tokio::test]
@@ -1288,33 +1139,6 @@ mod tests {
             1,
             "one chat, one session, one record: {:?}",
             recorder.calls()
-        );
-    }
-
-    /// A record that does not land within its budget is a logging problem, not
-    /// a delivery problem: the message reached the human.
-    #[tokio::test]
-    async fn recorder_timeout_does_not_fail_delivery() {
-        let recorder = RecordingRecorder::slow(Duration::from_millis(500));
-        let engine = test_engine(MockSender::new())
-            .with_recorder(recorder.clone())
-            .with_record_budget(Duration::from_millis(20));
-
-        let results = engine
-            .deliver(
-                &[channel_target("telegram", "chat-1", None, None)],
-                "job",
-                "x",
-            )
-            .await;
-
-        assert!(
-            results[0].success,
-            "a slow record must never turn a successful delivery into a failure"
-        );
-        assert!(
-            recorder.calls().is_empty(),
-            "the timed-out record must not be reported as written"
         );
     }
 

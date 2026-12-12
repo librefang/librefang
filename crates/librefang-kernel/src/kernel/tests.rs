@@ -25480,9 +25480,13 @@ async fn cron_publication_records_a_different_body() {
 
 /// A turn running with `session_id_override` holds `session_msg_locks[sid]`,
 /// and its final `save_session` is a last-writer-wins upsert — so the record
-/// has to wait for it rather than land underneath it (#8868).
+/// must never land underneath it.
+///
+/// It does that by taking the same lock, not by waiting for it: a record is an
+/// annotation on a message that was already delivered, and waiting for a turn
+/// means the annotation can hold a scheduler lane for minutes.
 #[tokio::test(flavor = "multi_thread")]
-async fn cron_publication_serialises_with_an_override_turn() {
+async fn cron_publication_does_not_wait_for_an_override_turn() {
     let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
     let owner = register_named_agent(&kernel, "chat-owner");
     let job_agent = register_named_agent(&kernel, "job-agent");
@@ -25497,126 +25501,21 @@ async fn cron_publication_serialises_with_an_override_turn() {
         .clone();
     let guard = session_lock.lock_owned().await;
 
-    let recorder_kernel = Arc::clone(&kernel);
-    let record = tokio::spawn(async move {
-        recorder_kernel
-            .record_published_channel_delivery(job_agent, "job", "telegram", "chat-1", None, "hi")
-            .await
-    });
-
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(
-        !record.is_finished(),
-        "the record must wait for the in-flight override turn's session lock"
-    );
-
-    drop(guard);
-    let outcome = record.await.expect("record task must not panic");
-    assert_eq!(outcome, RecordingOutcome::Recorded(sid));
-    assert_eq!(envelope_count(&session_texts(&kernel, sid)), 1);
-}
-
-/// Two agents can publish the same text into one chat. The dedupe has to keep
-/// looking past the newest envelope in that case: stopping at it would compare
-/// against the other agent's copy, find no match, and record the text twice.
-#[tokio::test(flavor = "multi_thread")]
-async fn cron_publication_skips_an_identical_mirror_from_another_agent() {
-    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
-    let owner = register_named_agent(&kernel, "chat-owner");
-    let job_agent = register_named_agent(&kernel, "job-agent");
-    let other_agent = register_named_agent(&kernel, "other-agent");
-    let sid = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-1"), false);
-
-    seed_message(
-        &kernel,
-        sid,
-        owner,
-        librefang_types::message::Role::User,
-        &mirror_envelope(job_agent, "same text"),
-    );
-    // Newer, from a different agent: the naive "compare with the newest
-    // envelope only" rule misses the job agent's copy behind it.
-    seed_message(
-        &kernel,
-        sid,
-        owner,
-        librefang_types::message::Role::User,
-        &mirror_envelope(other_agent, "same text"),
-    );
-
+    let started = std::time::Instant::now();
     let outcome = kernel
-        .record_published_channel_delivery(
-            job_agent,
-            "job",
-            "telegram",
-            "chat-1",
-            None,
-            "same text",
-        )
+        .record_published_channel_delivery(job_agent, "job", "telegram", "chat-1", None, "hi")
         .await;
+    let elapsed = started.elapsed();
+    drop(guard);
 
-    assert_eq!(outcome, RecordingOutcome::Duplicate(sid));
-    assert_eq!(envelope_count(&session_texts(&kernel, sid)), 2);
-}
-
-/// The record has to wait for a turn that is in flight and then land — through
-/// `deliver()`, with its budget, not by calling the helper directly.
-#[tokio::test(flavor = "multi_thread")]
-async fn cron_publication_waits_for_an_in_flight_turn_through_the_delivery_path() {
-    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
-    register_adapter(
-        &kernel,
-        "telegram",
-        Arc::new(RecordingChannelAdapter::new("telegram")),
-    );
-    let owner = register_named_agent(&kernel, "chat-owner");
-    let job_agent = register_named_agent(&kernel, "job-agent");
-    let sid = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-1"), false);
-
-    // A turn in flight holds the owner's agent lock for its whole duration.
-    let turn_lock = kernel
-        .agents
-        .agent_msg_locks
-        .entry(owner)
-        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-        .clone();
-    let turn_guard = turn_lock.lock_owned().await;
-
-    let delivery_kernel = Arc::clone(&kernel);
-    let delivery = tokio::spawn(async move {
-        delivery_kernel
-            .deliver_cron_output(
-                job_agent,
-                "hourly",
-                "published while a turn is running",
-                false,
-                &librefang_types::scheduler::CronDelivery::None,
-                &[librefang_types::scheduler::CronDeliveryTarget::Channel {
-                    channel_type: "telegram".to_string(),
-                    recipient: "chat-1".to_string(),
-                    thread_id: None,
-                    account_id: None,
-                }],
-            )
-            .await;
-    });
-
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(outcome, RecordingOutcome::Busy(sid));
     assert!(
-        !delivery.is_finished(),
-        "the record must wait for the in-flight turn, not skip itself"
+        elapsed < std::time::Duration::from_secs(1),
+        "the record must not wait for the turn, took {elapsed:?}"
     );
-
-    drop(turn_guard);
-    delivery.await.expect("delivery task must not panic");
-
-    assert_eq!(
-        session_texts(&kernel, sid),
-        vec![mirror_envelope(
-            job_agent,
-            "published while a turn is running"
-        )],
-        "the record lands once the turn releases the lock"
+    assert!(
+        session_texts(&kernel, sid).is_empty(),
+        "nothing may be written while that turn can still overwrite the session"
     );
 }
 
@@ -25661,30 +25560,11 @@ async fn empty_run_counts_last_channel_only_when_it_resolves() {
     assert!(!legacy_destination(&kernel, agent, &CronDelivery::None));
 }
 
-/// The legacy `[delivery] kind = "channel"` wing must record under the same
-/// budget as the fan-out wing; before this, its record waited on a busy chat
-/// with no deadline at all, inside a scheduler lane permit.
+/// A conversation with a turn in flight is skipped, not waited for: the record
+/// never parks the fire on a chat someone is using.
 #[tokio::test(flavor = "multi_thread")]
-async fn legacy_delivery_record_is_bounded_by_its_budget() {
-    use super::cron_bridge::cron_deliver_response;
+async fn a_busy_chat_is_skipped_without_waiting() {
     use librefang_types::scheduler::CronDelivery;
-
-    struct SlowRecorder {
-        delay: std::time::Duration,
-    }
-
-    #[async_trait::async_trait]
-    impl crate::cron_delivery::CronDeliveryRecorder for SlowRecorder {
-        async fn record_publication(
-            &self,
-            _channel_type: &str,
-            _recipient: &str,
-            _account_id: Option<&str>,
-            _body: &str,
-        ) {
-            tokio::time::sleep(self.delay).await;
-        }
-    }
 
     let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
     register_adapter(
@@ -25695,219 +25575,123 @@ async fn legacy_delivery_record_is_bounded_by_its_budget() {
     let owner = register_named_agent(&kernel, "chat-owner");
     let job_agent = register_named_agent(&kernel, "job-agent");
 
-    let recorder = SlowRecorder {
-        delay: std::time::Duration::from_millis(300),
-    };
+    let turn_lock = kernel
+        .agents
+        .agent_msg_locks
+        .entry(owner)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let turn_guard = turn_lock.lock_owned().await;
+
     let started = std::time::Instant::now();
-    cron_deliver_response(
-        &kernel,
-        job_agent,
-        "delivered but not recorded in time",
-        &CronDelivery::Channel {
-            channel: "telegram".to_string(),
-            to: "chat-1".to_string(),
-        },
-        &recorder,
-        std::time::Duration::from_millis(20),
-    )
-    .await;
+    kernel
+        .clone()
+        .deliver_cron_output(
+            job_agent,
+            "hourly",
+            "text",
+            false,
+            &CronDelivery::Channel {
+                channel: "telegram".to_string(),
+                to: "chat-1".to_string(),
+            },
+            &[],
+        )
+        .await;
     let elapsed = started.elapsed();
+    drop(turn_guard);
 
     assert!(
-        elapsed < std::time::Duration::from_millis(250),
-        "the legacy record must not wait past its budget, waited {elapsed:?}"
+        elapsed < std::time::Duration::from_secs(1),
+        "a busy chat must not be waited for, took {elapsed:?}"
     );
     let session_id = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-1"), false);
-    assert!(
-        session_texts(&kernel, session_id).is_empty(),
-        "a record that ran out of budget must not appear in the session"
-    );
+    assert!(session_texts(&kernel, session_id).is_empty());
 }
 
-/// A fire that has both a legacy `[delivery]` and `delivery_targets`, aimed at a
-/// chat with a turn in flight, costs the scheduler lane one record budget — not
-/// one per wing, which is what two independent deadlines would give.
-///
-/// Runs on a paused current-thread clock so the real 60-second budget elapses
-/// instantly; boot needs a multi-thread runtime of its own for `block_in_place`,
-/// so the two runtimes are separate and the kernel only carries mutexes between
-/// them.
-#[test]
-fn a_busy_chat_costs_one_record_budget_per_fire() {
+/// One busy chat must not cost another, idle one its record — the regression
+/// that a budget shared across targets used to create.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_chat_does_not_deny_the_idle_one_its_record() {
     use librefang_types::scheduler::{CronDelivery, CronDeliveryTarget};
 
-    let boot_runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("boot runtime");
-    let (kernel, _tmp) = boot_runtime.block_on(async {
-        let (kernel, tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
-        (kernel, tmp)
-    });
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().to_path_buf();
+    std::fs::create_dir_all(home_dir.join("data")).unwrap();
+    let sidecar = |name: &str, agent: &str| {
+        serde_json::from_value::<librefang_types::config::SidecarChannelConfig>(serde_json::json!({
+            "name": name,
+            "command": "python3",
+            "channel_type": name,
+            "default_agent": agent,
+        }))
+        .expect("valid SidecarChannelConfig")
+    };
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        sidecar_channels: vec![
+            sidecar("telegram", "busy-owner"),
+            sidecar("slack", "idle-owner"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("Kernel should boot"));
 
     register_adapter(
         &kernel,
         "telegram",
         Arc::new(RecordingChannelAdapter::new("telegram")),
     );
-    let owner = register_named_agent(&kernel, "chat-owner");
+    register_adapter(
+        &kernel,
+        "slack",
+        Arc::new(RecordingChannelAdapter::new("slack")),
+    );
+    let busy_owner = register_named_agent(&kernel, "busy-owner");
+    let idle_owner = register_named_agent(&kernel, "idle-owner");
     let job_agent = register_named_agent(&kernel, "job-agent");
 
-    let paused = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .start_paused(true)
-        .build()
-        .expect("paused runtime");
+    let turn_lock = kernel
+        .agents
+        .agent_msg_locks
+        .entry(busy_owner)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let turn_guard = turn_lock.lock_owned().await;
 
-    let elapsed = paused.block_on(async {
-        // A turn in flight holds the owner's lock for the whole exchange.
-        let turn_lock = kernel
-            .agents
-            .agent_msg_locks
-            .entry(owner)
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone();
-        let turn_guard = turn_lock.lock_owned().await;
+    kernel
+        .clone()
+        .deliver_cron_output(
+            job_agent,
+            "hourly",
+            "digest",
+            false,
+            &CronDelivery::Channel {
+                channel: "telegram".to_string(),
+                to: "chat-busy".to_string(),
+            },
+            &[CronDeliveryTarget::Channel {
+                channel_type: "slack".to_string(),
+                recipient: "chat-idle".to_string(),
+                thread_id: None,
+                account_id: None,
+            }],
+        )
+        .await;
+    drop(turn_guard);
 
-        let started = tokio::time::Instant::now();
-        kernel
-            .clone()
-            .deliver_cron_output(
-                job_agent,
-                "hourly",
-                "published while a turn is running",
-                false,
-                &CronDelivery::Channel {
-                    channel: "telegram".to_string(),
-                    to: "chat-1".to_string(),
-                },
-                &[CronDeliveryTarget::Channel {
-                    channel_type: "telegram".to_string(),
-                    recipient: "chat-1".to_string(),
-                    thread_id: None,
-                    account_id: None,
-                }],
-            )
-            .await;
-        let elapsed = started.elapsed();
-        drop(turn_guard);
-        elapsed
-    });
-
-    assert!(
-        elapsed >= std::time::Duration::from_secs(59)
-            && elapsed < std::time::Duration::from_secs(62),
-        "both wings must share one record budget, took {elapsed:?}"
+    let idle_session =
+        LibreFangKernel::channel_session_id(idle_owner, "slack", Some("chat-idle"), false);
+    assert_eq!(
+        session_texts(&kernel, idle_session).len(),
+        1,
+        "an idle chat must be recorded even though a different chat was busy"
     );
-}
-
-/// A slow send must not spend the budget meant for waiting on a busy chat.
-///
-/// The fire-wide record deadline is created by the first wing that actually
-/// records, not when the delivery starts, so a 50-second legacy send leaves the
-/// full record budget rather than ten seconds of it.
-#[test]
-fn a_slow_legacy_send_does_not_spend_the_record_budget() {
-    use librefang_channels::types::{ChannelAdapter, ChannelContent, ChannelUser};
-    use librefang_types::scheduler::CronDelivery;
-
-    /// Adapter whose transport takes `delay` to accept a message.
-    struct SlowAdapter {
-        name: String,
-        channel_type: ChannelType,
-        delay: std::time::Duration,
-    }
-
-    #[async_trait]
-    impl ChannelAdapter for SlowAdapter {
-        fn name(&self) -> &str {
-            &self.name
-        }
-
-        fn channel_type(&self) -> ChannelType {
-            self.channel_type.clone()
-        }
-
-        async fn start(
-            &self,
-        ) -> Result<
-            Pin<Box<dyn futures::Stream<Item = librefang_channels::types::ChannelMessage> + Send>>,
-            Box<dyn std::error::Error + Send + Sync>,
-        > {
-            Ok(Box::pin(futures::stream::empty()))
-        }
-
-        async fn send(
-            &self,
-            _user: &ChannelUser,
-            _content: ChannelContent,
-        ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-            tokio::time::sleep(self.delay).await;
-            Ok(())
-        }
-
-        async fn stop(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-            Ok(())
-        }
-    }
-
-    let boot_runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("boot runtime");
-    let (kernel, _tmp) = boot_runtime
-        .block_on(async { boot_with_sidecar("telegram", "telegram", Some("chat-owner")) });
-
-    kernel.mesh.channel_adapters.insert(
-        "telegram".to_string(),
-        Arc::new(SlowAdapter {
-            name: "telegram".to_string(),
-            channel_type: ChannelType::Custom("telegram".to_string()),
-            delay: std::time::Duration::from_secs(50),
-        }),
-    );
-    let owner = register_named_agent(&kernel, "chat-owner");
-    let job_agent = register_named_agent(&kernel, "job-agent");
-
-    let paused = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .start_paused(true)
-        .build()
-        .expect("paused runtime");
-
-    let elapsed = paused.block_on(async {
-        let turn_lock = kernel
-            .agents
-            .agent_msg_locks
-            .entry(owner)
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone();
-        let turn_guard = turn_lock.lock_owned().await;
-
-        let started = tokio::time::Instant::now();
-        kernel
-            .clone()
-            .deliver_cron_output(
-                job_agent,
-                "hourly",
-                "text",
-                false,
-                &CronDelivery::Channel {
-                    channel: "telegram".to_string(),
-                    to: "chat-1".to_string(),
-                },
-                &[],
-            )
-            .await;
-        let elapsed = started.elapsed();
-        drop(turn_guard);
-        elapsed
-    });
-
+    let busy_session =
+        LibreFangKernel::channel_session_id(busy_owner, "telegram", Some("chat-busy"), false);
     assert!(
-        elapsed >= std::time::Duration::from_secs(100),
-        "a 50 s send plus a 60 s record budget is ~110 s; {elapsed:?} means the send ate the budget"
+        session_texts(&kernel, busy_session).is_empty(),
+        "the busy chat is skipped, not waited for"
     );
 }

@@ -54,31 +54,13 @@ impl LibreFangKernel {
                 job_name: job_name.to_string(),
             });
 
-        // One deadline for the whole fire, across both wings: a job that has both a
-        // legacy `[delivery]` and `delivery_targets` must not pay the budget twice,
-        // and a busy chat must cost the scheduler lane one budget, not two.
-        let record_deadline = tokio::time::Instant::now() + crate::cron_delivery::record_budget();
-
-        cron_deliver_response(
-            self,
-            agent_id,
-            output,
-            delivery,
-            recorder.as_ref(),
-            remaining_until(record_deadline),
-        )
-        .await;
+        // The record never waits for a conversation in use, so there is no budget to
+        // share and no deadline to hand between the wings: one busy chat cannot deny
+        // another the record of its own publication.
+        cron_deliver_response(self, agent_id, output, delivery, recorder.as_ref()).await;
         if !delivery_targets.is_empty() {
-            cron_fan_out_targets(
-                self,
-                agent_id,
-                job_name,
-                output,
-                delivery_targets,
-                recorder,
-                remaining_until(record_deadline),
-            )
-            .await;
+            cron_fan_out_targets(self, agent_id, job_name, output, delivery_targets, recorder)
+                .await;
         }
     }
 }
@@ -125,6 +107,11 @@ impl crate::cron_delivery::CronDeliveryRecorder for KernelCronDeliveryRecorder {
                 job = %self.job_name,
                 session_id = %session_id,
                 "Cron: delivery already recorded by the channel_send mirror"
+            ),
+            RecordingOutcome::Busy(session_id) => tracing::debug!(
+                job = %self.job_name,
+                session_id = %session_id,
+                "Cron: a turn is running in that conversation, so the delivery is not recorded"
             ),
             RecordingOutcome::SaveFailed(session_id) => tracing::warn!(
                 job = %self.job_name,
@@ -340,7 +327,6 @@ pub(super) async fn cron_fan_out_targets(
     output: &str,
     targets: &[librefang_types::scheduler::CronDeliveryTarget],
     recorder: Arc<dyn crate::cron_delivery::CronDeliveryRecorder>,
-    record_budget: std::time::Duration,
 ) {
     if targets.is_empty() {
         return;
@@ -375,8 +361,7 @@ pub(super) async fn cron_fan_out_targets(
         shared_fan_out_http_client(),
     )
     .with_local_file_root(workspace)
-    .with_recorder(recorder)
-    .with_record_budget(record_budget);
+    .with_recorder(recorder);
     let results = engine.deliver(targets, job_name, output).await;
     let total = results.len();
     let failures = results.iter().filter(|r| !r.success).count();
@@ -428,37 +413,10 @@ async fn post_legacy_webhook(
     Ok(status)
 }
 
-/// Record a legacy `[delivery]` publication under the same budget the fan-out
-/// wing uses, so neither wing can park the scheduler on a busy chat.
-async fn record_legacy_publication(
-    recorder: &dyn crate::cron_delivery::CronDeliveryRecorder,
-    channel: &str,
-    recipient: &str,
-    body: &str,
-    budget: std::time::Duration,
-) {
-    if !crate::cron_delivery::record_with_budget(recorder, channel, recipient, None, body, budget)
-        .await
-    {
-        tracing::warn!(
-            channel,
-            recipient,
-            budget = ?budget,
-            "Cron: the delivery could not be recorded in the conversation session in time (the message itself was delivered)"
-        );
-    }
-}
-
-/// What is left of a fire-wide deadline, zero when it has passed.
-fn remaining_until(deadline: tokio::time::Instant) -> std::time::Duration {
-    deadline.saturating_duration_since(tokio::time::Instant::now())
-}
-
 /// Deliver a cron job's agent response to the configured delivery target.
 ///
-/// A successful `Channel` send (configured pair or remembered last channel) is then recorded in that chat's session via `recorder`, within `budget`.
-/// Returns the record deadline it created — or `None` when it had nothing to record — so the fan-out wing can spend the remainder of the same budget instead of starting a second one.
-/// The deadline starts at the first record attempt, not at the caller's entry: a slow send must not spend the budget meant for waiting on a busy chat.
+/// A successful `Channel` send (configured pair or remembered last channel) is then recorded in that chat's session via `recorder`.
+/// The record never waits for a conversation in use — `record_published_channel_delivery` takes the locks without blocking — so neither a busy chat nor a slow send can hold this wing up.
 /// Order matters: the record describes what the human actually received, so it follows the send and never runs when the send failed.
 pub(super) async fn cron_deliver_response(
     kernel: &LibreFangKernel,
@@ -466,20 +424,15 @@ pub(super) async fn cron_deliver_response(
     response: &str,
     delivery: &librefang_types::scheduler::CronDelivery,
     recorder: &dyn crate::cron_delivery::CronDeliveryRecorder,
-    budget: std::time::Duration,
-) -> Option<tokio::time::Instant> {
+) {
     use librefang_types::scheduler::CronDelivery;
 
     if response.is_empty() {
-        return None;
+        return;
     }
 
-    // Created at the first record attempt, not here: a slow send must not spend
-    // the budget meant for waiting on a busy chat.
-    let mut record_deadline: Option<tokio::time::Instant> = None;
-
     match delivery {
-        CronDelivery::None => return None,
+        CronDelivery::None => {}
         CronDelivery::Channel { channel, to } => {
             tracing::debug!(channel = %channel, to = %to, "Cron: delivering to channel");
             // Persist as last channel for this agent (survives restarts)
@@ -494,16 +447,9 @@ pub(super) async fn cron_deliver_response(
                 .await
             {
                 Ok(_) => {
-                    let deadline = *record_deadline
-                        .get_or_insert_with(|| tokio::time::Instant::now() + budget);
-                    record_legacy_publication(
-                        recorder,
-                        channel,
-                        to,
-                        response,
-                        remaining_until(deadline),
-                    )
-                    .await;
+                    recorder
+                        .record_publication(channel, to, None, response)
+                        .await;
                 }
                 Err(e) => {
                     tracing::warn!(channel = %channel, to = %to, error = %e, "Cron channel delivery failed");
@@ -522,16 +468,9 @@ pub(super) async fn cron_deliver_response(
                     .await
                 {
                     Ok(_) => {
-                        let deadline = *record_deadline
-                            .get_or_insert_with(|| tokio::time::Instant::now() + budget);
-                        record_legacy_publication(
-                            recorder,
-                            &channel,
-                            &recipient,
-                            response,
-                            remaining_until(deadline),
-                        )
-                        .await;
+                        recorder
+                            .record_publication(&channel, &recipient, None, response)
+                            .await;
                     }
                     Err(e) => {
                         tracing::warn!(channel = %channel, recipient = %recipient, error = %e, "Cron last_channel delivery failed");
@@ -559,11 +498,6 @@ pub(super) async fn cron_deliver_response(
             }
         }
     }
-
-    // `record_deadline` is `None` when this fire had no record to attempt: the
-    // caller then starts the budget for the fan-out wing instead of handing it an
-    // already-running one.
-    record_deadline
 }
 
 // ---------------------------------------------------------------------------
@@ -727,48 +661,6 @@ mod tests {
             !logged.contains("produced no output"),
             "nothing was suppressed, so nothing may be reported, got: {logged}"
         );
-    }
-
-    /// The record budget is one implementation for both wings: it gives up on a
-    /// slow record and reports it, rather than parking the fire on a busy chat.
-    #[tokio::test]
-    async fn record_with_budget_gives_up_on_a_slow_recorder() {
-        struct Slow {
-            delay: std::time::Duration,
-            calls: std::sync::atomic::AtomicUsize,
-        }
-
-        #[async_trait::async_trait]
-        impl crate::cron_delivery::CronDeliveryRecorder for Slow {
-            async fn record_publication(
-                &self,
-                _channel_type: &str,
-                _recipient: &str,
-                _account_id: Option<&str>,
-                _body: &str,
-            ) {
-                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                tokio::time::sleep(self.delay).await;
-            }
-        }
-
-        let recorder = Slow {
-            delay: std::time::Duration::from_millis(200),
-            calls: std::sync::atomic::AtomicUsize::new(0),
-        };
-        assert!(
-            !crate::cron_delivery::record_with_budget(
-                &recorder,
-                "telegram",
-                "chat-1",
-                None,
-                "text",
-                std::time::Duration::from_millis(20),
-            )
-            .await,
-            "a record that outlasts its budget must report failure"
-        );
-        assert_eq!(recorder.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

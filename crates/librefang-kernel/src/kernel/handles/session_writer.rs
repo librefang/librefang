@@ -28,6 +28,8 @@ pub(crate) enum RecordingOutcome {
     Duplicate(SessionId),
     /// The message was staged but the session could not be saved.
     SaveFailed(SessionId),
+    /// A turn is running in that conversation, so the record was skipped rather than made to wait.
+    Busy(SessionId),
     /// No agent owns this channel/chat, so there is no session to write to.
     NoOwner,
 }
@@ -106,9 +108,10 @@ impl LibreFangKernel {
     /// The accepted consequence is that a publication aimed at a chat that never received an inbound message now creates that session — bounded by `NoOwner` when the channel has neither a binding nor a `default_agent`.
     ///
     /// Lock discipline: `agent_msg_locks[owner]` **then** `session_msg_locks[sid]` when `sid` is not the owner's canonical session.
-    /// That is the global acquisition order (`send_message_full`, `cron_prune_session`, `reset_one_session`), and it is what makes the write land *after* a turn that is in flight on the same session: an override turn (`session_id_override`) holds only `session_msg_locks[sid]`, and its final `save_session` is a last-writer-wins upsert that would otherwise erase this record — the #8868 failure mode.
-    /// A turn never waits for the other lock, so agent → session cannot form a cycle.
-    /// Waiting for those locks is the whole cost of this call, and the caller's budget has to cover it; the write itself is synchronous and cannot hang.
+    /// That is the global acquisition order (`send_message_full`, `cron_prune_session`, `reset_one_session`), and taking it is what keeps the write from landing under a turn that is in flight on the same session: an override turn (`session_id_override`) holds only `session_msg_locks[sid]`, and its final `save_session` is a last-writer-wins upsert that would otherwise erase this record — the #8868 failure mode.
+    /// Both locks are taken **without waiting**.
+    /// A record is an annotation on a message that was already delivered, and every attempt to bound the wait instead — 10 s, a minute, a budget per fire — either expired during a healthy turn or let one busy chat starve the records of the idle ones.
+    /// A conversation with a turn in flight is therefore skipped with a `warn!` and the fire moves on; nothing here can park a scheduler lane or an HTTP caller.
     ///
     /// The `held_agent_locks::scope` wrapper is load-bearing, not decoration: `append_message_to_session` skips re-locking only when it sees `is_held(owner)` on this task, and the registries are task-locals that do not exist outside a scope.
     /// Without it the write would try to take the lock this very future holds and park the worker forever.
@@ -158,7 +161,19 @@ impl LibreFangKernel {
                 .entry(owner)
                 .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
                 .clone();
-            let _agent_guard = agent_lock.lock_owned().await;
+            let _agent_guard = match agent_lock.try_lock_owned() {
+                Ok(guard) => guard,
+                Err(_) => {
+                    tracing::warn!(
+                        source = %source,
+                        channel,
+                        recipient,
+                        session_id = %session_id,
+                        "publication record: a turn is running in that conversation, skipping the record"
+                    );
+                    return RecordingOutcome::Busy(session_id);
+                }
+            };
             let _held_agent = held_agent_locks::HeldLockGuard::register(owner);
 
             // Declared after the agent guard so drop order is session-then-agent, the reverse of acquisition.
@@ -171,11 +186,20 @@ impl LibreFangKernel {
                     .entry(session_id)
                     .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
                     .clone();
-                let guard = session_lock.lock_owned().await;
-                Some((
-                    guard,
-                    held_agent_locks::HeldSessionLockGuard::register(session_id),
-                ))
+                match session_lock.try_lock_owned() {
+                    Ok(guard) => Some((
+                        guard,
+                        held_agent_locks::HeldSessionLockGuard::register(session_id),
+                    )),
+                    Err(_) => {
+                        tracing::warn!(
+                            source = %source,
+                            session_id = %session_id,
+                            "publication record: a turn is running in that conversation, skipping the record"
+                        );
+                        return RecordingOutcome::Busy(session_id);
+                    }
+                }
             };
 
             let existing = self
