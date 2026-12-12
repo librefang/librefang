@@ -112,6 +112,22 @@ subject_template = "Daily digest from {job}"
 
 这种隔离也是为什么 `[delivery]` 没被并入 `delivery_targets` 的原因：老的单目标任务保持原有语义（分派器走 `cron_deliver_response` 路径），新的扇出目标叠加在上层，无需迁移。
 
+### 会话历史记录
+
+成功送达 `channel` 目标后，该会话自己的 session 里也会留下一条记录 — 就是下一条入站消息会被派发进去的那个 session。因此下一次 agent 回合知道这个任务从这个会话里发布过什么，而不是只看到一份停在上一条人类消息的转录。
+
+- 记录写在发送**成功之后**。发送失败、目标超时、`email` / `webhook` / `local_file` 目标、以及 `[SILENT]` 的回合都不会留下记录。
+- 它使用与 `channel_send` 工具出站消息相同的 `{"mirror_from": …, "body": …}` 信封和相同的归属（`mirror_from` 是产出文本的 agent，不是会话 owner），两个写入方对同一次发布用同一种描述。
+- 如果任务刚刚通过 `channel_send` 发布过完全相同的文本，不会重复记录 — 转录里一条记录对应人类看到的一条消息。如果这中间该会话发生过真实回合，同样的文本又算一次新的发布。
+- 指向同一个会话的两个 `channel` 目标只记录一次。但**发送本身不变**：重复的目标仍然发送两次。
+- 用 sidecar 实例名寻址的目标会解析回 channel 类型，所以记录落在会话本身的 session 里。
+
+记录是尽力而为的：失败只记日志，消息仍然算作已送达。
+
+### 空输出
+
+没有产出输出的触发不发布任何东西：不走 `delivery`、不走任何 `delivery_targets`、也不留记录。早期版本会替换成 `(cron heartbeat: empty output)` 标记，好让存活检测型任务继续发送；这个标记已经去掉，因为一旦投递进入会话历史，它读起来就像 agent 真的说了这句话。机器存活检测请用 `webhook` 或 `local_file` 目标；确实无话可说的任务请用 `[SILENT]`。空触发仍可在日志（`Cron fan-out: job produced no output …`）和任务的运行历史中看到。
+
 ---
 
 ## Webhook 上的 SSRF 防护
