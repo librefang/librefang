@@ -424,11 +424,14 @@ impl LibreFangKernel {
                             );
                         });
                         if !delivered {
-                            // Nothing reached the operator. The drain cannot take
-                            // this completion either — it consumed the mark, or it
-                            // will, and it runs at most once — so the result would
-                            // reach nobody. The wake-idle turn at least generates an
-                            // answer, and its forward is guarded like any other.
+                            // Nothing reached the operator, and the drain is not a
+                            // guaranteed second publisher either: it takes this
+                            // completion only if it has not already read the mark and
+                            // dropped the event (the mark was just put back above),
+                            // and it runs at most once. So the wake-idle turn is what
+                            // keeps a failed publication from reaching nobody: it
+                            // generates an answer, and its forward is guarded like any
+                            // other.
                             if !self.spawn_wake_idle_turn(
                                 entry.agent_id,
                                 entry.session_id,
