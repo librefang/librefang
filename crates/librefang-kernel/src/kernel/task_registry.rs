@@ -50,6 +50,7 @@ use librefang_types::task::{TaskCompletionEvent, TaskHandle, TaskId, TaskKind, T
 use librefang_types::tool::AgentLoopSignal;
 use tracing::{debug, info, warn};
 
+use super::messaging::SavedResponse;
 use super::subsystems::events::PendingTask;
 use super::LibreFangKernel;
 
@@ -370,49 +371,49 @@ impl LibreFangKernel {
                 session_id = %entry.session_id,
                 "Async task completion injected (mid-turn path)"
             );
-            // Belt-and-suspenders: also forward the completion text
-            // directly to the agent's home channel so the operator
-            // sees the delegation result immediately, rather than
-            // waiting for the agent's next turn to surface it. The
-            // mid-turn signal injects into the loop so the agent can
-            // read and continue, but the NL response may not reach
-            // the channel until the turn ends — this forward fires
-            // instantly.
+            // A completion that arrived from a conversation the operator can
+            // see needs no publication of its own: the turn's answer reaches
+            // that conversation when the turn ends, recorded as an `assistant`
+            // message. The `[System] [ASYNC_RESULT]` marker is the agent's
+            // signal, not the agent's words — publishing it would hand the human
+            // a kernel directive, and its own record only appears on the next
+            // iteration of the loop, i.e. *after* the send (#8862).
             //
-            // Destination resolution (#6266): prefer the originating
-            // turn's inbound conversation (`entry.chat_id`). A turn that
-            // came in from the web UI carries no `chat_id` (the WS sender
-            // sets none and uses the canonical session), so fall back to
-            // the home channel's configured `default_conversation`. If
-            // neither is available the home channel has no well-defined
-            // default destination — skip the forward rather than guess a
-            // recipient.
-            if let Some(kernel_arc) = self.self_handle.get().and_then(|w| w.upgrade()) {
-                let turn_conversation = entry.chat_id.clone().filter(|c| !c.is_empty());
-                let from_turn = turn_conversation.is_some();
-                let destination = turn_conversation
-                    .or_else(|| kernel_arc.resolve_agent_default_conversation(entry.agent_id));
-                if let Some(chat_id) = destination {
-                    let body = format_task_completion_text(&event);
-                    // The recorded account belongs to the *inbound* conversation: only that pairing may be addressed by it.
-                    // A destination that fell back to the home channel's `default_conversation` is the home adapter's conversation, so it goes through the home instance.
-                    let account = if from_turn {
-                        entry.account_id.as_deref()
-                    } else {
-                        None
-                    };
-                    // `channel` alone cannot address the agent's own bot when the daemon runs several adapters of one type, so the address is resolved inside this one call.
-                    let _ = kernel_arc
-                        .forward_to_channel(entry.agent_id, &chat_id, &body, account)
-                        .await
-                        .map_err(|e| {
-                            tracing::warn!(
-                                task_id = %task_id,
-                                chat_id = %chat_id,
-                                error = %e,
-                                "Async task: failed to forward completion to home channel (mid-turn path)"
-                            );
-                        });
+            // What is left is the destination resolution of #6266: a turn that
+            // came in from the web UI carries no `chat_id` (the WS sender sets
+            // none and uses the canonical session), so the operator's only way
+            // to see the result is the home channel's configured
+            // `default_conversation`. Nobody else writes this text there and no
+            // turn is running in it, so the forward *is* the publication — it is
+            // sent, then recorded in that conversation's session (#8862). No
+            // configured conversation means no well-defined destination: skip
+            // rather than guess a recipient.
+            if entry.chat_id.as_deref().is_none_or(str::is_empty) {
+                if let Some(kernel_arc) = self.self_handle.get().and_then(|w| w.upgrade()) {
+                    if let Some(chat_id) =
+                        kernel_arc.resolve_agent_default_conversation(entry.agent_id)
+                    {
+                        let body = format_task_completion_text(&event);
+                        // The fallback destination is the home adapter's own
+                        // conversation, so it keeps the home instance and not the
+                        // account recorded with the (absent) inbound turn.
+                        // The address itself is resolved inside the call: the
+                        // channel key alone cannot name the agent's own bot when
+                        // the daemon runs several adapters of one type.
+                        let source = format!("task {task_id}");
+                        let _ = kernel_arc
+                            .forward_and_record(entry.agent_id, &chat_id, &body, None, &source)
+                            .await
+                            .map_err(|e| {
+                                tracing::warn!(
+                                    task_id = %task_id,
+                                    chat_id = %chat_id,
+                                    error = %e,
+                                    "Async task: failed to forward completion to the configured \
+                                     home conversation (mid-turn path)"
+                                );
+                            });
+                    }
                 }
             }
             return Ok(true);
@@ -573,15 +574,26 @@ impl LibreFangKernel {
                     // Without this the response is produced inside the
                     // loop but discarded by the spawn — the bridge is
                     // not in the call path.
+                    // The turn just saved this response into `session_id`, so
+                    // the forward delivers something already recorded — and only
+                    // to a conversation that owns that session, with the save
+                    // readable back from it (#8862). `forward_saved_response`
+                    // owns both checks; a mismatch is a skip, not an error.
                     if !result.response.is_empty() {
                         if let Some(ref peer_id) = chat_id {
-                            // Same helper as the mid-turn path: the account recorded with the task is the adapter the conversation arrived on, so the forward goes out through that bot rather than the agent's home one.
+                            // The account recorded with the task is the adapter the conversation arrived on, so the forward goes out through that bot rather than the agent's home one.
                             // The home adapter stays the fallback for tasks registered without an account (workflows, processes, callerless sends).
+                            let saved = SavedResponse {
+                                text: &result.response,
+                                session_id,
+                                hit_iteration_cap: result.hit_iteration_cap,
+                                truncated_by_continuation: result.truncated_by_continuation,
+                            };
                             let _ = kernel_arc
-                                .forward_to_channel(
+                                .forward_saved_response(
                                     agent_id,
+                                    &saved,
                                     peer_id,
-                                    &result.response,
                                     entry_account_id.as_deref(),
                                 )
                                 .await
