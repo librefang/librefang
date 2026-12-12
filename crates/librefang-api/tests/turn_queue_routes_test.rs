@@ -5,8 +5,9 @@
 //! (`server::build_router`) with `tower::ServiceExt::oneshot`, so the real auth
 //! middleware and handlers are in play, and seed the lane through the same
 //! `TurnQueueStore` the gate writes through. No LLM call happens: a queued row
-//! is only replayed by a runner, and none of these tests leaves a runner
-//! waiting on a lane.
+//! is only replayed by a runner. The first test ends with a `resume`, which
+//! spawns the drainer on purpose; nothing is asserted after it, and the
+//! harness's `Drop` shuts the kernel down.
 //!
 //! Routes covered:
 //!   GET    /api/agents/{id}/queue            (list, 400 without session_id)
@@ -213,7 +214,7 @@ async fn queue_routes_list_pause_resume_and_discard() {
 
     // Resume last: this is the call that spawns a drainer, so nothing after
     // it may assume the lane is still holding the remaining row untouched.
-    let (status, _) = call(
+    let (status, body) = call(
         &harness.app,
         request(
             Method::POST,
@@ -223,6 +224,9 @@ async fn queue_routes_list_pause_resume_and_discard() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    // Read the resumed state from the answer, not from the lane: the drainer
+    // this call starts may already have claimed the remaining row.
+    assert_eq!(body["paused"], false);
 }
 
 #[tokio::test(flavor = "multi_thread")]
