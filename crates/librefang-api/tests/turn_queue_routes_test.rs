@@ -130,50 +130,6 @@ async fn queue_routes_list_pause_resume_and_discard() {
     assert_eq!(lane["paused"], false);
     assert_eq!(lane["pending"].as_array().expect("pending").len(), 0);
 
-    // Pause, then read it back.
-    let (status, _) = call(
-        &harness.app,
-        request(
-            Method::POST,
-            &format!("/api/agents/{agent}/queue/pause"),
-            Some(serde_json::json!({ "session_id": session.to_string() })),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let (_, lane) = call(
-        &harness.app,
-        request(
-            Method::GET,
-            &format!("/api/agents/{agent}/queue?session_id={session}"),
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(lane["paused"], true);
-
-    // Resume an empty lane (no runner has anything to drain).
-    let (status, _) = call(
-        &harness.app,
-        request(
-            Method::POST,
-            &format!("/api/agents/{agent}/queue/resume"),
-            Some(serde_json::json!({ "session_id": session.to_string() })),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let (_, lane) = call(
-        &harness.app,
-        request(
-            Method::GET,
-            &format!("/api/agents/{agent}/queue?session_id={session}"),
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(lane["paused"], false);
-
     // Enqueue two turns the way the gate does, then list them in order.
     let first = queue
         .enqueue(
@@ -209,6 +165,29 @@ async fn queue_routes_list_pause_resume_and_discard() {
     assert_eq!(pending[0]["body"], "first queued");
     assert_eq!(pending[1]["body"], "second queued");
 
+    // Pause with work queued, and read it back: the rows stay listed.
+    let (status, _) = call(
+        &harness.app,
+        request(
+            Method::POST,
+            &format!("/api/agents/{agent}/queue/pause"),
+            Some(serde_json::json!({ "session_id": session.to_string() })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, lane) = call(
+        &harness.app,
+        request(
+            Method::GET,
+            &format!("/api/agents/{agent}/queue?session_id={session}"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(lane["paused"], true);
+    assert_eq!(lane["pending"].as_array().expect("pending").len(), 2);
+
     // Discard the head; the list reflects it.
     let (status, body) = call(
         &harness.app,
@@ -231,6 +210,19 @@ async fn queue_routes_list_pause_resume_and_discard() {
     )
     .await;
     assert_eq!(lane["pending"].as_array().expect("pending").len(), 1);
+
+    // Resume last: this is the call that spawns a drainer, so nothing after
+    // it may assume the lane is still holding the remaining row untouched.
+    let (status, _) = call(
+        &harness.app,
+        request(
+            Method::POST,
+            &format!("/api/agents/{agent}/queue/resume"),
+            Some(serde_json::json!({ "session_id": session.to_string() })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test(flavor = "multi_thread")]
