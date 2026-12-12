@@ -409,6 +409,8 @@ async fn empty_output_keeps_webhooks_firing_and_leaves_files_alone() {
     std::fs::create_dir_all(workspace.join("health")).unwrap();
     let liveness = workspace.join("health").join("last-run.log");
     std::fs::write(&liveness, "previous run output\n").unwrap();
+    let appended = workspace.join("health").join("audit.log");
+    std::fs::write(&appended, "previous run output\n").unwrap();
 
     let owner = spawn_agent(&kernel, "chat-owner", None);
     let job_agent = spawn_agent(&kernel, "job-agent", Some(workspace.clone()));
@@ -434,6 +436,12 @@ async fn empty_output_keeps_webhooks_firing_and_leaves_files_alone() {
             path: "health/last-run.log".to_string(),
             // The default, and the shape that used to truncate.
             append: false,
+        },
+        CronDeliveryTarget::LocalFile {
+            path: "health/audit.log".to_string(),
+            // Appending mode: harmless in content terms, but a blank line is
+            // not a signal either, so it must stay untouched too.
+            append: true,
         },
     ];
     kernel
@@ -461,6 +469,11 @@ async fn empty_output_keeps_webhooks_firing_and_leaves_files_alone() {
         std::fs::read_to_string(&liveness).unwrap(),
         "previous run output\n",
         "an empty run must not truncate the last report a machine reads"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&appended).unwrap(),
+        "previous run output\n",
+        "an empty run must not append a blank line to a file it cannot say anything about"
     );
     let session_id = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-9"), false);
     assert!(messages(&kernel, session_id).is_empty());
