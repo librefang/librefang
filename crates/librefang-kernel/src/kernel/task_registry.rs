@@ -68,7 +68,7 @@ use super::LibreFangKernel;
 /// `crates/librefang-api/tests/async_task_tracker_runtime_test.rs`
 /// and `workflow_timeout_text_format_is_stable` in
 /// `crates/librefang-kernel/src/kernel/handles/workflow_runner.rs`.
-fn format_task_completion_text(event: &TaskCompletionEvent) -> String {
+pub(super) fn format_task_completion_text(event: &TaskCompletionEvent) -> String {
     let kind_str = match &event.handle.kind {
         TaskKind::Workflow { run_id } => format!("workflow (run {run_id})"),
         TaskKind::Delegation { agent_id, .. } => format!("delegation to agent {agent_id}"),
@@ -369,7 +369,7 @@ impl LibreFangKernel {
                 task_id = %task_id,
                 agent_id = %entry.agent_id,
                 session_id = %entry.session_id,
-                "Async task completion injected (mid-turn path)"
+                "Async task completion queued for the running loop (mid-turn path)"
             );
             // A completion that arrived from a conversation the operator can
             // see needs no publication of its own: the turn's answer reaches
@@ -586,8 +586,8 @@ impl LibreFangKernel {
                             let saved = SavedResponse {
                                 text: &result.response,
                                 session_id,
+                                new_messages_start: result.new_messages_start,
                                 hit_iteration_cap: result.hit_iteration_cap,
-                                truncated_by_continuation: result.truncated_by_continuation,
                             };
                             let _ = kernel_arc
                                 .forward_saved_response(
