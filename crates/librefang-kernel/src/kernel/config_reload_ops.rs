@@ -105,11 +105,13 @@ impl LibreFangKernel {
         if should_store_config(old_cfg.reload.mode, &plan) {
             // Serialize MCP config replacement with every connection creator before taking the config write lock.
             // An in-flight connection may still publish `NeedsAuth`; waiting here ensures the hot action clears that result only after the old operation has finished, without holding `config_reload_lock` across the potentially long connection wait.
+            //
+            // The *write* side of the barrier: a list replacement has to wait for every dial in progress and hold new ones off, while the connect paths hold only a read guard so they do not serialise against each other (#8864).
             let _mcp_connection_op = if plan
                 .hot_actions
                 .contains(&crate::config_reload::HotAction::ReloadMcpServers)
             {
-                Some(self.mcp.mcp_connection_ops.lock().await)
+                Some(self.mcp.mcp_connect_barrier.write().await)
             } else {
                 None
             };
