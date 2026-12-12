@@ -135,6 +135,40 @@ async fn mirror_channel_send_to_session(
     kh.append_to_session(session_id, owner, msg);
 }
 
+/// The name to record for a file delivered by URL.
+///
+/// `url::Url` parsing keeps a query string out of the name — it can carry a
+/// signature or a token, and a naive `rsplit('/')` would turn the last piece of
+/// it into the "file name".
+/// Share links put the file's identity in the query (`…/uc?export=download&id=…`),
+/// where every such link shares one path segment, so a short digest of the full
+/// URL is appended whenever a query is present: two deliveries stay
+/// distinguishable in the transcript, and no part of the query is quoted back.
+fn recorded_file_name(raw: &str) -> Option<String> {
+    let parsed = ::url::Url::parse(raw).ok();
+    let (leaf, has_query) = match &parsed {
+        Some(url) => (
+            url.path_segments()
+                .and_then(|mut segments| segments.next_back())
+                .unwrap_or(""),
+            url.query().is_some(),
+        ),
+        // Not a URL: take the last path-like segment of whatever was given.
+        None => (raw.rsplit('/').next().unwrap_or(raw), false),
+    };
+    let leaf = leaf.trim();
+    let leaf = if leaf.is_empty() { "file" } else { leaf };
+    if !has_query {
+        return Some(leaf.to_string());
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(raw, &mut hasher);
+    Some(format!(
+        "{leaf} {:08x}",
+        std::hash::Hasher::finish(&hasher) as u32
+    ))
+}
+
 /// What the mirror records for a delivery that has no text of its own.
 ///
 /// The mirror is what the model reads back later as "what I sent to this chat",
@@ -647,18 +681,16 @@ pub(super) async fn tool_channel_send(
 
     if let Some(url) = file_url {
         let caption = input["message"].as_str().filter(|s| !s.is_empty());
-        // An empty `filename` is "unset", not a name — the sibling `file_path`
-        // branch filters it the same way — and without a name the recorded body
-        // must still tell two files apart, so it falls back to the URL's last
-        // segment.
-        let filename = input["filename"].as_str().filter(|s| !s.is_empty());
-        let recorded_name = filename.map(str::to_string).or_else(|| {
-            url.rsplit('/')
-                .next()
-                .and_then(|leaf| leaf.split(['?', '#']).next())
-                .filter(|leaf| !leaf.is_empty())
-                .map(str::to_string)
-        });
+        // `filename` goes to the adapter exactly as the caller wrote it — the
+        // wire payload is not this fix's business. The recorded body has its own
+        // rule: an empty string is "unset" (the sibling `file_path` branch
+        // filters it the same way), and without a name it falls back to the URL,
+        // so two files stay distinguishable in the transcript.
+        let wire_filename = input["filename"].as_str();
+        let recorded_name = wire_filename
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| recorded_file_name(url));
         if let Some(c) = caption {
             if let Some(violation) = check_taint_outbound_text(c, &TaintSink::agent_message()) {
                 return Err(violation);
@@ -678,7 +710,7 @@ pub(super) async fn tool_channel_send(
                 "file",
                 url,
                 caption,
-                filename,
+                wire_filename,
                 thread_id,
                 send_account_id,
             )

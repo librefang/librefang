@@ -2614,36 +2614,19 @@ async fn channel_send_mirror_labels_a_poll() {
 /// #8862 review: a file sent by URL records a name, and an empty `filename` is
 /// treated as unset rather than producing `[file: ]`.
 ///
-/// Two files sent without names must still be distinguishable in the transcript
-/// — `[file]` twice is not something the model can act on — so the body falls
-/// back to the URL's last segment, the way the `file_path` branch falls back to
-/// the resolved file name.
+/// The name comes from the URL's *path*, never from its query: a query can carry
+/// a signature or a token, and cutting the string on `/` before stripping it
+/// would turn the last piece of that secret into a "file name". Share links
+/// (`…/uc?export=download&id=…`) put the identity in the query and share one
+/// path segment, so a query-bearing URL also gets a short digest — two
+/// deliveries stay distinguishable, and nothing from the query is quoted back.
 #[tokio::test(flavor = "multi_thread")]
 async fn channel_send_mirror_names_a_file_sent_by_url() {
     use librefang_types::agent::AgentId;
 
     let owner = AgentId(uuid::Uuid::parse_str("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap());
 
-    let cases = [
-        // (filename field, url, expected recorded body)
-        (
-            None,
-            "https://cdn.example/report.pdf?x=1",
-            "[file: report.pdf]",
-        ),
-        (
-            Some(""),
-            "https://cdn.example/invoice.csv",
-            "[file: invoice.csv]",
-        ),
-        (
-            Some("named.pdf"),
-            "https://cdn.example/other.pdf",
-            "[file: named.pdf]",
-        ),
-    ];
-
-    for (filename, url, expected) in cases {
+    async fn recorded_body(owner: AgentId, url: &str, filename: Option<&str>) -> String {
         let appended = Arc::new(std::sync::Mutex::new(Vec::new()));
         let kernel: Arc<dyn KernelHandle> = Arc::new(MirrorKernel {
             owner_id: Some(owner),
@@ -2679,12 +2662,56 @@ async fn channel_send_mirror_names_a_file_sent_by_url() {
 
         let msgs = appended.lock().unwrap();
         assert_eq!(msgs.len(), 1, "exactly one message should be mirrored");
-        let content = msgs[0].1.content.text_content();
-        assert!(
-            content.contains(&format!(r#""body":"{expected}""#)),
-            "expected {expected} for filename={filename:?}, got: {content}"
-        );
+        msgs[0].1.content.text_content()
     }
+
+    // An empty `filename` is "unset", and the URL's path names the file.
+    let body = recorded_body(owner, "https://cdn.example/invoice.csv", Some("")).await;
+    assert!(
+        body.contains(r#""body":"[file: invoice.csv]""#),
+        "an empty filename falls back to the URL path, got: {body}"
+    );
+
+    // An explicit name wins over the URL.
+    let body = recorded_body(owner, "https://cdn.example/other.pdf", Some("named.pdf")).await;
+    assert!(
+        body.contains(r#""body":"[file: named.pdf]""#),
+        "a caller-supplied name wins, got: {body}"
+    );
+
+    // A query-bearing URL keeps its path name and gains a digest, so two share
+    // links for different files do not collapse into one descriptor.
+    let first = recorded_body(
+        owner,
+        "https://drive.example/uc?export=download&id=AAA",
+        None,
+    )
+    .await;
+    let second = recorded_body(
+        owner,
+        "https://drive.example/uc?export=download&id=BBB",
+        None,
+    )
+    .await;
+    assert!(
+        first.contains(r#""body":"[file: uc "#),
+        "the share link keeps its path name, got: {first}"
+    );
+    assert_ne!(
+        first, second,
+        "two share links must not record the same body"
+    );
+
+    // The query is never quoted into the transcript, not even a piece of it.
+    let body = recorded_body(owner, "https://cdn.example/dl?Signature=AAA/BBB", None).await;
+    assert!(
+        !body.contains("AAA") && !body.contains("BBB"),
+        "no part of the query may reach the transcript, got: {body}"
+    );
+    assert!(
+        body.contains(r#""body":"[file: dl "#),
+        "the path segment is the name, got: {body}"
+    );
 }
 
 // `multi_thread` is required so that the `block_in_place` call inside
