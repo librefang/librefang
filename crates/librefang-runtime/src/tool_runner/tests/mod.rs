@@ -2148,6 +2148,26 @@ impl ChannelSender for MirrorKernel {
         self.owner_id
     }
 
+    async fn send_channel_poll(
+        &self,
+        _channel: &str,
+        _recipient: &str,
+        _question: &str,
+        _options: &[String],
+        _is_quiz: bool,
+        _correct_option_id: Option<u8>,
+        _explanation: Option<&str>,
+        _thread_id: Option<&str>,
+        account_id: Option<&str>,
+    ) -> Result<(), librefang_kernel_handle::KernelOpError> {
+        self.sent.lock().unwrap().push((
+            "poll".to_string(),
+            String::new(),
+            account_id.map(str::to_string),
+        ));
+        Ok(())
+    }
+
     fn channel_scope_name(&self, channel: &str) -> Option<String> {
         self.scope_by_channel
             .as_ref()
@@ -2487,6 +2507,210 @@ async fn channel_send_mirror_passes_the_send_account_to_owner_resolution() {
         seen.lock().unwrap().as_slice(),
         &[Some("bot-b".to_string())],
         "the mirror must resolve the owner with the account the send uses"
+    );
+}
+
+/// #8862: a delivery with no text of its own records a descriptor, not the URL.
+///
+/// The mirror is what the model reads back later as "what I sent to this chat".
+/// A bare URL is noise there, and a chat platform's own file URL can embed the
+/// bot token (#8705) — so the transcript gets `[image]` and the caption, never
+/// the link.
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_send_mirror_records_a_descriptor_instead_of_an_uncaptioned_url() {
+    use librefang_types::agent::AgentId;
+
+    let owner = AgentId(uuid::Uuid::parse_str("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap());
+    let appended = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kernel: Arc<dyn KernelHandle> = Arc::new(MirrorKernel {
+        owner_id: Some(owner),
+        appended: Arc::clone(&appended),
+        sent: Arc::new(std::sync::Mutex::new(Vec::new())),
+        fail_append: false,
+        scope_by_channel: None,
+        accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+    });
+
+    let input = serde_json::json!({
+        "channel": "telegram",
+        "recipient": "99999",
+        "image_url": "https://cdn.example/report.png?token=s3cret",
+    });
+
+    let result = tool_channel_send(
+        &input,
+        Some(&kernel),
+        None,
+        Some("99999"),
+        None,
+        None,
+        None, // sender_account_id
+        Some("caller-agent-id"),
+        &[],
+    )
+    .await;
+    assert!(result.is_ok(), "send should succeed: {:?}", result);
+
+    let msgs = appended.lock().unwrap();
+    assert_eq!(msgs.len(), 1, "exactly one message should be mirrored");
+    let content = msgs[0].1.content.text_content();
+    assert!(
+        content.contains(r#""body":"[image]""#),
+        "an uncaptioned image records a descriptor, got: {content}"
+    );
+    assert!(
+        !content.contains("s3cret"),
+        "the mirror must not store the media URL, got: {content}"
+    );
+}
+
+/// #8862: a poll is recorded as `[poll] <question>` — the question the model
+/// asked, not a bare line that reads like something the agent said.
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_send_mirror_labels_a_poll() {
+    use librefang_types::agent::AgentId;
+
+    let owner = AgentId(uuid::Uuid::parse_str("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap());
+    let appended = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kernel: Arc<dyn KernelHandle> = Arc::new(MirrorKernel {
+        owner_id: Some(owner),
+        appended: Arc::clone(&appended),
+        sent: Arc::new(std::sync::Mutex::new(Vec::new())),
+        fail_append: false,
+        scope_by_channel: None,
+        accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+    });
+
+    let input = serde_json::json!({
+        "channel": "telegram",
+        "recipient": "99999",
+        "poll_question": "Ship on Friday?",
+        "poll_options": ["yes", "no"],
+    });
+
+    let result = tool_channel_send(
+        &input,
+        Some(&kernel),
+        None,
+        Some("99999"),
+        None,
+        None,
+        None, // sender_account_id
+        Some("caller-agent-id"),
+        &[],
+    )
+    .await;
+    assert!(result.is_ok(), "send should succeed: {:?}", result);
+
+    let msgs = appended.lock().unwrap();
+    assert_eq!(msgs.len(), 1, "exactly one message should be mirrored");
+    let content = msgs[0].1.content.text_content();
+    assert!(
+        content.contains(r#""body":"[poll] Ship on Friday?""#),
+        "a poll records its question under a [poll] label, got: {content}"
+    );
+}
+
+/// #8862 review: a file sent by URL records a name, and an empty `filename` is
+/// treated as unset rather than producing `[file: ]`.
+///
+/// The name comes from the URL's *path*, never from its query: a query can carry
+/// a signature or a token, and cutting the string on `/` before stripping it
+/// would turn the last piece of that secret into a "file name". Share links
+/// (`…/uc?export=download&id=…`) put the identity in the query and share one
+/// path segment, so a query-bearing URL also gets a short digest — two
+/// deliveries stay distinguishable, and nothing from the query is quoted back.
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_send_mirror_names_a_file_sent_by_url() {
+    use librefang_types::agent::AgentId;
+
+    let owner = AgentId(uuid::Uuid::parse_str("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap());
+
+    async fn recorded_body(owner: AgentId, url: &str, filename: Option<&str>) -> String {
+        let appended = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kernel: Arc<dyn KernelHandle> = Arc::new(MirrorKernel {
+            owner_id: Some(owner),
+            appended: Arc::clone(&appended),
+            sent: Arc::new(std::sync::Mutex::new(Vec::new())),
+            fail_append: false,
+            scope_by_channel: None,
+            accounts_seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+        });
+
+        let mut input = serde_json::json!({
+            "channel": "telegram",
+            "recipient": "99999",
+            "file_url": url,
+        });
+        if let Some(filename) = filename {
+            input["filename"] = serde_json::json!(filename);
+        }
+
+        let result = tool_channel_send(
+            &input,
+            Some(&kernel),
+            None,
+            Some("99999"),
+            None,
+            None,
+            None, // sender_account_id
+            Some("caller-agent-id"),
+            &[],
+        )
+        .await;
+        assert!(result.is_ok(), "send should succeed: {:?}", result);
+
+        let msgs = appended.lock().unwrap();
+        assert_eq!(msgs.len(), 1, "exactly one message should be mirrored");
+        msgs[0].1.content.text_content()
+    }
+
+    // An empty `filename` is "unset", and the URL's path names the file.
+    let body = recorded_body(owner, "https://cdn.example/invoice.csv", Some("")).await;
+    assert!(
+        body.contains(r#""body":"[file: invoice.csv]""#),
+        "an empty filename falls back to the URL path, got: {body}"
+    );
+
+    // An explicit name wins over the URL.
+    let body = recorded_body(owner, "https://cdn.example/other.pdf", Some("named.pdf")).await;
+    assert!(
+        body.contains(r#""body":"[file: named.pdf]""#),
+        "a caller-supplied name wins, got: {body}"
+    );
+
+    // A query-bearing URL keeps its path name and gains a digest, so two share
+    // links for different files do not collapse into one descriptor.
+    let first = recorded_body(
+        owner,
+        "https://drive.example/uc?export=download&id=AAA",
+        None,
+    )
+    .await;
+    let second = recorded_body(
+        owner,
+        "https://drive.example/uc?export=download&id=BBB",
+        None,
+    )
+    .await;
+    assert!(
+        first.contains(r#""body":"[file: uc "#),
+        "the share link keeps its path name, got: {first}"
+    );
+    assert_ne!(
+        first, second,
+        "two share links must not record the same body"
+    );
+
+    // The query is never quoted into the transcript, not even a piece of it.
+    let body = recorded_body(owner, "https://cdn.example/dl?Signature=AAA/BBB", None).await;
+    assert!(
+        !body.contains("AAA") && !body.contains("BBB"),
+        "no part of the query may reach the transcript, got: {body}"
+    );
+    assert!(
+        body.contains(r#""body":"[file: dl "#),
+        "the path segment is the name, got: {body}"
     );
 }
 
