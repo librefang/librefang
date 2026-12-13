@@ -1360,6 +1360,14 @@
       "default": false,
       "type": "boolean"
     },
+    "taint_policy": {
+      "description": "Per-tool taint actions for **runtime** (non-MCP) egress sinks — `[taint_policy.tools.<tool>] default = \"scan\" | \"ask\" | \"skip\"`.\n\nKept separate from `taint_rules` on purpose: rule sets only exist for the MCP scanner, which walks a JSON argument tree; runtime sinks have named egress fields and consult this table directly. An absent entry means `scan`, so an empty table preserves the historical hard block.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/RuntimeTaintPolicy"
+        }
+      ]
+    },
     "taint_rules": {
       "description": "Reusable named taint rule sets referenced by [`McpTaintToolPolicy::rule_sets`]. Each entry defines a group of taint rules with a severity action (block / warn / log) that the MCP scanner applies to every tool that opts in.\n\n**Hot-reload caveat:** the kernel snapshots this list onto each connected MCP server at install / reload time. Edits to `[[taint_rules]]` followed by a config reload do NOT propagate to already-connected MCP servers until the server itself is reloaded (e.g. via `reload_mcp_server_config` or a daemon restart). The snapshot keeps the scanner's view stable for the lifetime of a single tool call.",
       "type": "array",
@@ -6678,6 +6686,36 @@
           }
         }
       ]
+    },
+    "RuntimeTaintPolicy": {
+      "description": "Runtime egress taint policy — the `[taint_policy]` table.\n\nRuntime built-in tools (`web_fetch`, `channel_send`, `agent_send`, …) have no MCP server to hang a `taint_policy` on, so they get their own top-level table:\n\n```toml [taint_policy.tools.web_fetch] default = \"ask\" ```\n\nTool names match exactly first, then by the longest matching glob (the same precedence `[tool_timeouts]` uses). No entry means `scan`.",
+      "type": "object",
+      "properties": {
+        "tools": {
+          "description": "Per-tool actions, keyed by exact tool name or glob.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/RuntimeTaintToolPolicy"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuntimeTaintToolPolicy": {
+      "description": "Per-tool policy for a **runtime** egress sink.\n\nUnlike [`McpTaintToolPolicy`] there are no argument paths or rule sets to configure: a runtime tool's egress fields are named in code (`$.body`, `$.message`, `$.headers.<name>`), not discovered by walking a JSON tree.",
+      "type": "object",
+      "properties": {
+        "default": {
+          "description": "What to do when a taint rule fires for this tool. Defaults to `scan` (hard block), so an empty policy changes nothing.",
+          "default": "scan",
+          "allOf": [
+            {
+              "$ref": "#/definitions/McpTaintToolAction"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "SanitizeConfig": {
       "description": "Configuration for channel input sanitization / prompt-injection detection.\n\nThe sanitizer is **enabled by default** (mode = \"block\"). To opt out set `disable_input_sanitizer = true` in `[sanitize]` or change `mode`:\n\n```toml [sanitize] mode = \"block\"          # off | warn | block  (default: block) max_message_length = 32768 custom_block_patterns = [\"(?i)secret\\\\s+code\"] # disable_input_sanitizer = true  # emergency opt-out ```",

@@ -40,6 +40,11 @@ pub(super) async fn tool_a2a_discover(input: &serde_json::Value) -> ToolResult {
 pub(super) async fn tool_a2a_send(
     input: &serde_json::Value,
     kernel: Option<&Arc<dyn KernelHandle>>,
+    // #8817: the egress boundary already applied the tool's `[taint_policy]`
+    // to every field it can see. This flag covers the one field it cannot —
+    // the URL resolved from `agent_name` — so a granted `ask` is not blocked
+    // by the second net. `false` (and no policy) is the historical behaviour.
+    taint_bypass: bool,
 ) -> ToolResult {
     let kh = require_kernel_typed(kernel)?;
     let message = input["message"]
@@ -82,19 +87,25 @@ pub(super) async fn tool_a2a_send(
     // trust gate is purely about target authorization and would mask the
     // more serious finding. The original violation message is preserved inside
     // PermissionDenied so its "taint"/"violation" wording survives.
-    if let Some(violation) = check_taint_outbound_text(message, &TaintSink::agent_message()) {
-        return Err(ToolError::PermissionDenied(violation));
+    if !taint_bypass {
+        if let Some(violation) = check_taint_outbound_text(message, &TaintSink::agent_message()) {
+            return Err(ToolError::PermissionDenied(violation));
+        }
     }
     // Also gate the URL itself against query-string credential leaks.
-    if let Some(violation) = check_taint_net_fetch(&url) {
-        return Err(ToolError::PermissionDenied(violation));
+    if !taint_bypass {
+        if let Some(violation) = check_taint_net_fetch(&url) {
+            return Err(ToolError::PermissionDenied(violation));
+        }
     }
     // Gate session_id — an LLM-controlled string that reaches the external
     // peer unchecked. Without this, secrets smuggled in session_id bypass
     // both the message and URL taint scans.
-    if let Some(sid) = input["session_id"].as_str() {
-        if let Some(violation) = check_taint_outbound_text(sid, &TaintSink::agent_message()) {
-            return Err(ToolError::PermissionDenied(violation));
+    if !taint_bypass {
+        if let Some(sid) = input["session_id"].as_str() {
+            if let Some(violation) = check_taint_outbound_text(sid, &TaintSink::agent_message()) {
+                return Err(ToolError::PermissionDenied(violation));
+            }
         }
     }
 
@@ -135,7 +146,7 @@ mod tests {
 
     #[tokio::test]
     async fn a2a_send_without_kernel_returns_unavailable() {
-        let r = tool_a2a_send(&json!({"message": "hi"}), None).await;
+        let r = tool_a2a_send(&json!({"message": "hi"}), None, false).await;
         assert!(matches!(r, Err(ToolError::Unavailable("Kernel handle"))));
     }
 }

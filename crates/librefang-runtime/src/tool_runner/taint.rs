@@ -5,12 +5,13 @@
 //! free-form payloads (agent messages, channel webhook bodies).
 
 use librefang_types::taint::{
-    TaintLabel, TaintSink, TaintedValue, SECRET_HEADER_NAMES, SECRET_KEYS,
+    detect_outbound_text_violation_rules_with_skip, sha256_json, TaintEgressRequest, TaintLabel,
+    TaintRuleId, TaintSink, TaintedValue, SECRET_HEADER_NAMES, SECRET_KEYS,
 };
 use regex_lite::Regex;
 use std::collections::HashSet;
-use std::sync::OnceLock;
-use tracing::warn;
+use std::sync::{Arc, OnceLock};
+use tracing::{info, warn};
 
 /// Check if a shell command should be blocked by taint tracking.
 ///
@@ -226,4 +227,338 @@ pub(super) fn check_taint_outbound_text(payload: &str, sink: &TaintSink) -> Opti
         }
     }
     None
+}
+
+// ── Single egress boundary (#8817) ────────────────────────────────────────
+//
+// Before this, every runtime egress call site turned `Some(violation)` into an
+// error directly: no policy, no `ask`, no visibility. The MCP scanner grew a
+// disposition (`scan` / `ask` / `skip`) in #8816; this is the same decision for
+// the runtime sinks, in one place, so the two surfaces cannot drift.
+
+/// What an egress check decided about a single outbound field.
+pub(super) enum EgressOutcome {
+    /// Clean, skipped by policy, or covered by a one-shot grant for these args.
+    Allow,
+    /// Hard block: the redacted violation message, unchanged from before `ask`.
+    Block(String),
+    /// A rule fired and the tool's policy says `ask`: hand this to the approval
+    /// queue. Boxed because [`librefang_types::taint::TaintEgressRequest`] is
+    /// much larger than the other variants.
+    Ask(Box<TaintEgressRequest>),
+}
+
+/// Policy lookup plus the one-shot grant, threaded to every egress check of a
+/// single tool call.
+///
+/// `granted` is computed once by the dispatcher from the resumed approval
+/// (`sha256_json(args) == approval.args_sha256`); it authorizes *every* field of
+/// this one call, which is what "the operator approved these exact arguments"
+/// means. A changed argument invalidates the hash and re-prompts.
+pub(super) struct EgressGate<'a> {
+    action: librefang_types::config::TaintToolAction,
+    tool: &'a str,
+    args: &'a serde_json::Value,
+    granted: bool,
+}
+
+impl<'a> EgressGate<'a> {
+    /// Resolve the tool's `[taint_policy]` action. No kernel (the MCP HTTP
+    /// bridge, most tests) means no policy to consult, so the historical hard
+    /// block stands.
+    pub(super) fn new(
+        kernel: Option<&'a Arc<dyn librefang_kernel_handle::KernelHandle>>,
+        tool: &'a str,
+        args: &'a serde_json::Value,
+        granted: bool,
+    ) -> Self {
+        let action = kernel
+            .map(|k| k.taint_tool_action(tool))
+            .unwrap_or(librefang_types::config::TaintToolAction::Scan);
+        Self {
+            action,
+            tool,
+            args,
+            granted,
+        }
+    }
+
+    /// Gate with an explicit action — for tests and for callers that already
+    /// resolved the policy.
+    #[cfg(test)]
+    pub(super) fn with_action(
+        action: librefang_types::config::TaintToolAction,
+        tool: &'a str,
+        args: &'a serde_json::Value,
+        granted: bool,
+    ) -> Self {
+        Self {
+            action,
+            tool,
+            args,
+            granted,
+        }
+    }
+
+    fn decide(
+        &self,
+        field: &str,
+        payload: &str,
+        rule: Option<TaintRuleId>,
+        violation: String,
+    ) -> EgressOutcome {
+        use librefang_types::config::TaintToolAction;
+        if self.granted {
+            return EgressOutcome::Allow;
+        }
+        match self.action {
+            TaintToolAction::Skip => EgressOutcome::Allow,
+            TaintToolAction::Scan => EgressOutcome::Block(violation),
+            TaintToolAction::Ask => match rule {
+                // A shape only the legacy heuristic recognises has no rule id we
+                // could honestly show an operator, so it stays a hard block
+                // instead of inventing one.
+                None => EgressOutcome::Block(violation),
+                Some(rule) => {
+                    let request = TaintEgressRequest {
+                        tool_name: self.tool.to_string(),
+                        json_path: display_egress_field(field),
+                        rule_id: rule.clone(),
+                        // Length only: the approval prompt, audit row and
+                        // notification must never echo the value.
+                        redacted_snippet: format!("•••• ({} chars)", payload.chars().count()),
+                        args_sha256: sha256_json(self.args),
+                        violation,
+                    };
+                    info!(
+                        target: "librefang::taint",
+                        tool = self.tool,
+                        field = %request.json_path,
+                        rule = ?rule,
+                        args_sha256 = %request.args_sha256,
+                        "runtime taint egress approval requested"
+                    );
+                    EgressOutcome::Ask(Box::new(request))
+                }
+            },
+        }
+    }
+
+    /// Free-form text field (channel message, agent prompt, request body).
+    ///
+    /// The legacy heuristic stays the decision source — it is what every
+    /// existing test and incident was tuned against — and the rule engine is
+    /// consulted only to name the rule for the approval prompt.
+    pub(super) fn text(&self, field: &str, payload: &str, sink: &TaintSink) -> EgressOutcome {
+        if self.granted {
+            return EgressOutcome::Allow;
+        }
+        let Some(violation) = check_taint_outbound_text(payload, sink) else {
+            return EgressOutcome::Allow;
+        };
+        let rule = detect_outbound_text_violation_rules_with_skip(payload, sink, &HashSet::new())
+            .into_iter()
+            .next();
+        self.decide(field, payload, rule, violation)
+    }
+
+    /// URL field: query-string / credential-in-URL heuristics.
+    pub(super) fn url(&self, field: &str, url: &str) -> EgressOutcome {
+        if self.granted {
+            return EgressOutcome::Allow;
+        }
+        let Some(violation) = check_taint_net_fetch(url) else {
+            return EgressOutcome::Allow;
+        };
+        // `check_taint_net_fetch` fires on `authorization:` or a `secret_key=`
+        // query parameter, so one of these two rules is what a human is being
+        // asked about.
+        let rule = if url.to_lowercase().contains("authorization:") {
+            TaintRuleId::AuthorizationLiteral
+        } else {
+            TaintRuleId::KeyValueSecret
+        };
+        self.decide(field, url, Some(rule), violation)
+    }
+
+    /// HTTP header (name + value). Credential *names* are the unambiguous case;
+    /// everything else falls through to the text scanner.
+    pub(super) fn header(&self, name: &str, value: &str, sink: &TaintSink) -> EgressOutcome {
+        if self.granted {
+            return EgressOutcome::Allow;
+        }
+        let Some(violation) = check_taint_outbound_header(name, value, sink) else {
+            return EgressOutcome::Allow;
+        };
+        let name_lower = name.trim().to_ascii_lowercase();
+        let rule = if SECRET_HEADER_NAMES.iter().any(|h| *h == name_lower)
+            || SECRET_KEYS.iter().any(|k| *k == name_lower)
+        {
+            Some(TaintRuleId::SensitiveKeyName)
+        } else {
+            // A non-credential header carrying a credential-shaped value: name
+            // the rule the text scanner found, if it found one.
+            detect_outbound_text_violation_rules_with_skip(value, sink, &HashSet::new())
+                .into_iter()
+                .next()
+        };
+        self.decide(&format!("$.headers.{name_lower}"), value, rule, violation)
+    }
+}
+
+/// Human-facing label for an egress field. Plain field names are kept; a
+/// credential-shaped header name is masked so the prompt does not print it
+/// (redact-on-doubt: a few legitimate hyphenated names are hidden too).
+fn display_egress_field(field: &str) -> String {
+    let Some(name) = field.strip_prefix("$.headers.") else {
+        return field.to_string();
+    };
+    let lower = name.to_ascii_lowercase();
+    let credential_shaped = SECRET_KEYS.iter().any(|k| *k == lower)
+        || lower.starts_with("x-api-key")
+        || lower.contains("token")
+        || lower.contains("secret");
+    if credential_shaped {
+        "$.headers.••••".to_string()
+    } else {
+        field.to_string()
+    }
+}
+
+/// One outbound field of a tool call, as named by the boundary.
+pub(super) enum EgressField {
+    /// Free-form text (message body, prompt, poll option).
+    Text {
+        field: String,
+        value: String,
+        sink: TaintSink,
+    },
+    /// URL — query strings and credentials-in-URL.
+    Url { field: String, value: String },
+    /// HTTP header (name + value).
+    Header {
+        name: String,
+        value: String,
+        sink: TaintSink,
+    },
+}
+
+/// Push a text field when the value is a non-empty string.
+fn push_text(out: &mut Vec<EgressField>, field: &str, value: &serde_json::Value, sink: &TaintSink) {
+    if let Some(v) = value.as_str().filter(|s| !s.is_empty()) {
+        out.push(EgressField::Text {
+            field: field.to_string(),
+            value: v.to_string(),
+            sink: sink.clone(),
+        });
+    }
+}
+
+/// Enumerate the outbound fields of `tool` from its arguments.
+///
+/// This table is the *policy point* for runtime egress. The per-site checks it
+/// replaces were removed on purpose: two places deciding (and drifting) is the
+/// bug class #8817 exists to stop. The one field a table cannot see is an A2A
+/// URL resolved from `agent_name`, so that check stays in `a2a_send` behind a
+/// bypass flag.
+pub(super) fn egress_fields(tool: &str, input: &serde_json::Value) -> Vec<EgressField> {
+    let mut out = Vec::new();
+    match tool {
+        "web_fetch" | "web_fetch_to_file" => {
+            let sink = TaintSink::net_fetch();
+            if let Some(url) = input["url"].as_str().filter(|s| !s.is_empty()) {
+                out.push(EgressField::Url {
+                    field: "$.url".to_string(),
+                    value: url.to_string(),
+                });
+            }
+            push_text(&mut out, "$.body", &input["body"], &sink);
+            if let Some(headers) = input["headers"].as_object() {
+                for (name, value) in headers {
+                    if let Some(v) = value.as_str() {
+                        out.push(EgressField::Header {
+                            name: name.clone(),
+                            value: v.to_string(),
+                            sink: sink.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        "channel_send" => {
+            let sink = TaintSink::agent_message();
+            push_text(&mut out, "$.message", &input["message"], &sink);
+            push_text(&mut out, "$.subject", &input["subject"], &sink);
+            push_text(&mut out, "$.poll_question", &input["poll_question"], &sink);
+            if let Some(options) = input["poll_options"].as_array() {
+                for (i, option) in options.iter().enumerate() {
+                    push_text(&mut out, &format!("$.poll_options[{i}]"), option, &sink);
+                }
+            }
+            push_text(
+                &mut out,
+                "$.poll_explanation",
+                &input["poll_explanation"],
+                &sink,
+            );
+        }
+        "channel_dm" => {
+            let sink = TaintSink::agent_message();
+            push_text(&mut out, "$.message", &input["message"], &sink);
+        }
+        "agent_send" => {
+            let sink = TaintSink::agent_message();
+            push_text(&mut out, "$.message", &input["message"], &sink);
+            push_text(
+                &mut out,
+                "$.conversation_key",
+                &input["conversation_key"],
+                &sink,
+            );
+        }
+        "agent_spawn" => {
+            let sink = TaintSink::agent_message();
+            push_text(&mut out, "$.name", &input["name"], &sink);
+            push_text(&mut out, "$.system_prompt", &input["system_prompt"], &sink);
+            push_text(&mut out, "$.message", &input["message"], &sink);
+            push_text(&mut out, "$.agent_type", &input["agent_type"], &sink);
+        }
+        "a2a_send" => {
+            let sink = TaintSink::agent_message();
+            push_text(&mut out, "$.message", &input["message"], &sink);
+            push_text(&mut out, "$.session_id", &input["session_id"], &sink);
+            if let Some(url) = input["agent_url"].as_str().filter(|s| !s.is_empty()) {
+                out.push(EgressField::Url {
+                    field: "$.agent_url".to_string(),
+                    value: url.to_string(),
+                });
+            }
+        }
+        // `shell_exec` is deliberately absent: its sink blocks injection labels
+        // (`ExternalNetwork` / `UserInput` / `UntrustedAgent`), and a human
+        // "approve" there is the attacker's success condition. #8817 scoping.
+        _ => {}
+    }
+    out
+}
+
+/// Run the boundary over every field, returning the first non-`Allow` outcome.
+pub(super) fn check_egress(gate: &EgressGate<'_>, fields: &[EgressField]) -> EgressOutcome {
+    for field in fields {
+        let outcome = match field {
+            EgressField::Text { field, value, sink } => gate.text(field, value, sink),
+            EgressField::Url { field, value } => gate.url(field, value),
+            EgressField::Header { name, value, sink } => gate.header(name, value, sink),
+        };
+        if !matches!(outcome, EgressOutcome::Allow) {
+            return outcome;
+        }
+    }
+    EgressOutcome::Allow
+}
+
+/// The tool's configured action, for call sites that only need the bypass test
+/// (the per-site checks skip when policy says `skip` or the call is granted).
+pub(super) fn egress_bypassed(gate: &EgressGate<'_>) -> bool {
+    gate.granted || matches!(gate.action, librefang_types::config::TaintToolAction::Skip)
 }

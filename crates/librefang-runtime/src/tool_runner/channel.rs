@@ -1,6 +1,5 @@
-use super::{check_taint_outbound_text, require_kernel, resolve_file_path_ext};
+use super::{require_kernel, resolve_file_path_ext};
 use crate::kernel_handle::prelude::*;
-use librefang_types::taint::TaintSink;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -306,10 +305,6 @@ pub(super) async fn tool_channel_dm(
         ));
     }
 
-    if let Some(violation) = check_taint_outbound_text(message, &TaintSink::agent_message()) {
-        return Err(violation);
-    }
-
     // No `thread_id`: the turn's thread belongs to the group conversation, and carrying it into a one-to-one chat addresses a thread that does not exist there.
     // No caller-supplied `account_id` either — the send routes through the same bot account the turn arrived on, which makes the #6443 cross-account guard unnecessary rather than merely satisfied.
     let confirmation = mirror_on_success(
@@ -598,11 +593,6 @@ pub(super) async fn tool_channel_send(
 
     if let Some(url) = image_url {
         let caption = input["message"].as_str().filter(|s| !s.is_empty());
-        if let Some(c) = caption {
-            if let Some(violation) = check_taint_outbound_text(c, &TaintSink::agent_message()) {
-                return Err(violation);
-            }
-        }
         return mirror_on_success(
             kh,
             caller_agent_id,
@@ -629,11 +619,6 @@ pub(super) async fn tool_channel_send(
     if let Some(url) = file_url {
         let caption = input["message"].as_str().filter(|s| !s.is_empty());
         let filename = input["filename"].as_str();
-        if let Some(c) = caption {
-            if let Some(violation) = check_taint_outbound_text(c, &TaintSink::agent_message()) {
-                return Err(violation);
-            }
-        }
         return mirror_on_success(
             kh,
             caller_agent_id,
@@ -756,17 +741,6 @@ pub(super) async fn tool_channel_send(
 
         let poll_options = parse_poll_options(input.get("poll_options"))?;
 
-        if let Some(violation) =
-            check_taint_outbound_text(poll_question, &TaintSink::agent_message())
-        {
-            return Err(violation);
-        }
-        for opt in &poll_options {
-            if let Some(violation) = check_taint_outbound_text(opt, &TaintSink::agent_message()) {
-                return Err(violation);
-            }
-        }
-
         let is_quiz = input
             .get("poll_is_quiz")
             .and_then(|v| v.as_bool())
@@ -781,11 +755,6 @@ pub(super) async fn tool_channel_send(
             })
             .transpose()?;
         let explanation = input.get("poll_explanation").and_then(|v| v.as_str());
-        if let Some(exp) = explanation {
-            if let Some(violation) = check_taint_outbound_text(exp, &TaintSink::agent_message()) {
-                return Err(violation);
-            }
-        }
 
         if is_quiz {
             let id = correct_option_id.ok_or_else(|| {
@@ -853,11 +822,6 @@ pub(super) async fn tool_channel_send(
     } else {
         message.to_string()
     };
-
-    if let Some(violation) = check_taint_outbound_text(&final_message, &TaintSink::agent_message())
-    {
-        return Err(violation);
-    }
 
     mirror_on_success(
         kh,

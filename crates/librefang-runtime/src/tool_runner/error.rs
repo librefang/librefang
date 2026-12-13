@@ -101,6 +101,16 @@ pub enum ToolError {
     /// specific variants above.
     #[error("Internal error: {0}")]
     Internal(String),
+
+    /// A taint rule fired on an egress field whose tool policy is `ask`.
+    ///
+    /// Carries the secret-free approval request. The dispatch layer turns this
+    /// into a deferred approval (`submit_tool_approval`) instead of surfacing an
+    /// error to the model: the human is being asked, not the model. It must
+    /// never escape to the agent loop unhandled — see the `Ask` arms in
+    /// `dispatch.rs`.
+    #[error("Taint egress approval required: {}", .0.violation)]
+    TaintAsk(Box<librefang_types::taint::TaintEgressRequest>),
 }
 
 /// Convenience alias for tool-runner submodule signatures.
@@ -167,6 +177,11 @@ impl ToolError {
         use librefang_types::tool::ToolExecutionStatus;
         match self {
             ToolError::PermissionDenied(_) => ToolExecutionStatus::Denied,
+            // A pending human decision is a soft refusal if it ever reaches the
+            // model (it normally cannot — dispatch converts it to
+            // `waiting_approval`), so it must not count toward the
+            // consecutive-hard-failure abort.
+            ToolError::TaintAsk(_) => ToolExecutionStatus::Denied,
             _ => ToolExecutionStatus::Error,
         }
     }
@@ -251,6 +266,10 @@ impl From<ToolError> for LibreFangError {
                 LibreFangError::Serialization { message, source }
             }
             ToolError::Internal(msg) => LibreFangError::Internal(msg),
+            ToolError::TaintAsk(request) => LibreFangError::CapabilityDenied(format!(
+                "taint egress approval required: {}",
+                request.violation
+            )),
         }
     }
 }
