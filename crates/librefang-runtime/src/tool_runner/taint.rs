@@ -503,36 +503,12 @@ pub(super) fn egress_fields(tool: &str, input: &serde_json::Value) -> Vec<Egress
         }
         "channel_send" => {
             let sink = TaintSink::agent_message();
-            push_text(&mut out, "$.message", &input["message"], &sink);
-            // Only the email channel sends a subject at all — elsewhere the
-            // argument is ignored (`channel.rs`, `final_message`), and scanning
-            // it would block a call on a value that never leaves the process.
-            // Email also concatenates it into the body (`Subject: ...\n\n<body>`)
-            // and the scanner normalises whitespace around `=`/`:`, so a key name
-            // in the subject with its value in the body only matches once joined
-            // — hence both halves and the composed string (R1 review of #8878).
-            if input["channel"].as_str() == Some("email") {
-                push_text(&mut out, "$.subject", &input["subject"], &sink);
-                if let Some(body) = input["message"].as_str().filter(|s| !s.is_empty()) {
-                    let composed = match input["subject"].as_str().filter(|s| !s.is_empty()) {
-                        Some(subject) => format!("Subject: {subject}\n\n{body}"),
-                        None => body.to_string(),
-                    };
-                    push_text(
-                        &mut out,
-                        "$.subject+$.message",
-                        &serde_json::Value::String(composed),
-                        &sink,
-                    );
-                }
-            }
-            // The poll branch runs only when there is a question; without one
-            // the options/explanation are dead arguments and scanning them would
-            // refuse a send on a value the channel never receives.
-            if input["poll_question"]
-                .as_str()
-                .is_some_and(|q| !q.is_empty())
-            {
+            // The poll branch returns before the tool ever reads `message`
+            // (`channel.rs`, the poll block ends with `return Ok(result)`), and
+            // media attachments are rejected when a poll is present — so on a
+            // poll call only the poll fields are egress, and scanning `message`
+            // would refuse a send on a value nothing receives.
+            if input["poll_question"].as_str().is_some() {
                 push_text(&mut out, "$.poll_question", &input["poll_question"], &sink);
                 if let Some(options) = input["poll_options"].as_array() {
                     for (i, option) in options.iter().enumerate() {
@@ -545,6 +521,30 @@ pub(super) fn egress_fields(tool: &str, input: &serde_json::Value) -> Vec<Egress
                     &input["poll_explanation"],
                     &sink,
                 );
+            } else {
+                push_text(&mut out, "$.message", &input["message"], &sink);
+                // Only email sends a subject, and it trims the channel name
+                // before comparing (`channel.rs`), so `" email"` composes too.
+                // Email joins the subject into the body (`Subject: ...\n\n<body>`)
+                // and the scanner normalises whitespace around `=`/`:`, so a key
+                // name in the subject with its value in the body only matches
+                // once joined — hence both halves plus the composed string
+                // (R1/R2 review of #8878).
+                if input["channel"].as_str().map(str::trim) == Some("email") {
+                    push_text(&mut out, "$.subject", &input["subject"], &sink);
+                    if let Some(body) = input["message"].as_str().filter(|s| !s.is_empty()) {
+                        let composed = match input["subject"].as_str().filter(|s| !s.is_empty()) {
+                            Some(subject) => format!("Subject: {subject}\n\n{body}"),
+                            None => body.to_string(),
+                        };
+                        push_text(
+                            &mut out,
+                            "$.subject+$.message",
+                            &serde_json::Value::String(composed),
+                            &sink,
+                        );
+                    }
+                }
             }
         }
         "channel_dm" => {

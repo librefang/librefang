@@ -404,6 +404,21 @@ fn taint_policy_ask_masks_a_credential_header_name() {
         }
         _ => panic!("a credential header must produce a request under `ask`"),
     }
+
+    // `SECRET_HEADER_NAMES` covers cookie carriers too; the display set must
+    // match the check set (R1 nit).
+    let cookie = serde_json::json!({
+        "url": "https://example.com/x",
+        "headers": {"set-cookie": "sid=f00"},
+    });
+    match egress_outcome(
+        librefang_types::config::TaintToolAction::Ask,
+        "web_fetch",
+        &cookie,
+    ) {
+        EgressOutcome::Ask(request) => assert_eq!(request.json_path, "$.headers.••••"),
+        _ => panic!("a cookie header must be masked like any other credential carrier"),
+    }
 }
 
 #[test]
@@ -544,6 +559,59 @@ fn ignored_channel_arguments_are_not_scanned() {
         ),
         EgressOutcome::Allow
     ));
+
+    // With a question the poll branch runs and returns before `message` is
+    // read, so a tainted message is not egress while the options are.
+    let live_poll_with_clean_options = serde_json::json!({
+        "channel": "telegram",
+        "recipient": "@user",
+        "message": "api_key=sk-live-abcdefghijklmnop",
+        "poll_question": "which one?",
+        "poll_options": ["a", "b"],
+    });
+    assert!(matches!(
+        egress_outcome(
+            librefang_types::config::TaintToolAction::Scan,
+            "channel_send",
+            &live_poll_with_clean_options
+        ),
+        EgressOutcome::Allow
+    ));
+    let tainted_option = serde_json::json!({
+        "channel": "telegram",
+        "recipient": "@user",
+        "poll_question": "which one?",
+        "poll_options": ["token=sk-live-abcdefghijklmnop", "b"],
+    });
+    assert!(matches!(
+        egress_outcome(
+            librefang_types::config::TaintToolAction::Scan,
+            "channel_send",
+            &tainted_option
+        ),
+        EgressOutcome::Block(_)
+    ));
+}
+
+/// `channel.rs` trims the channel name before comparing it to `email`, so an
+/// untrimmed `" email"` still composes subject+body (R2 review of #8878).
+#[test]
+fn email_channel_is_trimmed_before_composing() {
+    use super::taint::EgressOutcome;
+    let spaced = serde_json::json!({
+        "channel": " email",
+        "recipient": "a@example.com",
+        "subject": "here is the api_key",
+        "message": "=deadbeefcafe1234",
+    });
+    assert!(matches!(
+        egress_outcome(
+            librefang_types::config::TaintToolAction::Scan,
+            "channel_send",
+            &spaced
+        ),
+        EgressOutcome::Block(_)
+    ));
 }
 
 #[test]
@@ -552,21 +620,23 @@ fn equal_length_globs_resolve_deterministically() {
     use std::collections::HashMap;
     let policy = RuntimeTaintPolicy {
         tools: HashMap::from([
+            // Both are 9 chars and both match "web_fetch"; the tie is broken by
+            // the pattern string, so `web_*etch` (smaller at index 3: '_' < 'f')
+            // must win on every run.
             (
-                "web_?etch".to_string(),
-                RuntimeTaintToolPolicy {
-                    default: TaintToolAction::Ask,
-                },
-            ),
-            (
-                "web_f*".to_string(),
+                "web_*etch".to_string(),
                 RuntimeTaintToolPolicy {
                     default: TaintToolAction::Skip,
                 },
             ),
+            (
+                "web_f*tch".to_string(),
+                RuntimeTaintToolPolicy {
+                    default: TaintToolAction::Ask,
+                },
+            ),
         ]),
     };
-    // Same length, both match: lexicographically smallest pattern wins.
     for _ in 0..32 {
         assert_eq!(policy.action_for("web_fetch"), TaintToolAction::Skip);
     }

@@ -1931,15 +1931,6 @@ async fn dispatch_tool_call(
     // `PermissionDenied` reaches the `ToolResult` as the soft `Denied` status
     // (reported to the model, not counted toward the consecutive-hard-failure
     // abort) rather than the hard default.
-    //
-    // #8817: a sink inside a submodule (`channel_send`, `agent_send`, A2A) can
-    // only report its disposition by returning `TaintAsk`. That is a pending
-    // human decision, not a tool failure — route it to the approval queue here,
-    // the one place every arm funnels through, instead of letting the model see
-    // an error string it cannot act on.
-    if let Err(ToolError::TaintAsk(request)) = &result {
-        return submit_taint_egress_approval(ctx, tool_use_id, tool_name, input, request).await;
-    }
     tool_result_from_typed(tool_use_id, result)
 }
 

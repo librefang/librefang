@@ -98,7 +98,12 @@ pub(super) async fn tool_a2a_send(
             // Pre-PR behaviour for this sink, and the contract the tests assert.
             return Err(ToolError::PermissionDenied(violation));
         }
-        super::taint::EgressOutcome::Ask(request) => return Err(ToolError::TaintAsk(request)),
+        // A derived value cannot be approved: the operator never sees the URL in
+        // the arguments, and the resume path re-derives it ungranted — so an
+        // `ask` here would re-prompt forever (R2 review of #8878). Block instead.
+        super::taint::EgressOutcome::Ask(request) => {
+            return Err(ToolError::PermissionDenied(request.violation));
+        }
     }
 
     // SECURITY (Bug #3786): the HTTP route at `/api/a2a/send` enforces a
