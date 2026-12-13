@@ -475,8 +475,8 @@ fn push_text(out: &mut Vec<EgressField>, field: &str, value: &serde_json::Value,
 /// This table is the *policy point* for runtime egress. The per-site checks it
 /// replaces were removed on purpose: two places deciding (and drifting) is the
 /// bug class #8817 exists to stop. The one field a table cannot see is an A2A
-/// URL resolved from `agent_name`, so that check stays in `a2a_send` behind a
-/// bypass flag.
+/// URL resolved from `agent_name`, so that check stays in `a2a_send`, where it
+/// runs on a grant-stripped gate and blocks instead of asking.
 pub(super) fn egress_fields(tool: &str, input: &serde_json::Value) -> Vec<EgressField> {
     let mut out = Vec::new();
     match tool {

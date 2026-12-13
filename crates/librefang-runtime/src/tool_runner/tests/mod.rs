@@ -593,8 +593,6 @@ fn ignored_channel_arguments_are_not_scanned() {
     ));
 }
 
-/// `channel.rs` trims the channel name before comparing it to `email`, so an
-/// untrimmed `" email"` still composes subject+body (R2 review of #8878).
 /// Media branches run above the poll branch: a poll request that also carries
 /// an image is sent as image+caption, so the caption (`message`) is egress even
 /// though a poll was asked for (R3 review of #8878).
@@ -618,6 +616,8 @@ fn media_caption_is_scanned_even_with_a_poll_requested() {
     ));
 }
 
+/// `channel.rs` trims the channel name before comparing it to `email`, so an
+/// untrimmed `" email"` still composes subject+body (R2 review of #8878).
 #[test]
 fn email_channel_is_trimmed_before_composing() {
     use super::taint::EgressOutcome;
