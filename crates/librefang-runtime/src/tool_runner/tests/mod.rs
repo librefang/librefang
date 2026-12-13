@@ -510,6 +510,42 @@ fn every_wired_tool_has_egress_fields() {
     }
 }
 
+/// Fields the channel drops for this input must not block the send: a victim of
+/// a false positive would be a payload that never left the process.
+#[test]
+fn ignored_channel_arguments_are_not_scanned() {
+    use super::taint::EgressOutcome;
+    let telegram_subject = serde_json::json!({
+        "channel": "telegram",
+        "recipient": "@user",
+        "message": "hello",
+        "subject": "api_key=sk-live-abcdefghijklmnop",
+    });
+    assert!(matches!(
+        egress_outcome(
+            librefang_types::config::TaintToolAction::Scan,
+            "channel_send",
+            &telegram_subject
+        ),
+        EgressOutcome::Allow
+    ));
+
+    let dead_poll = serde_json::json!({
+        "channel": "telegram",
+        "recipient": "@user",
+        "message": "hello",
+        "poll_options": ["token=sk-live-abcdefghijklmnop"],
+    });
+    assert!(matches!(
+        egress_outcome(
+            librefang_types::config::TaintToolAction::Scan,
+            "channel_send",
+            &dead_poll
+        ),
+        EgressOutcome::Allow
+    ));
+}
+
 #[test]
 fn equal_length_globs_resolve_deterministically() {
     use librefang_types::config::{RuntimeTaintPolicy, RuntimeTaintToolPolicy, TaintToolAction};

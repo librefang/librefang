@@ -504,13 +504,15 @@ pub(super) fn egress_fields(tool: &str, input: &serde_json::Value) -> Vec<Egress
         "channel_send" => {
             let sink = TaintSink::agent_message();
             push_text(&mut out, "$.message", &input["message"], &sink);
-            push_text(&mut out, "$.subject", &input["subject"], &sink);
-            // Email is the one channel that concatenates the subject into the
-            // message before sending (`Subject: ...\n\n<body>`), and the scanner
-            // normalises whitespace around `=`/`:` — so a key name in the subject
-            // and its value in the body only match once joined. Checking the
-            // halves separately loses that (R1 review of #8878).
+            // Only the email channel sends a subject at all — elsewhere the
+            // argument is ignored (`channel.rs`, `final_message`), and scanning
+            // it would block a call on a value that never leaves the process.
+            // Email also concatenates it into the body (`Subject: ...\n\n<body>`)
+            // and the scanner normalises whitespace around `=`/`:`, so a key name
+            // in the subject with its value in the body only matches once joined
+            // — hence both halves and the composed string (R1 review of #8878).
             if input["channel"].as_str() == Some("email") {
+                push_text(&mut out, "$.subject", &input["subject"], &sink);
                 if let Some(body) = input["message"].as_str().filter(|s| !s.is_empty()) {
                     let composed = match input["subject"].as_str().filter(|s| !s.is_empty()) {
                         Some(subject) => format!("Subject: {subject}\n\n{body}"),
@@ -524,18 +526,26 @@ pub(super) fn egress_fields(tool: &str, input: &serde_json::Value) -> Vec<Egress
                     );
                 }
             }
-            push_text(&mut out, "$.poll_question", &input["poll_question"], &sink);
-            if let Some(options) = input["poll_options"].as_array() {
-                for (i, option) in options.iter().enumerate() {
-                    push_text(&mut out, &format!("$.poll_options[{i}]"), option, &sink);
+            // The poll branch runs only when there is a question; without one
+            // the options/explanation are dead arguments and scanning them would
+            // refuse a send on a value the channel never receives.
+            if input["poll_question"]
+                .as_str()
+                .is_some_and(|q| !q.is_empty())
+            {
+                push_text(&mut out, "$.poll_question", &input["poll_question"], &sink);
+                if let Some(options) = input["poll_options"].as_array() {
+                    for (i, option) in options.iter().enumerate() {
+                        push_text(&mut out, &format!("$.poll_options[{i}]"), option, &sink);
+                    }
                 }
+                push_text(
+                    &mut out,
+                    "$.poll_explanation",
+                    &input["poll_explanation"],
+                    &sink,
+                );
             }
-            push_text(
-                &mut out,
-                "$.poll_explanation",
-                &input["poll_explanation"],
-                &sink,
-            );
         }
         "channel_dm" => {
             let sink = TaintSink::agent_message();
