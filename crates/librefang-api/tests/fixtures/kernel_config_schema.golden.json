@@ -6688,7 +6688,7 @@
       ]
     },
     "RuntimeTaintPolicy": {
-      "description": "Runtime egress taint policy — the `[taint_policy]` table.\n\nRuntime built-in tools (`web_fetch`, `channel_send`, `agent_send`, …) have no MCP server to hang a `taint_policy` on, so they get their own top-level table:\n\n```toml [taint_policy.tools.web_fetch] default = \"ask\" ```\n\nTool names match exactly first, then by the longest matching glob (the same precedence `[tool_timeouts]` uses). No entry means `scan`.",
+      "description": "Runtime egress taint policy — the `[taint_policy]` table.\n\nRuntime built-in tools (`web_fetch`, `channel_send`, `agent_send`, …) have no MCP server to hang a `taint_policy` on, so they get their own top-level table:\n\n```toml [taint_policy.tools.web_fetch] default = \"ask\" ```\n\nTool names match exactly first, then by the longest matching glob (the same precedence `[tool_timeouts]` uses). No entry means `scan`.\n\n`[[taint_rules]]` (rule sets with `warn` / `log` downgrades) apply to the MCP scanner only: runtime sinks have no rule-set registry, and this table deliberately exposes just `scan` / `ask` / `skip`.",
       "type": "object",
       "properties": {
         "tools": {

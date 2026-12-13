@@ -503,12 +503,20 @@ pub(super) fn egress_fields(tool: &str, input: &serde_json::Value) -> Vec<Egress
         }
         "channel_send" => {
             let sink = TaintSink::agent_message();
-            // The poll branch returns before the tool ever reads `message`
-            // (`channel.rs`, the poll block ends with `return Ok(result)`), and
-            // media attachments are rejected when a poll is present — so on a
-            // poll call only the poll fields are egress, and scanning `message`
-            // would refuse a send on a value nothing receives.
-            if input["poll_question"].as_str().is_some() {
+            // Media branches in `channel.rs` run *above* the poll branch and use
+            // `message` as the caption, so a secret in `message` must be scanned
+            // whenever media is attached — even if a poll was also requested
+            // (the poll is then rejected, but the media send still happens).
+            let has_media = ["image_url", "image_path", "file_url", "file_path"]
+                .iter()
+                .any(|k| {
+                    input
+                        .get(*k)
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| !s.is_empty())
+                });
+            let has_poll = input["poll_question"].as_str().is_some();
+            if has_poll {
                 push_text(&mut out, "$.poll_question", &input["poll_question"], &sink);
                 if let Some(options) = input["poll_options"].as_array() {
                     for (i, option) in options.iter().enumerate() {
@@ -521,15 +529,16 @@ pub(super) fn egress_fields(tool: &str, input: &serde_json::Value) -> Vec<Egress
                     &input["poll_explanation"],
                     &sink,
                 );
-            } else {
+            }
+            // With a poll and no media the tool returns before reading `message`;
+            // everywhere else it is the body or the caption (R3 review of #8878).
+            if !has_poll || has_media {
                 push_text(&mut out, "$.message", &input["message"], &sink);
                 // Only email sends a subject, and it trims the channel name
-                // before comparing (`channel.rs`), so `" email"` composes too.
-                // Email joins the subject into the body (`Subject: ...\n\n<body>`)
-                // and the scanner normalises whitespace around `=`/`:`, so a key
-                // name in the subject with its value in the body only matches
-                // once joined — hence both halves plus the composed string
-                // (R1/R2 review of #8878).
+                // before comparing, so `" email"` composes too. Email joins the
+                // subject into the body and the scanner normalises whitespace
+                // around `=`/`:`, so a key name in the subject with its value in
+                // the body only matches once joined (R1/R2 review of #8878).
                 if input["channel"].as_str().map(str::trim) == Some("email") {
                     push_text(&mut out, "$.subject", &input["subject"], &sink);
                     if let Some(body) = input["message"].as_str().filter(|s| !s.is_empty()) {
