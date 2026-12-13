@@ -112,6 +112,7 @@ impl LibreFangKernel {
     /// Both locks are taken **without waiting**.
     /// A record is an annotation on a message that was already delivered, and every attempt to bound the wait instead — 10 s, a minute, a budget per fire — either expired during a healthy turn or multiplied the cost across the fire's targets.
     /// A chat whose owning agent has a turn in flight is therefore skipped with a `warn!` and the fire moves on.
+    /// Which chats that covers depends on the turn: a canonical turn holds `agent_msg_locks[owner]` and skips every chat of that agent, while a channel turn holds only `session_msg_locks[sid]` and skips its own chat alone.
     /// Waiting for a turn is what this method no longer does; the only time it adds is one session read and one SQLite write, the latter bounded by the substrate's own busy timeout.
     ///
     /// The `held_agent_locks::scope` wrapper is load-bearing, not decoration: `append_message_to_session` skips re-locking only when it sees `is_held(owner)` on this task, and the registries are task-locals that do not exist outside a scope.

@@ -25843,3 +25843,48 @@ async fn a_turn_on_the_owner_skips_every_chat_it_owns() {
         );
     }
 }
+
+/// A channel turn in one chat holds only that chat's session lock, so the other
+/// chats of the same owner still get their record.
+///
+/// The "every chat that agent owns" boundary belongs to a *canonical* turn,
+/// which holds the agent lock; a channel turn is dispatched with a session
+/// override and holds `session_msg_locks[sid]` alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_turn_in_one_chat_does_not_block_another_chats_record() {
+    use librefang_runtime::held_agent_locks::{self, HeldSessionLockGuard};
+
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+    let busy_chat = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-1"), false);
+    let idle_chat = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-2"), false);
+
+    let session_lock = kernel
+        .agents
+        .session_msg_locks
+        .entry(busy_chat)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+
+    let outcome = held_agent_locks::scope(async {
+        // What an override turn holds: the session lock of *its* chat only.
+        let _guard = session_lock.lock_owned().await;
+        let _held = HeldSessionLockGuard::register(busy_chat);
+        kernel
+            .record_published_channel_delivery(job_agent, "job", "telegram", "chat-2", None, "hi")
+            .await
+    })
+    .await;
+
+    assert_eq!(
+        outcome,
+        RecordingOutcome::Recorded(idle_chat),
+        "a turn in one chat must not cost another chat its record"
+    );
+    assert_eq!(session_texts(&kernel, idle_chat).len(), 1);
+    assert!(
+        session_texts(&kernel, busy_chat).is_empty(),
+        "nothing may be written into the chat whose turn is in flight"
+    );
+}

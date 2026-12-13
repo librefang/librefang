@@ -150,8 +150,10 @@ The next agent turn therefore knows what the job published from that conversatio
 
 Recording is best-effort: it runs after the send, and a failure to record is logged while the message still counts as delivered.
 It takes the same locks a turn holds, so that turn's final save can never overwrite the record — but it takes them without waiting.
-The lock is per **agent**, not per conversation: a turn in flight on the chat's owning agent means the publication is not recorded, in that chat and in every other chat that agent owns.
-The record is therefore lost rather than delayed, and what it costs the fire is one session read and one write — never a wait for the turn.
+What that costs depends on which turn is running, because a turn holds one of two locks.
+A **canonical** turn — a scheduled fire on that agent, an agent-to-agent send, an API call — holds the agent lock, so the publication is not recorded in any chat that agent owns.
+A **channel** turn in one conversation holds only that conversation's lock, so the other conversations still get their record and only the busy one is skipped.
+Either way the record is lost rather than delayed, and what it costs the fire is one session read and one write — never a wait for the turn.
 
 ### Empty output
 
