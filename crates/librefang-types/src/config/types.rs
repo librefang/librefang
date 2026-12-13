@@ -7399,7 +7399,7 @@ impl Default for RuntimeTaintToolPolicy {
 ///
 /// Tool names match exactly first, then by the longest matching glob (the same
 /// precedence `[tool_timeouts]` uses). No entry means `scan`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeTaintPolicy {
     /// Per-tool actions, keyed by exact tool name or glob.

@@ -1099,6 +1099,12 @@ fn redacted_config_json(
         serde_json::to_value(&config.taint_rules).unwrap_or(serde_json::json!([]))
     );
 
+    // Runtime egress taint actions (#8817): tool -> scan/ask/skip. No secrets.
+    set!(
+        "taint_policy",
+        serde_json::to_value(&config.taint_policy).unwrap_or(serde_json::json!({}))
+    );
+
     // ── sidecar_channels (already redacted above — env_keys only, no values) ──
     set!("sidecar_channels", sidecar_channels);
 
