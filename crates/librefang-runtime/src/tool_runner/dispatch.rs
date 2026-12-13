@@ -524,7 +524,7 @@ async fn dispatch_tool_call(
     // The per-site checks this replaces were removed rather than duplicated:
     // two places deciding (and drifting) is the bug class #8817 exists to
     // stop. The one field a table cannot see — an A2A URL resolved from
-    // `agent_name` — keeps its check in `a2a_send`, behind `taint_bypass`.
+    // `agent_name` — keeps its check in `a2a_send`, on a grant-stripped gate.
     let taint_granted =
         taint_egress.is_some_and(|a| a.args_sha256 == librefang_types::taint::sha256_json(input));
     let egress_gate = EgressGate::new(*kernel, tool_name, input, taint_granted);

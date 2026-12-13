@@ -42,7 +42,9 @@ pub(super) async fn tool_a2a_send(
     // #8817: the egress boundary already applied the tool's `[taint_policy]` to
     // every argument field. The gate is here for the one field it cannot see —
     // the URL resolved from `agent_name` — so that URL gets the same
-    // `scan` / `ask` / `skip` treatment instead of a hard block.
+    // `scan` / `skip` treatment instead of a hard block. `ask` cannot apply
+    // here: the operator never sees a derived URL in the arguments, and the
+    // resume path re-derives it ungranted, so an approval would loop.
     gate: &crate::tool_runner::EgressGate<'_>,
 ) -> ToolResult {
     let kh = require_kernel_typed(kernel)?;
