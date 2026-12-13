@@ -237,7 +237,7 @@ pub(super) fn check_taint_outbound_text(payload: &str, sink: &TaintSink) -> Opti
 // the runtime sinks, in one place, so the two surfaces cannot drift.
 
 /// What an egress check decided about a single outbound field.
-pub(super) enum EgressOutcome {
+pub(crate) enum EgressOutcome {
     /// Clean, skipped by policy, or covered by a one-shot grant for these args.
     Allow,
     /// Hard block: the redacted violation message, unchanged from before `ask`.
@@ -255,7 +255,7 @@ pub(super) enum EgressOutcome {
 /// (`sha256_json(args) == approval.args_sha256`); it authorizes *every* field of
 /// this one call, which is what "the operator approved these exact arguments"
 /// means. A changed argument invalidates the hash and re-prompts.
-pub(super) struct EgressGate<'a> {
+pub(crate) struct EgressGate<'a> {
     action: librefang_types::config::TaintToolAction,
     tool: &'a str,
     args: &'a serde_json::Value,
@@ -280,6 +280,21 @@ impl<'a> EgressGate<'a> {
             tool,
             args,
             granted,
+        }
+    }
+
+    /// Same gate, one-shot grant removed.
+    ///
+    /// For a field the operator could not have seen when approving: a grant is
+    /// bound to the arguments, so it must not silently authorize a value the
+    /// boundary derived from something else (e.g. an A2A URL resolved from
+    /// `agent_name`).
+    pub(super) fn without_grant(&self) -> Self {
+        Self {
+            action: self.action,
+            tool: self.tool,
+            args: self.args,
+            granted: false,
         }
     }
 
@@ -414,7 +429,8 @@ fn display_egress_field(field: &str) -> String {
         return field.to_string();
     };
     let lower = name.to_ascii_lowercase();
-    let credential_shaped = SECRET_KEYS.iter().any(|k| *k == lower)
+    let credential_shaped = SECRET_HEADER_NAMES.iter().any(|h| *h == lower)
+        || SECRET_KEYS.iter().any(|k| *k == lower)
         || lower.starts_with("x-api-key")
         || lower.contains("token")
         || lower.contains("secret");
@@ -489,6 +505,25 @@ pub(super) fn egress_fields(tool: &str, input: &serde_json::Value) -> Vec<Egress
             let sink = TaintSink::agent_message();
             push_text(&mut out, "$.message", &input["message"], &sink);
             push_text(&mut out, "$.subject", &input["subject"], &sink);
+            // Email is the one channel that concatenates the subject into the
+            // message before sending (`Subject: ...\n\n<body>`), and the scanner
+            // normalises whitespace around `=`/`:` — so a key name in the subject
+            // and its value in the body only match once joined. Checking the
+            // halves separately loses that (R1 review of #8878).
+            if input["channel"].as_str() == Some("email") {
+                if let Some(body) = input["message"].as_str().filter(|s| !s.is_empty()) {
+                    let composed = match input["subject"].as_str().filter(|s| !s.is_empty()) {
+                        Some(subject) => format!("Subject: {subject}\n\n{body}"),
+                        None => body.to_string(),
+                    };
+                    push_text(
+                        &mut out,
+                        "$.subject+$.message",
+                        &serde_json::Value::String(composed),
+                        &sink,
+                    );
+                }
+            }
             push_text(&mut out, "$.poll_question", &input["poll_question"], &sink);
             if let Some(options) = input["poll_options"].as_array() {
                 for (i, option) in options.iter().enumerate() {
@@ -555,10 +590,4 @@ pub(super) fn check_egress(gate: &EgressGate<'_>, fields: &[EgressField]) -> Egr
         }
     }
     EgressOutcome::Allow
-}
-
-/// The tool's configured action, for call sites that only need the bypass test
-/// (the per-site checks skip when policy says `skip` or the call is granted).
-pub(super) fn egress_bypassed(gate: &EgressGate<'_>) -> bool {
-    gate.granted || matches!(gate.action, librefang_types::config::TaintToolAction::Skip)
 }

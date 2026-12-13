@@ -7,9 +7,8 @@
 //! string the LLM and operator logs see is unchanged.
 
 use super::error::{ToolError, ToolResult};
-use super::{check_taint_net_fetch, check_taint_outbound_text, require_kernel_typed};
+use super::require_kernel_typed;
 use crate::kernel_handle::prelude::*;
-use librefang_types::taint::TaintSink;
 use std::sync::Arc;
 
 /// Discover an external A2A agent by fetching its agent card.
@@ -40,11 +39,11 @@ pub(super) async fn tool_a2a_discover(input: &serde_json::Value) -> ToolResult {
 pub(super) async fn tool_a2a_send(
     input: &serde_json::Value,
     kernel: Option<&Arc<dyn KernelHandle>>,
-    // #8817: the egress boundary already applied the tool's `[taint_policy]`
-    // to every field it can see. This flag covers the one field it cannot —
-    // the URL resolved from `agent_name` — so a granted `ask` is not blocked
-    // by the second net. `false` (and no policy) is the historical behaviour.
-    taint_bypass: bool,
+    // #8817: the egress boundary already applied the tool's `[taint_policy]` to
+    // every argument field. The gate is here for the one field it cannot see —
+    // the URL resolved from `agent_name` — so that URL gets the same
+    // `scan` / `ask` / `skip` treatment instead of a hard block.
+    gate: &crate::tool_runner::EgressGate<'_>,
 ) -> ToolResult {
     let kh = require_kernel_typed(kernel)?;
     let message = input["message"]
@@ -81,32 +80,25 @@ pub(super) async fn tool_a2a_send(
         });
     };
 
-    // Taint sink: block secrets from being exfiltrated to an external A2A peer.
-    // Runs before the trust gate so a tainted-message attempt always reports
-    // the data-exfil reason (the test suite asserts this contract) — the
-    // trust gate is purely about target authorization and would mask the
-    // more serious finding. The original violation message is preserved inside
-    // PermissionDenied so its "taint"/"violation" wording survives.
-    if !taint_bypass {
-        if let Some(violation) = check_taint_outbound_text(message, &TaintSink::agent_message()) {
+    // Taint: `message` and `session_id` are argument fields, so the egress
+    // boundary already applied `[taint_policy]` to them (#8817). What it cannot
+    // see is the URL resolved from `agent_name` — route that through the same
+    // gate, with the one-shot grant removed: the operator approved these
+    // arguments, not a URL the kernel derived from a name.
+    let ungranted;
+    let url_gate: &super::taint::EgressGate<'_> = if input["agent_url"].as_str().is_some() {
+        gate
+    } else {
+        ungranted = gate.without_grant();
+        &ungranted
+    };
+    match url_gate.url("$.agent_url", &url) {
+        super::taint::EgressOutcome::Allow => {}
+        super::taint::EgressOutcome::Block(violation) => {
+            // Pre-PR behaviour for this sink, and the contract the tests assert.
             return Err(ToolError::PermissionDenied(violation));
         }
-    }
-    // Also gate the URL itself against query-string credential leaks.
-    if !taint_bypass {
-        if let Some(violation) = check_taint_net_fetch(&url) {
-            return Err(ToolError::PermissionDenied(violation));
-        }
-    }
-    // Gate session_id — an LLM-controlled string that reaches the external
-    // peer unchecked. Without this, secrets smuggled in session_id bypass
-    // both the message and URL taint scans.
-    if !taint_bypass {
-        if let Some(sid) = input["session_id"].as_str() {
-            if let Some(violation) = check_taint_outbound_text(sid, &TaintSink::agent_message()) {
-                return Err(ToolError::PermissionDenied(violation));
-            }
-        }
+        super::taint::EgressOutcome::Ask(request) => return Err(ToolError::TaintAsk(request)),
     }
 
     // SECURITY (Bug #3786): the HTTP route at `/api/a2a/send` enforces a
@@ -146,7 +138,14 @@ mod tests {
 
     #[tokio::test]
     async fn a2a_send_without_kernel_returns_unavailable() {
-        let r = tool_a2a_send(&json!({"message": "hi"}), None, false).await;
+        let input = json!({"message": "hi"});
+        let gate = crate::tool_runner::EgressGate::with_action(
+            librefang_types::config::TaintToolAction::Scan,
+            "a2a_send",
+            &input,
+            false,
+        );
+        let r = tool_a2a_send(&input, None, &gate).await;
         assert!(matches!(r, Err(ToolError::Unavailable("Kernel handle"))));
     }
 }

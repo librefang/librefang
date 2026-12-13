@@ -528,7 +528,6 @@ async fn dispatch_tool_call(
     let taint_granted =
         taint_egress.is_some_and(|a| a.args_sha256 == librefang_types::taint::sha256_json(input));
     let egress_gate = EgressGate::new(*kernel, tool_name, input, taint_granted);
-    let taint_bypass = egress_bypassed(&egress_gate);
     {
         let fields = egress_fields(tool_name, input);
         if !fields.is_empty() {
@@ -1603,7 +1602,7 @@ async fn dispatch_tool_call(
 
         // A2A outbound tools (cross-instance agent communication).
         "a2a_discover" => tool_a2a_discover(input).await,
-        "a2a_send" => tool_a2a_send(input, *kernel, taint_bypass).await,
+        "a2a_send" => tool_a2a_send(input, *kernel, &egress_gate).await,
 
         // Goal tracking tool.
         "goal_update" => tool_goal_update(input, *kernel),

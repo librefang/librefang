@@ -7399,6 +7399,10 @@ impl Default for RuntimeTaintToolPolicy {
 ///
 /// Tool names match exactly first, then by the longest matching glob (the same
 /// precedence `[tool_timeouts]` uses). No entry means `scan`.
+///
+/// `[[taint_rules]]` (rule sets with `warn` / `log` downgrades) apply to the MCP
+/// scanner only: runtime sinks have no rule-set registry, and this table
+/// deliberately exposes just `scan` / `ask` / `skip`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeTaintPolicy {
@@ -7419,10 +7423,14 @@ impl RuntimeTaintPolicy {
         if let Some(policy) = self.tools.get(tool) {
             return policy.default;
         }
+        // Longest pattern wins (most specific). Equal lengths are broken by the
+        // pattern string — lexicographically smallest wins — so two matching
+        // globs of the same width cannot resolve differently between runs
+        // (`HashMap` iteration order is not stable).
         self.tools
             .iter()
             .filter(|(pattern, _)| crate::capability::glob_matches(pattern, tool))
-            .max_by_key(|(pattern, _)| pattern.len())
+            .max_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| b.cmp(a)))
             .map(|(_, policy)| policy.default)
             .unwrap_or(TaintToolAction::Scan)
     }

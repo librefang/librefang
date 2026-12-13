@@ -136,7 +136,7 @@ fn test_taint_outbound_text_blocks_key_value_pairs() {
         "some text bearer=abc",
     ] {
         assert!(
-            check_taint_outbound_text(body, &sink).is_some(),
+            super::taint::check_taint_outbound_text(body, &sink).is_some(),
             "outbound taint check must reject {body:?}"
         );
     }
@@ -153,7 +153,7 @@ fn test_taint_outbound_text_blocks_well_known_prefixes() {
         "AIzaSyDummyGoogleKeyLooksLikeThis00",
     ] {
         assert!(
-            check_taint_outbound_text(tok, &sink).is_some(),
+            super::taint::check_taint_outbound_text(tok, &sink).is_some(),
             "outbound taint check must reject well-known prefix {tok:?}"
         );
     }
@@ -166,13 +166,13 @@ fn test_taint_outbound_text_blocks_long_opaque_tokens() {
     // prose: smells like a raw bearer token.
     let payload = "AbCdEf0123456789AbCdEf0123456789AbCdEf01";
     assert!(
-        check_taint_outbound_text(payload, &sink).is_some(),
+        super::taint::check_taint_outbound_text(payload, &sink).is_some(),
         "outbound taint check must reject long opaque token"
     );
     // Same length but with punctuation — also looks tokenish.
     let payload_punct = "abcdef0123456789-abcdef0123456789-abcdef";
     assert!(
-        check_taint_outbound_text(payload_punct, &sink).is_some(),
+        super::taint::check_taint_outbound_text(payload_punct, &sink).is_some(),
         "outbound taint check must reject punctuated token"
     );
 }
@@ -184,7 +184,7 @@ fn test_taint_outbound_text_allows_git_sha() {
     let sink = TaintSink::agent_message();
     let sha = "18060f6401234567890abcdef0123456789abcde";
     assert!(
-        check_taint_outbound_text(sha, &sink).is_none(),
+        super::taint::check_taint_outbound_text(sha, &sink).is_none(),
         "git commit SHA must not be treated as a secret"
     );
 }
@@ -195,7 +195,7 @@ fn test_taint_outbound_text_allows_sha256_hex() {
     let sink = TaintSink::agent_message();
     let digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     assert!(
-        check_taint_outbound_text(digest, &sink).is_none(),
+        super::taint::check_taint_outbound_text(digest, &sink).is_none(),
         "sha256 hex digest must not be treated as a secret"
     );
 }
@@ -206,7 +206,7 @@ fn test_taint_outbound_text_allows_uuid_hex() {
     let sink = TaintSink::agent_message();
     let uuid = "550e8400e29b41d4a716446655440000";
     assert!(
-        check_taint_outbound_text(uuid, &sink).is_none(),
+        super::taint::check_taint_outbound_text(uuid, &sink).is_none(),
         "undashed UUID must not be treated as a secret"
     );
 }
@@ -264,7 +264,7 @@ fn test_taint_outbound_text_allows_prose() {
         "",
     ] {
         assert!(
-            check_taint_outbound_text(benign, &sink).is_none(),
+            super::taint::check_taint_outbound_text(benign, &sink).is_none(),
             "outbound taint check must allow prose: {benign:?}"
         );
     }
@@ -277,7 +277,7 @@ fn test_taint_outbound_text_allows_short_identifiers() {
     // though it looks alphanumeric.
     let sink = TaintSink::agent_message();
     let id = "req_0123456789ab";
-    assert!(check_taint_outbound_text(id, &sink).is_none());
+    assert!(super::taint::check_taint_outbound_text(id, &sink).is_none());
 }
 
 // ── tool_a2a_send / tool_channel_send taint integration ─────────────
@@ -435,6 +435,128 @@ fn shell_exec_is_not_part_of_the_egress_boundary() {
         super::taint::egress_fields("shell_exec", &input).is_empty(),
         "shell_exec must stay a hard block, not a policy-driven sink"
     );
+}
+
+/// R1 review of #8878: email concatenates `Subject: …\n\n<body>` before
+/// sending, and the scanner normalises `\s*` around `=`/`:`. A key name in the
+/// subject with its value in the body therefore only matches on the join.
+#[test]
+fn email_subject_and_body_are_checked_as_one_string() {
+    use super::taint::EgressOutcome;
+    let split = serde_json::json!({
+        "channel": "email",
+        "recipient": "a@example.com",
+        "subject": "here is the api_key",
+        "message": "=deadbeefcafe1234",
+    });
+    let halves_only = serde_json::json!({
+        "channel": "telegram",
+        "recipient": "@user",
+        "subject": "here is the api_key",
+        "message": "=deadbeefcafe1234",
+    });
+
+    assert!(
+        matches!(
+            egress_outcome(
+                librefang_types::config::TaintToolAction::Scan,
+                "channel_send",
+                &split
+            ),
+            EgressOutcome::Block(_)
+        ),
+        "the composed subject+body must be scanned on email"
+    );
+    assert!(
+        matches!(
+            egress_outcome(
+                librefang_types::config::TaintToolAction::Scan,
+                "channel_send",
+                &halves_only
+            ),
+            EgressOutcome::Allow
+        ),
+        "the composed field must only exist for the channel that composes"
+    );
+}
+
+/// The boundary must stay in front of every sink it claims to cover: an empty
+/// table for a wired tool would silently restore the pre-#8817 hole.
+#[test]
+fn every_wired_tool_has_egress_fields() {
+    let cases = [
+        (
+            "web_fetch",
+            serde_json::json!({"url": "https://e/x", "body": "b"}),
+        ),
+        (
+            "web_fetch_to_file",
+            serde_json::json!({"url": "https://e/x"}),
+        ),
+        ("channel_send", serde_json::json!({"message": "m"})),
+        ("channel_dm", serde_json::json!({"message": "m"})),
+        ("agent_send", serde_json::json!({"message": "m"})),
+        (
+            "agent_spawn",
+            serde_json::json!({"name": "n", "system_prompt": "p"}),
+        ),
+        ("a2a_send", serde_json::json!({"message": "m"})),
+    ];
+    for (tool, input) in cases {
+        assert!(
+            !super::taint::egress_fields(tool, &input).is_empty(),
+            "{tool} is wired through the boundary and must expose its egress fields"
+        );
+    }
+}
+
+#[test]
+fn equal_length_globs_resolve_deterministically() {
+    use librefang_types::config::{RuntimeTaintPolicy, RuntimeTaintToolPolicy, TaintToolAction};
+    use std::collections::HashMap;
+    let policy = RuntimeTaintPolicy {
+        tools: HashMap::from([
+            (
+                "web_?etch".to_string(),
+                RuntimeTaintToolPolicy {
+                    default: TaintToolAction::Ask,
+                },
+            ),
+            (
+                "web_f*".to_string(),
+                RuntimeTaintToolPolicy {
+                    default: TaintToolAction::Skip,
+                },
+            ),
+        ]),
+    };
+    // Same length, both match: lexicographically smallest pattern wins.
+    for _ in 0..32 {
+        assert_eq!(policy.action_for("web_fetch"), TaintToolAction::Skip);
+    }
+}
+
+#[test]
+fn an_ungranted_gate_still_checks_a_resolved_value() {
+    use super::taint::{EgressGate, EgressOutcome};
+    let input = serde_json::json!({"message": "m"});
+    let granted = EgressGate::with_action(
+        librefang_types::config::TaintToolAction::Scan,
+        "a2a_send",
+        &input,
+        true,
+    );
+    assert!(matches!(
+        granted.url("$.agent_url", "https://peer/a2a"),
+        EgressOutcome::Allow
+    ));
+    // A field the operator never saw must not ride on the grant.
+    assert!(matches!(
+        granted
+            .without_grant()
+            .url("$.agent_url", "https://peer/a2a?api_key=sk-live-abc"),
+        EgressOutcome::Block(_)
+    ));
 }
 
 #[test]
