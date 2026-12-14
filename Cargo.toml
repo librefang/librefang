@@ -89,7 +89,7 @@ tracing-opentelemetry = "0.34"
 opentelemetry-http = "0.33"
 
 # Prometheus metrics
-metrics = "0.24"
+metrics = "0.25"
 metrics-exporter-prometheus = "0.18"
 
 # Time
