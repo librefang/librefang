@@ -264,6 +264,15 @@ impl CronScheduler {
                     "Cron: persisted job carries a session_mode that is ignored for its action"
                 );
             }
+            // #8875: the same treatment for a workflow job saved with a `peer_id` its steps never run under.
+            if let Err(reason) = meta.job.validate_peer_id() {
+                warn!(
+                    job_id = %meta.job.id,
+                    agent = %meta.job.agent_id,
+                    %reason,
+                    "Cron: persisted job carries a peer_id that is ignored for its action"
+                );
+            }
 
             if let CronSchedule::Cron { expr, .. } = &meta.job.schedule {
                 if compute_next_run_after_opt(&meta.job.schedule, now).is_none() {
@@ -351,6 +360,9 @@ impl CronScheduler {
         // #8533: refuse a `session_mode` on a workflow job, whose dispatch branch never reads it.
         // Enforced here rather than in `validate_with_home` so the boot-time re-validation of persisted jobs keeps legacy rows firing.
         job.validate_session_mode()
+            .map_err(LibreFangError::InvalidInput)?;
+        // #8875: refuse a `peer_id` on a workflow job, whose steps never run under it; same placement and reason as `session_mode` above.
+        job.validate_peer_id()
             .map_err(LibreFangError::InvalidInput)?;
 
         // Defense against silently-wedged cron expressions (#5113). The
@@ -486,6 +498,10 @@ impl CronScheduler {
         if action_updated {
             candidate
                 .validate_session_mode()
+                .map_err(LibreFangError::InvalidInput)?;
+            // #8875: the same for a `peer_id` a workflow action would never read.
+            candidate
+                .validate_peer_id()
                 .map_err(LibreFangError::InvalidInput)?;
         }
 
@@ -3177,6 +3193,51 @@ mod tests {
             .update_job(jobs[0].id, &serde_json::json!({ "name": "renamed" }))
             .expect("an edit that leaves the action alone must still be accepted");
         assert_eq!(updated.name, "renamed");
+    }
+
+    /// #8875: a workflow job's steps never run under `peer_id`, so creating one with the field, or switching an owned agent_turn job to a workflow, is refused; a legacy row that already carries it keeps loading and stays editable.
+    #[test]
+    fn peer_id_is_refused_on_workflow_jobs_but_legacy_rows_survive() {
+        let (sched, _tmp) = make_scheduler(100);
+        let mut job = make_job(AgentId::new());
+        job.action = workflow_action();
+        job.peer_id = Some("tg-42".into());
+        let err = sched
+            .add_job(job, false)
+            .expect_err("a workflow job must not be created with a peer_id");
+        assert!(matches!(err, LibreFangError::InvalidInput(_)), "{err:?}");
+        assert!(sched.list_all_jobs().is_empty());
+
+        let mut job = make_job(AgentId::new());
+        job.action = agent_turn_action();
+        job.peer_id = Some("tg-42".into());
+        let id = sched.add_job(job, false).unwrap();
+        let err = sched
+            .update_job(id, &serde_json::json!({ "action": workflow_action() }))
+            .expect_err("switching an owned job to workflow must be refused");
+        assert!(matches!(err, LibreFangError::InvalidInput(_)), "{err:?}");
+        assert!(matches!(
+            sched.get_job(id).unwrap().action,
+            CronAction::AgentTurn { .. }
+        ));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = AgentId::new();
+        {
+            let sched = CronScheduler::new(tmp.path(), 100);
+            let mut job = make_job(agent);
+            job.action = workflow_action();
+            job.peer_id = Some("tg-42".into());
+            sched.jobs.insert(job.id, JobMeta::new(job, false));
+            sched.persist().unwrap();
+        }
+        let sched = CronScheduler::new(tmp.path(), 100);
+        assert_eq!(sched.load().unwrap(), 1);
+        let jobs = sched.list_jobs(agent);
+        assert!(jobs[0].enabled, "a legacy row must not be quarantined");
+        sched
+            .update_job(jobs[0].id, &serde_json::json!({ "name": "renamed" }))
+            .expect("an edit that leaves the action alone must still be accepted");
     }
 
     /// Same atomicity guarantee in the other direction: failure in the

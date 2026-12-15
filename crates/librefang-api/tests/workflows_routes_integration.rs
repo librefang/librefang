@@ -2393,6 +2393,55 @@ async fn schedule_create_persists_peer_id_session_mode_and_delivery() {
     }
 }
 
+/// `POST /api/schedules` refuses `peer_id` on a workflow schedule (#8875).
+///
+/// The cron dispatcher's workflow branch runs its steps with no sender, so a stored `peer_id` would claim an owner for memory the steps still write unowned.
+/// The refusal names the field, leaves nothing in the scheduler, and an explicit null stays accepted.
+#[tokio::test(flavor = "multi_thread")]
+async fn schedule_create_refuses_peer_id_on_a_workflow_schedule() {
+    let h = boot().await;
+    let workflow_id = seed_workflow(&h).await;
+
+    let (status, body) = json_request(
+        &h,
+        Method::POST,
+        "/api/schedules",
+        Some(serde_json::json!({
+            "name": "workflow-peer",
+            "cron": "0 9 * * 1-5",
+            "workflow_id": workflow_id,
+            "peer_id": "tg-42",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+    let message = body["error"]
+        .as_str()
+        .or_else(|| body["error"]["message"].as_str())
+        .unwrap_or_default();
+    assert!(message.contains("peer_id"), "{body:?}");
+    assert!(message.contains("workflow"), "{body:?}");
+    assert!(
+        h._state.kernel.cron().list_all_jobs().is_empty(),
+        "a refused create must not leave a job behind"
+    );
+
+    let (status, body) = json_request(
+        &h,
+        Method::POST,
+        "/api/schedules",
+        Some(serde_json::json!({
+            "name": "workflow-peer-null",
+            "cron": "0 9 * * 1-5",
+            "workflow_id": workflow_id,
+            "peer_id": null,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body:?}");
+    assert!(body["peer_id"].is_null(), "{body:?}");
+}
+
 /// `POST /api/schedules` refuses `session_mode` on a workflow schedule (#8533).
 ///
 /// The cron dispatcher's workflow branch never reads `job.session_mode` — each step picks its session from `WorkflowStep.session_mode` or the target agent's manifest — so storing it would promise per-fire isolation that never happens.
