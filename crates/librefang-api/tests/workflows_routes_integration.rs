@@ -3140,3 +3140,150 @@ async fn workflow_dry_run_reports_an_unknown_agent_type_as_unresolved() {
     assert_eq!(body["valid"], false, "{body:?}");
     assert_eq!(body["steps"][0]["agent_found"], false, "{body:?}");
 }
+
+/// #8711: the dashboard's "Run now" button hits this route, so it must be the same fire as the tick — the job's owner in the episodic row and the job's `session_mode` deciding the session.
+///
+/// It used to call `send_message_with_handle`, which carries no `SenderContext` and no session override: an owned job produced `peer_id = NULL` rows from the dashboard while the schedule produced owned ones, and a `session_mode = "new"` job was replayed into the very `(agent, "cron")` session it exists to stay out of.
+#[tokio::test(flavor = "multi_thread")]
+async fn manual_agent_turn_run_uses_the_jobs_owner_and_session_mode_8711() {
+    use chrono::Utc;
+    use librefang_types::agent::{AgentManifest, ModelConfig, SessionId, SessionMode};
+    use librefang_types::memory::EPISODIC_SCOPE;
+    use librefang_types::scheduler::{CronAction, CronDelivery, CronJob, CronJobId, CronSchedule};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const OWNER: &str = "tg-owner-8711-dashboard";
+    let probe = "dashboard-run-probe";
+
+    let backend = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "chatcmpl-8711-dashboard",
+            "object": "chat.completion",
+            "choices": [{
+                "index": 0,
+                "message": { "role": "assistant", "content": "acknowledged" },
+                "finish_reason": "stop"
+            }],
+            "usage": { "prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7 }
+        })))
+        .mount(&backend)
+        .await;
+
+    let h = boot().await;
+    // The harness's own agent has no credentials; this one answers from the mock.
+    let agent_id = h
+        ._state
+        .kernel
+        .spawn_agent_typed(AgentManifest {
+            name: format!("schedule-run-fixture-{}", uuid::Uuid::new_v4()),
+            model: ModelConfig {
+                provider: "testprov".to_string(),
+                model: "mock-8711".to_string(),
+                base_url: Some(backend.uri()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect("spawn agent backed by the mock provider");
+
+    let job_id = h
+        ._state
+        .kernel
+        .cron()
+        .add_job(
+            CronJob {
+                id: CronJobId::new(),
+                agent_id,
+                name: "dashboard-run-probe".to_string(),
+                enabled: true,
+                schedule: CronSchedule::Every { every_secs: 3600 },
+                action: CronAction::AgentTurn {
+                    message: format!("{probe} report status"),
+                    model_override: None,
+                    timeout_secs: Some(60),
+                    pre_check_script: None,
+                    pre_script: None,
+                    silent_marker: None,
+                },
+                delivery: CronDelivery::None,
+                delivery_targets: Vec::new(),
+                peer_id: Some(OWNER.to_string()),
+                session_mode: Some(SessionMode::New),
+                created_at: Utc::now(),
+                last_run: None,
+                next_run: None,
+                owner: None,
+            },
+            false,
+        )
+        .expect("add schedule");
+
+    let (status, body) = json_request(
+        &h,
+        Method::POST,
+        &format!("/api/schedules/{job_id}/run"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_eq!(body["response"], "acknowledged");
+
+    let conn = h
+        ._state
+        .kernel
+        .memory_substrate()
+        .pool()
+        .get()
+        .expect("substrate pool is open");
+    let mut stmt = conn
+        .prepare(
+            "SELECT peer_id, json_extract(metadata, '$.session_scope') FROM memories \
+             WHERE scope = ?1 AND content LIKE ?2",
+        )
+        .expect("query prepares");
+    let mut rows = stmt
+        .query_map((EPISODIC_SCOPE, format!("%{probe}%")), |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+            ))
+        })
+        .expect("query runs");
+    let row = rows
+        .next()
+        .transpose()
+        .expect("row decodes")
+        .expect("the run wrote an episodic row");
+    assert_eq!(
+        row.0.as_deref(),
+        Some(OWNER),
+        "the dashboard run must write the job's owner, not NULL"
+    );
+    let shared = SessionId::for_channel(agent_id, "cron").to_string();
+    let scope = row
+        .1
+        .as_deref()
+        .expect("the replayed turn must record which session it ran in; a NULL scope would also pass a bare assert_ne");
+    assert_ne!(
+        scope, shared,
+        "a `session_mode = \"new\"` job must not be replayed into the shared cron session"
+    );
+    assert!(
+        h._state
+            .kernel
+            .memory_substrate()
+            .pool()
+            .get()
+            .expect("substrate pool is open")
+            .query_row(
+                "SELECT 1 FROM sessions WHERE id = ?1 AND agent_id = ?2",
+                (scope, agent_id.0.to_string()),
+                |_| Ok(()),
+            )
+            .is_ok(),
+        "the row's session must be a real session of this agent, scope: {scope}"
+    );
+}

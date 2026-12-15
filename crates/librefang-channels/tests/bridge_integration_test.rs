@@ -5021,3 +5021,84 @@ async fn model_button_callback_switches_model_for_authorized_user() {
 
     manager.stop().await;
 }
+
+// ---------------------------------------------------------------------------
+// `/schedule add` owner (#8711)
+// ---------------------------------------------------------------------------
+
+/// Records the `sender_id` the bridge hands to `/schedule add`.
+///
+/// The unit test in `bridge.rs` starts at `handle_command`, so it cannot see the step before it — `sender_user_id(message)`, which resolves the individual speaker out of a group message's metadata.
+/// Swapping that for `sender.platform_id` anywhere in the dispatch is exactly the drift this handle exists to catch, and both dispatch paths now share `run_command` so there is one place to get it wrong.
+struct ScheduleOwnerHandle {
+    seen: Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait]
+impl ChannelBridgeHandle for ScheduleOwnerHandle {
+    async fn send_message(&self, _agent_id: AgentId, _message: &str) -> Result<String, String> {
+        Ok(String::new())
+    }
+    async fn find_agent_by_name(&self, _name: &str) -> Result<Option<AgentId>, String> {
+        Ok(Some(AgentId::new()))
+    }
+    async fn list_agents(&self) -> Result<Vec<(AgentId, String)>, String> {
+        Ok(Vec::new())
+    }
+    async fn spawn_agent_by_name(&self, _manifest_name: &str) -> Result<AgentId, String> {
+        Err("spawn not implemented in mock".to_string())
+    }
+    async fn manage_schedule_text(
+        &self,
+        _action: &str,
+        _args: &[String],
+        sender_id: Option<&str>,
+    ) -> String {
+        self.seen
+            .lock()
+            .unwrap()
+            .push(sender_id.map(str::to_string));
+        "recorded".to_string()
+    }
+    fn record_consumer_lag(&self, _n: u64, _ctx: &'static str) {
+        // Test mock: no event bus to forward to.
+    }
+}
+
+/// `/schedule add` must own the job for the person who typed it, resolved from the message the way every other per-user decision is.
+/// In a group the `platform_id` is the room, so a command path reading it directly would attribute one member's schedule to the whole chat — and, since the job's fires write memory under that peer, to nobody in particular once strict peer recall filters on it.
+#[tokio::test]
+async fn schedule_add_through_the_inbound_path_uses_the_resolved_sender_id() {
+    use librefang_channels::bridge::SENDER_USER_ID_KEY;
+
+    let handle = Arc::new(ScheduleOwnerHandle {
+        seen: Mutex::new(Vec::new()),
+    });
+    let router = Arc::new(AgentRouter::new());
+    let (adapter, tx) = MockAdapter::new("schedule-owner-adapter", ChannelType::Slack);
+    let mut manager = BridgeManager::new(handle.clone(), router);
+    manager.start_adapter(adapter.clone()).await.unwrap();
+
+    let mut msg = make_command_msg(
+        ChannelType::Slack,
+        "C0DESIGN",
+        "schedule",
+        vec!["add", "coder", "0", "9", "*", "*", "*", "probe"],
+    );
+    msg.is_group = true;
+    msg.metadata.insert(
+        SENDER_USER_ID_KEY.to_string(),
+        serde_json::Value::String("U09ABC".to_string()),
+    );
+    tx.send(msg).await.unwrap();
+    wait_until("schedule add reached the handle", || {
+        !handle.seen.lock().unwrap().is_empty()
+    })
+    .await;
+
+    assert_eq!(
+        handle.seen.lock().unwrap().clone(),
+        vec![Some("U09ABC".to_string())],
+        "the speaker resolved out of the group metadata owns the job; the room id must never become the owner"
+    );
+}
