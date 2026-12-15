@@ -3331,10 +3331,10 @@ export const parseManifestToml = (toml: string): ParseResult | ParseError => {
   // underlying reason: forward compatibility. The daemon rejects an unknown
   // key anywhere inside schedule today — measured against the parse the PATCH
   // runs, `toml::from_str::<AgentManifest>`: a key inside the variant comes
-  // back as `unexpected keys in table: zz, available keys: cron` — so a
-  // preserved key is never a field it was reading — what preservation buys
-  // is a field a future
-  // manifest carries surviving an old editor's save. The `[schedule]` root is
+  // back as `unexpected keys in table: zz, available keys: cron, peer_id` —
+  // so what preservation buys is a field the daemon reads but the form does
+  // not render surviving the save: today that is `peer_id`, the owner a
+  // periodic or continuous loop runs as (#8872). The `[schedule]` root is
   // the one level with nothing to preserve: `ScheduleMode` is an
   // externally-tagged enum, so even a sibling key beside the variant is a
   // document the daemon rejects outright.

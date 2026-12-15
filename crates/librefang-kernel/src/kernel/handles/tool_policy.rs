@@ -35,6 +35,11 @@ impl kernel_handle::ToolPolicy for LibreFangKernel {
         cfg.tool_timeout_secs
     }
 
+    fn taint_tool_action(&self, tool_name: &str) -> librefang_types::config::TaintToolAction {
+        // Live config: a `[taint_policy]` edit takes effect on reload, like every other runtime tool check read from `self.config`.
+        self.config.load().taint_policy.action_for(tool_name)
+    }
+
     fn skill_env_passthrough_policy(
         &self,
     ) -> Option<librefang_types::config::EnvPassthroughPolicy> {

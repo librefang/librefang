@@ -568,6 +568,15 @@ export const groupKeys = {
 
 // M5 / #3203 — per-user spend ranking + per-user detail. Endpoint stubbed
 // until budget tracking sprouts a user dimension.
+// Per-conversation turn queue (#8849): one lane per (agent, session).
+export const turnQueueKeys = {
+  all: ["turnQueue"] as const,
+  lanes: () => [...turnQueueKeys.all, "lane"] as const,
+  agentLanes: (agentId: string) => [...turnQueueKeys.lanes(), agentId] as const,
+  lane: (agentId: string, sessionId: string) =>
+    [...turnQueueKeys.agentLanes(agentId), sessionId] as const,
+};
+
 export const userBudgetKeys = {
   all: ["userBudget"] as const,
   details: () => [...userBudgetKeys.all, "detail"] as const,

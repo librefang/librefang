@@ -101,7 +101,7 @@ seccompiler = { version = "0.5", optional = true }
 tokio = { workspace = true, features = ["test-util"] }
 serial_test = "4"
 proptest = "1"
-metrics-util = { version = "0.20", features = ["debugging"] }
+metrics-util = { version = "0.21", features = ["debugging"] }
 # Used by the Daytona backend wire-shape tests (#4677 review). Same
 # version that `librefang-channels`, `librefang-llm-drivers`, and
 # `librefang-runtime-mcp` already pin in this workspace, so no new

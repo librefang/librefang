@@ -2475,6 +2475,10 @@ fn map_stream_event(
                 }))
             }
         }
+        StreamEvent::Queued { admission_id } => Some(serde_json::json!({
+            "type": "queued",
+            "admission_id": admission_id,
+        })),
         _ => None, // Skip ToolInputDelta, ContentComplete
     }
 }
@@ -2788,6 +2792,22 @@ pub fn extract_think_content(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A queued turn must reach the browser as its own frame: without it the
+    /// WS client sees a turn that opened and closed with no output.
+    #[test]
+    fn queued_event_maps_to_a_queued_frame() {
+        let frame = map_stream_event(
+            &StreamEvent::Queued {
+                admission_id: "adm-1".to_string(),
+            },
+            VerboseLevel::On,
+            false,
+        )
+        .expect("a queued event must produce a frame");
+        assert_eq!(frame["type"], "queued");
+        assert_eq!(frame["admission_id"], "adm-1");
+    }
 
     #[test]
     fn test_ws_module_loads() {

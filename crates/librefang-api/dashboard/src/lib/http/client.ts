@@ -16,6 +16,7 @@ export { ApiError } from "./errors";
 // ---------------------------------------------------------------------------
 // Query functions (read)
 // ---------------------------------------------------------------------------
+export type { TurnQueueEntry, TurnQueueLane } from "../../api";
 export {
   // agents
   listAgents,
@@ -28,6 +29,9 @@ export {
   listAgentEvents,
   getAgentManifestHistory,
   listAgentSessions,
+  getTurnQueue,
+  discardQueuedTurn,
+  setTurnQueuePaused,
   listAgentTemplates,
   getAgentType,
   getAgentTypeRegistryDiff,
