@@ -2249,6 +2249,7 @@ describe("proactive_memory overrides", () => {
       session_scoped_recall: "false",
       min_similarity: "0.7",
       allow_self_consolidation: "true",
+      recall_unowned_memories: "true",
     };
 
     const parsed = parseManifestToml(serializeManifestForm(form));
@@ -2616,6 +2617,24 @@ describe("the schedule variants keep the keys the form does not render", () => {
 
     const round = serializeManifestForm(parsed.form, parsed.extras);
     expect(round).toContain("future_table = { depth = 2 }");
+  });
+
+  // #8872: `peer_id` names the sender a loop's turns run as. The form has no
+  // widget for it, so saving through the editor must carry it through rather
+  // than quietly turning an owned loop back into an unowned one.
+  it.each([
+    ["periodic", 'cron = "0 9 * * *"'],
+    ["continuous", "check_interval_secs = 60"],
+  ])("[schedule.%s] keeps the loop owner peer_id", (variant, body) => {
+    const parsed = parseManifestToml(
+      `name = "x"\n\n[schedule.${variant}]\n${body}\npeer_id = "tg-42"\n`,
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const round = parseManifestToml(serializeManifestForm(parsed.form, parsed.extras));
+    expect(round.ok).toBe(true);
+    if (!round.ok) return;
+    expect(round.extras.schedule?.[variant]).toEqual({ peer_id: "tg-42" });
   });
 
   // smol-toml parses integers past JavaScript's safe range as BigInt, and

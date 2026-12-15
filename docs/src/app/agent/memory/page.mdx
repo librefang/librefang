@@ -214,6 +214,22 @@ There is deliberately no kernel-global counterpart — a deployment-wide switch 
 Leaving it off costs nothing an operator cannot recover.
 `memory_semantic_duplicates` still reports every group the merge would have touched, and `POST /api/memory/agents/{id}/consolidate` still performs it with a human deciding when.
 
+### Memories with no owner
+
+On a turn that carries a sender identity, such as a channel message, recall returns only the memories written on that sender's behalf.
+Memories written without a sender — from the dashboard, a REST call without `sender_id`, the MCP bridge, an import — have no owner, so by default a channel turn does not see them even though a dashboard turn of the same agent does.
+
+An agent that serves one person through several surfaces can opt in to seeing them:
+
+```toml
+# {workspace}/agent.toml — NOT config.toml (#5476)
+[proactive_memory]
+recall_unowned_memories = true
+```
+
+Memories that belong to a different sender stay hidden either way.
+Leave it off for an agent shared by several people, because an unowned memory may have been written on anyone's behalf.
+
 ### Asking for nothing rather than noise
 
 Recall over-fetches candidates, ranks them by cosine similarity, and truncates to the top few.
@@ -423,7 +439,7 @@ Responses are capped at 64 MiB, connect timeout is 10s and total request timeout
 | DELETE | `/delete` | `{ id }` | ignored; any 2xx means deleted |
 | POST | `/get_embeddings` | `{ ids }` | `{ "<id>": [f32, …], … }` |
 
-`filter` is the caller's `MemoryFilter` serialized as-is — agent, source, scope, minimum confidence, created-at bounds, metadata equality pairs and peer.
+`filter` is the caller's `MemoryFilter` serialized as-is — agent, source, scope, minimum confidence, created-at bounds, metadata equality pairs, peer, and `include_unowned`, which asks for rows with no peer alongside the named one.
 Honouring it lets the backend prune before it ranks, which is the whole reason it is sent.
 
 ### What the backend does not get to decide

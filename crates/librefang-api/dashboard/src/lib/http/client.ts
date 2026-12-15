@@ -16,6 +16,7 @@ export { ApiError } from "./errors";
 // ---------------------------------------------------------------------------
 // Query functions (read)
 // ---------------------------------------------------------------------------
+export type { TurnQueueEntry, TurnQueueLane } from "../../api";
 export {
   // agents
   listAgents,
@@ -28,6 +29,9 @@ export {
   listAgentEvents,
   getAgentManifestHistory,
   listAgentSessions,
+  getTurnQueue,
+  discardQueuedTurn,
+  setTurnQueuePaused,
   listAgentTemplates,
   getAgentType,
   getAgentTypeRegistryDiff,
@@ -108,6 +112,13 @@ export {
   // plugins
   listPlugins,
   listPluginRegistries,
+  // context engine (all read-only)
+  getContextEngineHealth,
+  getContextEngineChain,
+  getContextEngineMetrics,
+  getContextEngineTraces,
+  getContextEngineConfig,
+  getContextEngineSandboxPolicy,
   // schedules & triggers
   listSchedules,
   listTriggers,
@@ -121,6 +132,8 @@ export {
   listSkills,
   getSkillDetail,
   getSupportingFile,
+  // skill version history (#8021)
+  getSkillHistory,
   // skill workshop pending review (#3328)
   listPendingCandidates,
   getPendingCandidate,
@@ -376,6 +389,8 @@ export {
   evolveDeleteSkill,
   evolveWriteFile,
   evolveRemoveFile,
+  // skill version history (#8021)
+  restoreSkillVersion,
   proposeSkillToRegistry,
   installSkill,
   uninstallSkill,

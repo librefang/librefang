@@ -407,6 +407,7 @@ mod tests {
                 }),
                 schedule: ScheduleMode::Continuous {
                     check_interval_secs: 30,
+                    peer_id: None,
                 },
                 ..Default::default()
             },
@@ -521,6 +522,7 @@ mod tests {
             autonomous: Some(AutonomousConfig::default()),
             schedule: ScheduleMode::Continuous {
                 check_interval_secs: 30,
+                peer_id: None,
             },
             ..Default::default()
         };
@@ -581,6 +583,7 @@ mod tests {
             autonomous: Some(AutonomousConfig::default()),
             schedule: ScheduleMode::Continuous {
                 check_interval_secs: 30,
+                peer_id: None,
             },
             ..Default::default()
         };
@@ -639,6 +642,7 @@ mod tests {
             autonomous: Some(AutonomousConfig::default()),
             schedule: ScheduleMode::Continuous {
                 check_interval_secs: 30,
+                peer_id: None,
             },
             ..Default::default()
         };
@@ -694,6 +698,7 @@ mod tests {
                 // Non-reactive so the heartbeat considers this agent at all.
                 schedule: ScheduleMode::Continuous {
                     check_interval_secs: 30,
+                    peer_id: None,
                 },
                 ..Default::default()
             },
@@ -745,6 +750,7 @@ mod tests {
             autonomous: Some(AutonomousConfig::default()),
             schedule: ScheduleMode::Continuous {
                 check_interval_secs: 30,
+                peer_id: None,
             },
             ..Default::default()
         };

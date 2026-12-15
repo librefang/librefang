@@ -243,6 +243,13 @@ export const skillKeys = {
     [...skillKeys.detail(name), "supportingFile"] as const,
   supportingFile: (name: string, path: string) =>
     [...skillKeys.supportingFiles(name), path] as const,
+  // Skill version history (#8021) — the store snapshots behind the drawer's
+  // History section. Nested under `detail(name)`, not a sibling of it, for the
+  // same reason as `agentKeys.manifestHistory`: every dashboard write that
+  // records a snapshot already invalidates the skill's detail, so the history
+  // refreshes after the very edit that added a row instead of needing each
+  // mutation to remember a second, explicit invalidation.
+  history: (name: string) => [...skillKeys.detail(name), "history"] as const,
   // Skill workshop (#3328) pending-candidate queries. Hierarchical so
   // `invalidateQueries({ queryKey: skillKeys.pending() })` clears every
   // pending list / detail at once after an approve / reject mutation.
@@ -561,6 +568,15 @@ export const groupKeys = {
 
 // M5 / #3203 — per-user spend ranking + per-user detail. Endpoint stubbed
 // until budget tracking sprouts a user dimension.
+// Per-conversation turn queue (#8849): one lane per (agent, session).
+export const turnQueueKeys = {
+  all: ["turnQueue"] as const,
+  lanes: () => [...turnQueueKeys.all, "lane"] as const,
+  agentLanes: (agentId: string) => [...turnQueueKeys.lanes(), agentId] as const,
+  lane: (agentId: string, sessionId: string) =>
+    [...turnQueueKeys.agentLanes(agentId), sessionId] as const,
+};
+
 export const userBudgetKeys = {
   all: ["userBudget"] as const,
   details: () => [...userBudgetKeys.all, "detail"] as const,
@@ -615,6 +631,16 @@ export const pluginKeys = {
   all: ["plugins"] as const,
   lists: () => [...pluginKeys.all, "list"] as const,
   registries: () => [...pluginKeys.all, "registries"] as const,
+};
+
+export const contextEngineKeys = {
+  all: ["contextEngine"] as const,
+  health: () => [...contextEngineKeys.all, "health"] as const,
+  chain: () => [...contextEngineKeys.all, "chain"] as const,
+  metrics: () => [...contextEngineKeys.all, "metrics"] as const,
+  traces: () => [...contextEngineKeys.all, "traces"] as const,
+  config: () => [...contextEngineKeys.all, "config"] as const,
+  sandboxPolicy: () => [...contextEngineKeys.all, "sandbox-policy"] as const,
 };
 
 export const configKeys = {

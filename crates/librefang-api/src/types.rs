@@ -492,7 +492,10 @@ pub struct MessageRequest {
     /// default.
     ///
     /// `reasoning_mode` is accepted as a deprecated alias on the wire
-    /// (#8591); responses and documentation use `reasoning_effort`.
+    /// (#8591); responses and documentation use `reasoning_effort`. A body
+    /// carrying both keys fails deserialization as a duplicate field (HTTP
+    /// 422) rather than silently picking one — the hand-parsed WS frame and
+    /// session PATCH route do accept both, with `reasoning_effort` winning.
     #[serde(default, alias = "reasoning_mode")]
     #[schema(value_type = Option<String>, example = "high")]
     pub reasoning_effort: Option<librefang_types::config::ReasoningMode>,
@@ -577,6 +580,11 @@ pub struct MessageResponse {
     /// auto-resolution that did not happen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Set when the conversation was already working and the message went to
+    /// the durable turn queue instead of running: the response is `202` and
+    /// this is the id the queue surface uses to show, discard or wait for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_admission_id: Option<String>,
 }
 
 /// Request to inject a message into a running agent's tool-execution loop (#956).
@@ -1230,6 +1238,7 @@ mod tests {
             thinking: None,
             owner_notice: None,
             session_id: None,
+            queued_admission_id: None,
         }
     }
 

@@ -135,8 +135,8 @@ vi.mock("../components/Typewriter_v2", () => ({
 vi.mock("../components/AuthenticatedImage", () => ({
   AuthenticatedImage: () => null,
 }));
-vi.mock("../components/ui/ToolCallsPanel", () => ({
-  ToolCallsPanel: () => null,
+vi.mock("../components/ui/TurnWorkLog", () => ({
+  TurnWorkLog: () => null,
 }));
 
 const uiState = {

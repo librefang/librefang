@@ -42,6 +42,7 @@ fn fully_populated_manifest() -> AgentManifest {
         module: "builtin:chat".into(),
         schedule: ScheduleMode::Periodic {
             cron: "0 9 * * *".into(),
+            peer_id: Some("tg-owner".into()),
         },
         session_mode: SessionMode::New,
         model: ModelConfig {

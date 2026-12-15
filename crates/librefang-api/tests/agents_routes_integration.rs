@@ -323,6 +323,60 @@ async fn test_get_agent_reports_injected_footprint_tokens_from_system_prompt() {
     );
 }
 
+/// #8801: with lazy tool loading on (the default) the request carries only the always-native subset, so `injected_footprint_tokens` must count that, not the full granted catalog.
+/// The catalog figure stays available as `injected_footprint_tokens_eager`, and an agent with `lazy_tools = false` reports the two as equal.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_get_agent_footprint_counts_the_request_tools_in_lazy_mode_8801() {
+    let h = boot(TEST_TOKEN).await;
+    let lazy_id = h
+        .state
+        .kernel
+        .spawn_agent_typed(AgentManifest {
+            name: "footprint-lazy".to_string(),
+            source_template: None,
+            ..AgentManifest::default()
+        })
+        .expect("spawn_agent");
+    let mut eager = AgentManifest {
+        name: "footprint-eager".to_string(),
+        source_template: None,
+        ..AgentManifest::default()
+    };
+    eager
+        .metadata
+        .insert("lazy_tools".to_string(), serde_json::json!(false));
+    let eager_id = h
+        .state
+        .kernel
+        .spawn_agent_typed(eager)
+        .expect("spawn_agent");
+
+    let (status, lazy) = send(h.app.clone(), get(&format!("/api/agents/{}", lazy_id))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lazy["lazy_tools"], true);
+    let granted = lazy["tools_granted"].as_u64().expect("tools_granted");
+    let in_request = lazy["tools_in_request"].as_u64().expect("tools_in_request");
+    assert!(
+        in_request < granted,
+        "a default agent is over the lazy threshold, so the request must carry fewer tools than it is granted: {in_request} vs {granted}"
+    );
+    let request_tokens = lazy["injected_footprint_tokens"].as_u64().unwrap();
+    let eager_tokens = lazy["injected_footprint_tokens_eager"].as_u64().unwrap();
+    assert!(
+        request_tokens < eager_tokens,
+        "lazy footprint must be below the catalog footprint: {request_tokens} vs {eager_tokens}"
+    );
+
+    let (status, eager) = send(h.app.clone(), get(&format!("/api/agents/{}", eager_id))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(eager["lazy_tools"], false);
+    assert_eq!(eager["tools_in_request"], eager["tools_granted"]);
+    assert_eq!(
+        eager["injected_footprint_tokens"],
+        eager["injected_footprint_tokens_eager"]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_get_agent_exposes_the_full_mcp_grant_state_6565() {
     let h = boot(TEST_TOKEN).await;

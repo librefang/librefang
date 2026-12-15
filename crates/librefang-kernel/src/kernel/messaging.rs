@@ -384,7 +384,9 @@ impl LibreFangKernel {
     ///
     /// Returns a synthetic `SenderContext` populated with:
     /// - `channel` — the channel type (e.g. `"telegram"`, `"discord"`)
-    /// - `account_id` — the specific bot instance's `account_id` (when set)
+    /// - `account_id` — deliberately left `None`: this context describes a turn that arrived from nowhere (trigger dispatches, wake-idle turns), so it must not claim an originating account.
+    ///   `send_message_full` stamps it into `sender_account_id`, and a non-empty stamp *enables* the #6443 cross-account guard for agents that talk to several bots — a behaviour change none of these callers ask for.
+    ///   Callers that need to *send* from a specific instance go through [`Self::forward_to_channel`], which resolves the instance and sends in one step.
     /// - `use_canonical_session = true` — preserves the trigger's existing
     ///   `session_mode` semantics; without this the kernel would switch to a
     ///   channel-scoped `SessionId::for_channel(agent, channel)` which would
@@ -397,24 +399,127 @@ impl LibreFangKernel {
         let entry = self.agents.registry.get(agent_id)?;
         let agent_name = entry.name.clone();
         let cfg = self.config.load_full();
+        sidecar_home_channel(&cfg.sidecar_channels, &agent_name).map(|home| home.ctx)
+    }
 
-        // Every channel is a sidecar; scan `cfg.sidecar_channels` for the
-        // first entry whose `default_agent` names this agent. The effective
-        // channel key is `channel_type` when set, else the entry `name` —
-        // same mapping `sidecar_default_agent` in channel_sender.rs uses
-        // for the inverted lookup.
-        cfg.sidecar_channels.iter().find_map(|sc| {
-            if sc.agent.as_deref() != Some(agent_name.as_str()) {
-                return None;
-            }
-            let channel = sc.channel_type.clone().unwrap_or_else(|| sc.name.clone());
-            Some(SenderContext {
-                channel,
-                account_id: None,
-                use_canonical_session: true,
-                ..Default::default()
+    /// The sidecar record behind `account`, matched by the same identities
+    /// `resolve_channel_adapter` accepts: the config `name` first, then whatever the
+    /// adapter itself reports (`account_id()` / `reported_account_id()`), mapped back
+    /// through the adapter to its config record.
+    fn sidecar_record_for_account(
+        &self,
+        cfg: &librefang_types::config::KernelConfig,
+        account: &str,
+    ) -> Option<HomeSidecar> {
+        if let Some(record) = sidecar_by_name(&cfg.sidecar_channels, account) {
+            return Some(record);
+        }
+        // A sidecar may stamp an id it reported on `ready` instead of its config
+        // name; the channel resolver accepts that, so this lookup has to as well or
+        // the forward silently falls back to the home adapter.
+        // Collect, do not pick: an adapter is registered under two keys (bare and
+        // qualified), so one instance can appear twice, while two *different*
+        // instances answering to one account are two tenants and must not be
+        // resolved by `DashMap` iteration order — the same rule
+        // `resolve_channel_adapter` applies.
+        let mut names: Vec<String> = self
+            .mesh
+            .channel_adapters
+            .iter()
+            .filter(|e| {
+                let adapter = e.value();
+                adapter.account_id() == Some(account)
+                    || adapter.reported_account_id() == Some(account)
             })
-        })
+            .map(|e| e.value().name().to_string())
+            .collect();
+        names.sort();
+        names.dedup();
+        match names.as_slice() {
+            [single] => sidecar_by_name(&cfg.sidecar_channels, single),
+            [] => None,
+            _ => {
+                tracing::warn!(
+                    account,
+                    candidates = ?names,
+                    "delegation forward: several adapters answer to the recorded account; \
+                     not guessing which one owns the conversation"
+                );
+                None
+            }
+        }
+    }
+
+    /// Deliver `body` to `chat_id` on `account_id`, falling back to the agent's
+    /// **home sidecar instance** when the caller has no recorded account.
+    ///
+    /// Both halves of the address are resolved here, in one place, because they
+    /// are useless apart: `channel` is the channel *type*, which does not
+    /// address an instance on a daemon running several adapters of one type,
+    /// while the instance name is the identity `resolve_channel_adapter` matches
+    /// against `adapter.name()`. Keeping the pair behind one method is also what
+    /// keeps the identity out of the turn context — putting it in
+    /// `SenderContext.account_id` would stamp `sender_account_id` onto turns
+    /// that arrived from nowhere and switch the #6443 cross-account guard on for
+    /// them (see [`Self::resolve_agent_home_channel`]).
+    ///
+    /// `account_id` is the adapter the originating turn arrived on, recorded
+    /// with the async task. When it is present the forward goes out through that
+    /// bot: a conversation belongs to the adapter that received it, and a daemon
+    /// can bind several bots of one type to the same agent. The home instance
+    /// stays the fallback for tasks registered without an account — workflows,
+    /// background processes, and callerless sends.
+    ///
+    /// Returns `Ok(String::new())` when the agent has no home sidecar: there is
+    /// nowhere to forward to, which is not an error for the best-effort callers.
+    /// A real send always carries the adapter's own confirmation text, so the empty
+    /// string unambiguously means "nothing was sent".
+    pub(crate) async fn forward_to_channel(
+        &self,
+        agent_id: AgentId,
+        chat_id: &str,
+        body: &str,
+        account_id: Option<&str>,
+    ) -> KernelResult<String> {
+        let Some(entry) = self.agents.registry.get(agent_id) else {
+            return Ok(String::new());
+        };
+        let agent_name = entry.name.clone();
+        let cfg = self.config.load_full();
+        // The recorded account wins: the conversation belongs to the adapter
+        // that received it, and that record also carries the channel type, so a
+        // task posted from a bot the agent does not count as its "home" still
+        // forwards correctly.
+        let account_id = account_id.filter(|a| !a.is_empty());
+        let record = account_id
+            .and_then(|a| self.sidecar_record_for_account(&cfg, a))
+            .or_else(|| {
+                if let Some(a) = account_id {
+                    // Falling back to the home adapter delivers the result
+                    // through a bot the conversation may not belong to. Silent
+                    // by construction until now: the send still succeeds, so
+                    // nothing else would notice.
+                    tracing::warn!(
+                        agent = %agent_name,
+                        account = a,
+                        "delegation forward: recorded account has no unambiguous sidecar \
+                         record; trying the agent's home adapter"
+                    );
+                }
+                sidecar_home_channel(&cfg.sidecar_channels, &agent_name)
+            });
+        let Some(record) = record else {
+            return Ok(String::new());
+        };
+        self.send_channel_message(
+            &record.ctx.channel,
+            chat_id,
+            body,
+            None,
+            Some(record.instance.as_str()),
+        )
+        .await
+        .map_err(KernelError::from)
     }
 
     /// Resolve the **default outbound conversation id** for an agent's home
@@ -439,6 +544,71 @@ impl LibreFangKernel {
     }
 }
 
+/// An agent's home sidecar channel: the turn context plus the instance identity.
+///
+/// Deliberately private: the pair is assembled inside
+/// [`LibreFangKernel::forward_to_channel`], and `ctx` alone leaves this module
+/// only as the turn context of [`LibreFangKernel::resolve_agent_home_channel`], which
+/// never sends.
+struct HomeSidecar {
+    /// Turn context. `account_id` stays `None` so the #6443 cross-account guard
+    /// keeps no-opping for turns that arrived from nowhere.
+    ctx: SenderContext,
+    /// The sidecar's `name`, which is the identity `resolve_channel_adapter`
+    /// matches against `adapter.name()`.
+    instance: String,
+}
+
+/// The sidecar record that registers `name` as its instance, if one exists.
+fn sidecar_by_name(
+    sidecar_channels: &[librefang_types::config::SidecarChannelConfig],
+    name: &str,
+) -> Option<HomeSidecar> {
+    sidecar_channels
+        .iter()
+        .find(|sc| sc.name == name)
+        .map(home_from_config)
+}
+
+/// Build the turn context and instance identity from one `[[sidecar_channels]]`
+/// record.
+fn home_from_config(sc: &librefang_types::config::SidecarChannelConfig) -> HomeSidecar {
+    HomeSidecar {
+        ctx: SenderContext {
+            channel: sc.channel_type.clone().unwrap_or_else(|| sc.name.clone()),
+            account_id: None,
+            use_canonical_session: true,
+            ..Default::default()
+        },
+        instance: sc.name.clone(),
+    }
+}
+
+/// Resolve an agent's home sidecar channel by scanning `sidecar_channels` for
+/// the first entry whose `agent` names it.
+///
+/// The channel key is `channel_type` when set, else the entry `name` — the same
+/// mapping `sidecar_default_agent` in `channel_sender.rs` uses for the inverted
+/// lookup. When `channel_type` differs from `name`, that key is a channel *type*
+/// and addresses no instance on its own: the bridge seeds the registry by
+/// adapter `name` (`channel_bridge.rs`), so the lookup falls through to a
+/// by-type scan, where a daemon running several adapters of one type needs
+/// `instance` to disambiguate. When `channel_type` is absent the plain key *is*
+/// the instance and the by-type scan is never reached.
+///
+/// The two halves therefore travel together, and
+/// [`LibreFangKernel::forward_to_channel`] is the only place that pairs
+/// them with an outbound send.
+fn sidecar_home_channel(
+    sidecar_channels: &[librefang_types::config::SidecarChannelConfig],
+    agent_name: &str,
+) -> Option<HomeSidecar> {
+    sidecar_channels
+        .iter()
+        .find(|sc| sc.agent.as_deref() == Some(agent_name))
+        .map(home_from_config)
+}
+
 /// Pure resolver: the `default_conversation` of the first `sidecar_channels`
 /// entry whose `agent` (a.k.a. `default_agent`) names `agent_name`, filtered
 /// to non-empty values.
@@ -451,8 +621,8 @@ fn sidecar_default_conversation(
     sidecar_channels: &[librefang_types::config::SidecarChannelConfig],
     agent_name: &str,
 ) -> Option<String> {
-    // Resolve the SAME channel `resolve_agent_home_channel` picks — the first
-    // entry whose agent matches — and read only THAT channel's
+    // Resolve the SAME entry `sidecar_home_channel` picks — the first one whose
+    // agent matches — and read only THAT channel's
     // `default_conversation`. Using `find().and_then()` (not `find_map`) is
     // load-bearing: if the home channel has no default we must return `None`,
     // never skip ahead to a *different* channel's default. Otherwise a forward
@@ -467,6 +637,22 @@ fn sidecar_default_conversation(
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
         })
+}
+
+/// Suffix of the note prepended to every ephemeral turn (#8781).
+const EPHEMERAL_NO_TOOLS_NOTE: &str = "this turn has no tools — the tool channel is off. \
+     Answer in text only. If the request needs a tool, say so and point the user to the main chat.";
+
+/// Build the message an ephemeral turn actually receives (#8781).
+///
+/// The tool list on this path is empty on purpose (see `let tools` below): a
+/// side question must not be able to write to memory or disk. The model,
+/// however, still reads the agent's system prompt and tool catalogue as usual,
+/// so without being told it answers a work request by *writing* a tool call as
+/// text — which the reply guard can only turn into an apology. Naming the
+/// restriction in the turn is what lets it answer "this needs the main chat".
+fn ephemeral_turn_message(message: &str) -> String {
+    format!("[System: {EPHEMERAL_NO_TOOLS_NOTE}]\n\n{message}")
 }
 
 impl LibreFangKernel {
@@ -736,9 +922,10 @@ impl LibreFangKernel {
         );
 
         let start_time = std::time::Instant::now();
+        let ephemeral_message = ephemeral_turn_message(message);
         let result = run_agent_loop(
             &manifest,
-            message,
+            &ephemeral_message,
             &mut ephemeral_session,
             &self.memory.substrate,
             driver,
@@ -800,6 +987,7 @@ impl LibreFangKernel {
                 // `None`). Anything it creates is recorded unowned rather
                 // than attributed to the agent that ran it.
                 acting_principal: None,
+                tool_channel_off: Some(librefang_runtime::agent_loop::ToolChannelOff::Ephemeral),
             },
         )
         .await
@@ -1009,6 +1197,76 @@ impl LibreFangKernel {
         .await
     }
 
+    /// Effective session a send would land in, without sending it.
+    ///
+    /// The turn queue needs the lane before dispatching: whether a message has
+    /// to wait is a property of `(agent, session)`, and the session is resolved
+    /// inside the send path by `session_mode`, the sender context and any
+    /// explicit override. This mirrors that resolution so the gate and the send
+    /// cannot disagree about which conversation a message belongs to.
+    pub fn dispatch_session_id(
+        &self,
+        agent_id: AgentId,
+        sender_context: Option<&SenderContext>,
+        session_mode_override: Option<librefang_types::agent::SessionMode>,
+        session_id_override: Option<SessionId>,
+    ) -> Option<SessionId> {
+        let entry = self.agents.registry.get(agent_id)?;
+        resolve_dispatch_session_id(
+            &entry.manifest.module,
+            agent_id,
+            entry.session_id,
+            entry.manifest.session_mode,
+            sender_context,
+            session_mode_override,
+            session_id_override,
+        )
+    }
+
+    /// Whether a turn is currently running for this lane.
+    ///
+    /// Probes the one serialization lock a send for this lane would take, never both: `session_scoped` is the same predicate the dispatch paths use to choose the lock (an explicit session override that is not the agent's canonical session takes the per-session lock, everything else takes the per-agent lock).
+    /// Probing both would read an unrelated turn as busy, e.g. a scoped side session holding its session lock would queue a canonical send whose per-agent lock is free.
+    /// The turn queue probes this before dispatching, so a second message waits in the queue instead of parking on the mutex for the length of the running turn.
+    pub fn turn_in_flight(
+        &self,
+        agent_id: AgentId,
+        session_id: SessionId,
+        session_scoped: bool,
+    ) -> bool {
+        // A lock this task already holds means the call is re-entrant (an `agent_send` inside a running turn, or the pre-loop compactor): it must proceed on the same task, not queue behind itself.
+        if librefang_runtime::held_agent_locks::is_session_held(session_id)
+            || librefang_runtime::held_agent_locks::is_held(agent_id)
+        {
+            return false;
+        }
+        // Otherwise a taken mutex means some *other* task is running a turn for this lane.
+        // `try_lock` is the only probe that answers that without parking the caller.
+        if session_scoped {
+            self.agents
+                .session_msg_locks
+                .get(&session_id)
+                .is_some_and(|lock| lock.try_lock().is_err())
+        } else {
+            self.agents
+                .agent_msg_locks
+                .get(&agent_id)
+                .is_some_and(|lock| lock.try_lock().is_err())
+        }
+    }
+
+    /// Whether a send with this session override takes the per-session lock rather than the per-agent one.
+    ///
+    /// The single source of the predicate both dispatch paths and the turn queue use, so the gate probes exactly the lock the send would take.
+    pub(crate) fn takes_session_lock(
+        &self,
+        agent_id: AgentId,
+        session_id_override: Option<SessionId>,
+    ) -> bool {
+        let canonical_session_id = self.agents.registry.get(agent_id).map(|e| e.session_id);
+        matches!(session_id_override, Some(sid) if Some(sid) != canonical_session_id)
+    }
+
     /// Same as [`Self::send_message_full`] but threads an optional upstream
     /// [`SessionInterrupt`] so a parent session's `/stop` can cascade into
     /// this subagent's loop (issue #3044). Used by `tool_agent_send` when
@@ -1168,6 +1426,50 @@ impl LibreFangKernel {
             Some(_) => {}
         }
 
+        // Resolve the effective session id before the lock is taken: the turn
+        // queue gate needs the lane, and the gate must run *before* parking on
+        // the conversation mutex. The resolved id is also the one passed down
+        // as an explicit override, so the kernel and the log line agree even
+        // when `session_mode = "new"` would mint a fresh session.
+        let resolved_session_id: Option<SessionId> =
+            self.agents.registry.get(agent_id).and_then(|gate_entry| {
+                resolve_dispatch_session_id(
+                    &gate_entry.manifest.module,
+                    agent_id,
+                    gate_entry.session_id,
+                    gate_entry.manifest.session_mode,
+                    sender_context,
+                    session_mode_override,
+                    session_id_override,
+                )
+            });
+
+        // Turn queue gate: a second turn for the same conversation waits in
+        // the durable queue instead of parking on the session lock for the
+        // whole running turn. Nothing has been reserved yet on this path, so
+        // there is nothing to release.
+        // A send that carries content blocks (images, files) is not queued:
+        // the row stores the text only, so a replay would silently drop the
+        // attachments. It waits on the lock like any other caller until the
+        // queue can persist blocks.
+        let carries_blocks = content_blocks
+            .as_ref()
+            .is_some_and(|blocks| !blocks.is_empty());
+        if let Some(session_id) = resolved_session_id.filter(|_| !carries_blocks) {
+            if let Some(admission_id) = self.enqueue_if_conversation_busy(
+                agent_id,
+                session_id,
+                session_lock_key.is_some(),
+                sender_context,
+                message,
+            ) {
+                return Ok(AgentLoopResult {
+                    queued: Some(admission_id),
+                    ..AgentLoopResult::default()
+                });
+            }
+        }
+
         // When the caller supplies an explicit session_id, scope the lock to that
         // session so concurrent messages to *different* sessions of the same agent
         // are not serialized against each other (multi-tab / multi-session UIs).
@@ -1287,21 +1589,6 @@ impl LibreFangKernel {
             usd_reservation.release();
             return Ok(AgentLoopResult::default());
         }
-
-        // Resolve the effective session id up front for the LLM path so we
-        // can include it in supervisor / failure logs below, then pass it
-        // back down as the explicit override so the kernel and the log line
-        // agree on the id even when `session_mode = "new"` would otherwise
-        // mint a fresh session inside `execute_llm_agent`.
-        let resolved_session_id: Option<SessionId> = resolve_dispatch_session_id(
-            &entry.manifest.module,
-            agent_id,
-            entry.session_id,
-            entry.manifest.session_mode,
-            sender_context,
-            session_mode_override,
-            session_id_override,
-        );
 
         // Dispatch based on module type
         let result = match entry.manifest.module.as_str() {
@@ -1869,6 +2156,7 @@ impl LibreFangKernel {
             // the first point where this agent's manifest is in hand — the
             // same place `compaction_config` above is filled in.
             acting_principal: None,
+            tool_channel_off: None,
         };
         self.send_message_streaming_with_sender_and_opts(
             effective_id,
@@ -2116,6 +2404,7 @@ impl LibreFangKernel {
             // creates is recorded against the agent's configured owner or
             // nothing — never against the person whose turn spawned it.
             acting_principal: None,
+            tool_channel_off: None,
         };
         // INVARIANT: forks must use the canonical session so the parent turn's
         // prompt-cache prefix is reused. Do NOT pass a `session_id_override`
@@ -2205,6 +2494,7 @@ impl LibreFangKernel {
             // the first point where this agent's manifest is in hand — the
             // same place `compaction_config` above is filled in.
             acting_principal: None,
+            tool_channel_off: None,
         };
         self.send_message_streaming_with_sender_and_opts(
             agent_id,
@@ -2512,6 +2802,35 @@ impl LibreFangKernel {
             }
         };
 
+        // Turn queue gate (streaming path). Forks never queue: they share the
+        // parent's turn by construction.
+        if !loop_opts.is_fork {
+            if let Some(admission_id) = self.enqueue_if_conversation_busy(
+                agent_id,
+                effective_session_id,
+                self.takes_session_lock(agent_id, session_id_override),
+                sender_context,
+                message,
+            ) {
+                token_reservation.release();
+                usd_reservation.release();
+                // Capacity 1 and one send: `try_send` cannot fail here, and
+                // this dispatch path is synchronous, so nothing may await.
+                let (tx, rx) = tokio::sync::mpsc::channel(1);
+                let _ = tx.try_send(librefang_llm_driver::StreamEvent::Queued {
+                    admission_id: admission_id.clone(),
+                });
+                drop(tx);
+                let handle = tokio::spawn(async move {
+                    Ok(AgentLoopResult {
+                        queued: Some(admission_id),
+                        ..AgentLoopResult::default()
+                    })
+                });
+                return Ok((rx, handle));
+            }
+        }
+
         // Register the SessionInterrupt clone now that `effective_session_id`
         // is known. Forks deliberately skip this — they share the parent's
         // entry by lookup (see `run_forked_agent_streaming`) and must not
@@ -2733,7 +3052,9 @@ impl LibreFangKernel {
             super::manifest_helpers::apply_session_reasoning_effort(&mut manifest, token);
         }
 
-        // Apply per-call thinking override (from API request).
+        // Apply per-call thinking override (from API request). The frame is
+        // the top rung, so an explicit `thinking: false` clears a session pin
+        // set above; an untouched frame resolves to `Inherit` and keeps it.
         apply_thinking_override(&mut manifest, thinking_override);
 
         // Coercion (#8591): the catalog's declared policy is authoritative, and
@@ -2741,7 +3062,8 @@ impl LibreFangKernel {
         // effective token after every override. A token outside the set is
         // mapped to the nearest supported rung with a warning, never forwarded
         // and never 400-ed.
-        let reasoning_policy = self.lookup_reasoning_policy(&manifest.model.model);
+        let reasoning_policy =
+            self.lookup_reasoning_policy(&manifest.model.provider, &manifest.model.model);
         super::manifest_helpers::coerce_reasoning_effort_to_model(&mut manifest, &reasoning_policy);
 
         // Lazy backfill: create workspace for existing agents spawned before workspaces
@@ -3096,9 +3418,7 @@ impl LibreFangKernel {
         //
         // Re-read the canonical id FRESH here rather than reusing the `entry` snapshot captured ~760 lines above (line ~2065): `entry.session_id` is mutable via `switch_agent_session` (#4291), and this non-async fn does substantial preemptible synchronous work (catalog/budget/quota, session-mode resolution) between that fetch and this decision, so a concurrent rotation could leave the snapshot stale and mis-select the lock namespace — reintroducing the very race this fix closes.
         // Mirrors the non-streaming `send_message_full_inner` site, and the fork branch above which reads the parent session id from `loop_opts`, not `entry`.
-        let canonical_session_id = self.agents.registry.get(agent_id).map(|e| e.session_id);
-        let session_scoped_lock =
-            matches!(session_id_override, Some(sid) if Some(sid) != canonical_session_id);
+        let session_scoped_lock = self.takes_session_lock(agent_id, session_id_override);
         let (session_lock, agent_scoped) = if session_scoped_lock {
             (
                 self.agents
@@ -3796,6 +4116,25 @@ pub(crate) fn experiment_turn_meets_criteria(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn ephemeral_turn_message_names_the_missing_tool_channel() {
+        // #8781: the turn runs with an empty tool list, and the model has no
+        // other way to learn that. Without the note it writes a tool call as
+        // text; the guard can only apologise for it.
+        let user = "hand this to a researcher agent: check tomorrow's train schedule";
+        let built = ephemeral_turn_message(user);
+        assert!(
+            built.starts_with("[System:") && built.contains("no tools"),
+            "the turn must open with the restriction, got: {built:?}"
+        );
+        assert!(
+            built.ends_with(user),
+            "the user's request must survive verbatim at the end, got: {built:?}"
+        );
+    }
+
     use super::sidecar_default_conversation;
     use librefang_types::config::SidecarChannelConfig;
 
@@ -3861,6 +4200,143 @@ mod tests {
             "default_conversation": "999",
         }))];
         assert_eq!(sidecar_default_conversation(&chans, "coder"), None);
+    }
+
+    /// Contract: the home-channel *turn* context must NOT claim an originating
+    /// account. `send_message_full` stamps `account_id` into
+    /// `SENDER_ACCOUNT_ID_METADATA_KEY`, and a non-empty stamp switches on the
+    /// #6443 cross-account guard for the agent's own `channel_send` calls —
+    /// including on trigger and wake-idle turns, which arrive from nowhere and
+    /// have never carried an account.
+    #[test]
+    fn home_channel_context_leaves_the_sender_account_unset() {
+        let chans = vec![sc(serde_json::json!({
+            "name": "tg-primary",
+            "command": "python3",
+            "channel_type": "telegram",
+            "default_agent": "assistant",
+        }))];
+        let home = sidecar_home_channel(&chans, "assistant").expect("home channel");
+        assert_eq!(home.ctx.channel, "telegram");
+        assert_eq!(
+            home.ctx.account_id, None,
+            "a turn that arrived from nowhere must not name an account"
+        );
+        assert_eq!(
+            home.instance, "tg-primary",
+            "the instance is what an outbound send is addressed to"
+        );
+        // An agent with no channel keeps returning None instead of guessing.
+        assert!(sidecar_home_channel(&chans, "researcher").is_none());
+    }
+
+    /// Two `[[sidecar_channels]]` entries may name the same agent; both the
+    /// destination (`sidecar_default_conversation`) and the send address
+    /// (`sidecar_home_channel`) must then pick the **same** entry — the first —
+    /// or a forward pairs one entry's chat with another entry's adapter, which is
+    /// exactly the "delivering to the wrong place" the destination resolver warns
+    /// about. The destination resolver pins this; the address resolver must too.
+    #[test]
+    fn home_channel_and_destination_agree_on_the_first_matching_entry() {
+        let chans = vec![
+            sc(serde_json::json!({
+                "name": "tg-first",
+                "command": "python3",
+                "channel_type": "telegram",
+                "default_agent": "assistant",
+            })),
+            sc(serde_json::json!({
+                "name": "tg-second",
+                "command": "python3",
+                "channel_type": "telegram",
+                "default_agent": "assistant",
+                "default_conversation": "chat-from-second",
+            })),
+        ];
+        let home = sidecar_home_channel(&chans, "assistant").expect("home channel");
+        assert_eq!(
+            home.instance, "tg-first",
+            "the send address must come from the same (first) entry"
+        );
+        // The second entry's `default_conversation` must not leak into the pair.
+        assert_eq!(sidecar_default_conversation(&chans, "assistant"), None);
+    }
+
+    /// The property the delegation forwards depend on, exercised through the
+    /// real registry and the real resolver: the instance name disambiguates a
+    /// by-type lookup that the bare channel type cannot.
+    ///
+    /// A literal assertion on the returned struct cannot see this — it passes
+    /// even if the send sites drop the identity, or if resolution is done with a
+    /// differently-shaped string (lowercased, trimmed, channel type).
+    #[test]
+    fn home_channel_instance_resolves_to_the_agents_own_adapter() {
+        use crate::kernel::handles::channel_sender::resolve_channel_adapter;
+        use librefang_channels::sidecar::SidecarAdapter;
+        use librefang_channels::types::ChannelAdapter;
+        use std::sync::Arc;
+
+        fn adapter(name: &str, channel_type: &str) -> Arc<SidecarAdapter> {
+            let cfg: librefang_types::config::SidecarChannelConfig =
+                serde_json::from_value(serde_json::json!({
+                    "name": name,
+                    "command": "python3",
+                    "channel_type": channel_type,
+                    "default_agent": "assistant",
+                }))
+                .expect("sidecar config");
+            Arc::new(SidecarAdapter::new(&cfg, std::path::PathBuf::from("/tmp")))
+        }
+
+        let adapters: ::dashmap::DashMap<String, Arc<dyn ChannelAdapter>> = Default::default();
+        for name in ["tg-primary", "tg-sales"] {
+            let a = adapter(name, "telegram");
+            // Same seeding `channel_bridge.rs` does: the plain key, plus the
+            // qualified `<name>:<account_id>` key.
+            adapters.insert(name.to_string(), a.clone());
+            adapters.insert(format!("{name}:{name}"), a);
+        }
+
+        // Without the instance the by-type scan sees two candidates and refuses.
+        let err = match resolve_channel_adapter(&adapters, "telegram", None) {
+            Ok(hit) => panic!("expected ambiguity, but resolved to {}", hit.name()),
+            Err(e) => e,
+        };
+        assert!(err.contains("ambiguous"), "unexpected error: {err}");
+
+        // With the identity the resolver itself produces, the lookup lands on
+        // the agent's own adapter. Feeding the literal here instead would let a
+        // mutation of the produced value (case, trimming, channel type) pass.
+        let chans = vec![
+            sc(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "default_agent": "assistant",
+            })),
+            sc(serde_json::json!({
+                "name": "tg-sales",
+                "command": "python3",
+                "channel_type": "telegram",
+                "default_agent": "sales-agent",
+            })),
+        ];
+        let home = sidecar_home_channel(&chans, "assistant").expect("home channel");
+        let hit = resolve_channel_adapter(&adapters, &home.ctx.channel, Some(&home.instance))
+            .expect("the instance name must disambiguate");
+        assert_eq!(hit.name(), "tg-primary");
+
+        // And a single-adapter registry keeps resolving by type, as before.
+        let single: ::dashmap::DashMap<String, Arc<dyn ChannelAdapter>> = Default::default();
+        let only = adapter("tg-primary", "telegram");
+        single.insert("tg-primary".to_string(), only.clone());
+        single.insert("tg-primary:tg-primary".to_string(), only);
+        assert_eq!(
+            resolve_channel_adapter(&single, "telegram", None)
+                .expect("single adapter")
+                .name(),
+            "tg-primary"
+        );
     }
 
     /// First-match wins, deterministic over the ordered `Vec`: when two

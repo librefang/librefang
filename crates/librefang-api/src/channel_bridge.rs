@@ -1544,7 +1544,12 @@ impl ChannelBridgeHandle for KernelBridgeAdapter {
         msg
     }
 
-    async fn manage_schedule_text(&self, action: &str, args: &[String]) -> String {
+    async fn manage_schedule_text(
+        &self,
+        action: &str,
+        args: &[String],
+        sender_id: Option<&str>,
+    ) -> String {
         match action {
             "add" => {
                 // Expected: <agent> <f1> <f2> <f3> <f4> <f5> <message...>
@@ -1579,13 +1584,18 @@ impl ChannelBridgeHandle for KernelBridgeAdapter {
                     },
                     delivery: librefang_types::scheduler::CronDelivery::None,
                     delivery_targets: Vec::new(),
-                    peer_id: None,
+                    // `peer_id` is the memory owner, and the platform sender is exactly the routing key that identity is meant to be: it becomes `SenderContext.user_id` at fire time, so the job's episodic rows carry the owner of the conversation that created it instead of landing as `NULL` and staying invisible to peer-scoped recall (#8711).
+                    peer_id: sender_id.filter(|pid| !pid.is_empty()).map(str::to_string),
                     session_mode: None,
                     // #7744: `/schedule add` arrives over a chat channel and
                     // carries no LibreFang-authenticated principal — the
                     // platform sender is a routing key, not a credential —
                     // so the job is recorded unowned rather than attributed
                     // to whoever the bridge guessed.
+                    //
+                    // `peer_id` above is the same routing key and is
+                    // therefore *not* subject to this: it scopes memory, it
+                    // does not authorise anything.
                     owner: None,
                     created_at: chrono::Utc::now(),
                     last_run: None,
@@ -1646,21 +1656,22 @@ impl ChannelBridgeHandle for KernelBridgeAdapter {
                         let j = matched[0];
                         let id_str = j.id.0.to_string();
                         let id_short = safe_truncate_str(&id_str, 8);
+                        // The kernel owns the fire's identity, its owner check and its session, so a chat replay cannot drift from the tick — and an owned job is refused there, not here.
+                        // An unresolved identity is `Unknown`, never `Operator`: a channel message that says nothing about who sent it must not be able to fire a job under its owner.
+                        let caller = match sender_id {
+                            Some(pid) if !pid.is_empty() => {
+                                librefang_kernel::cron::ReplayCaller::Peer(pid)
+                            }
+                            _ => librefang_kernel::cron::ReplayCaller::Unknown,
+                        };
                         match &j.action {
-                            librefang_types::scheduler::CronAction::AgentTurn {
-                                message, ..
-                            } => match self.kernel.send_message(j.agent_id, message).await {
-                                Ok(result) => {
-                                    format!("Job [{id_short}] ran:\n{}", result.response)
-                                }
-                                Err(e) => format!("Failed to run job: {e}"),
-                            },
-                            librefang_types::scheduler::CronAction::SystemEvent { text } => {
-                                match self.kernel.send_message(j.agent_id, text).await {
+                            librefang_types::scheduler::CronAction::AgentTurn { .. }
+                            | librefang_types::scheduler::CronAction::SystemEvent { .. } => {
+                                match self.kernel.run_cron_job_message(j.id, caller).await {
                                     Ok(result) => {
                                         format!("Job [{id_short}] ran:\n{}", result.response)
                                     }
-                                    Err(e) => format!("Failed to run job: {e}"),
+                                    Err(e) => format!("Failed to run job [{id_short}]: {e}"),
                                 }
                             }
                             librefang_types::scheduler::CronAction::Workflow {
@@ -3331,6 +3342,362 @@ pub async fn reload_channels_from_disk(
 mod tests {
     use super::*;
     use librefang_kernel::event_bus::EventBus;
+
+    /// Stop the kernel before the temp home is dropped, including when an assertion panics — the same reason `cron_tick`'s tests use a guard.
+    /// Field order matters: `Drop::drop` runs `shutdown` first, then the fields are dropped, so the home outlives the kernel.
+    struct KernelGuard {
+        kernel: Arc<librefang_kernel::LibreFangKernel>,
+        _home: tempfile::TempDir,
+    }
+
+    impl Drop for KernelGuard {
+        fn drop(&mut self) {
+            self.kernel.shutdown();
+        }
+    }
+
+    /// #8711: `/schedule add` creates the same artifact `cron_create` does, so it must stamp the same owner.
+    /// Without this the job's fires write `peer_id = NULL` rows that a strict `peer_id = ?` recall never returns, and the slash command is the only creation path a chat turn reaches.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn schedule_add_stamps_the_creating_sender_as_peer_id() {
+        use librefang_types::agent::AgentManifest;
+
+        let (kernel, home) = librefang_testing::MockKernelBuilder::new().build();
+        let _guard = KernelGuard {
+            kernel: kernel.clone(),
+            _home: home,
+        };
+        kernel
+            .spawn_agent(AgentManifest {
+                name: "sched-owner-agent".to_string(),
+                description: "schedule peer ownership".to_string(),
+                author: "test".to_string(),
+                module: "builtin:chat".to_string(),
+                ..Default::default()
+            })
+            .expect("agent spawns");
+        let adapter = KernelBridgeAdapter::new(kernel.clone());
+
+        let args: Vec<String> = ["sched-owner-agent", "0", "9", "*", "*", "*", "daily probe"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+
+        let reply = adapter
+            .manage_schedule_text("add", &args, Some("tg-owner-8711"))
+            .await;
+        assert!(reply.starts_with("Job ["), "unexpected reply: {reply}");
+
+        // A sender-less caller (an internal dispatch, a test harness) must keep the historical unowned job rather than inventing one.
+        let reply = adapter.manage_schedule_text("add", &args, None).await;
+        assert!(reply.starts_with("Job ["), "unexpected reply: {reply}");
+
+        let jobs = kernel.cron().list_all_jobs();
+        assert_eq!(jobs.len(), 2, "both jobs must be stored");
+        // `list_all_jobs` iterates a map, so compare the set rather than the order: exactly one job carries the creating sender, and the sender-less call keeps the historical unowned job.
+        let mut peers: Vec<Option<String>> = jobs.iter().map(|j| j.peer_id.clone()).collect();
+        peers.sort();
+        assert_eq!(
+            peers,
+            vec![None, Some("tg-owner-8711".to_string())],
+            "the creating sender must become the job's memory owner; no sender means no owner"
+        );
+    }
+
+    /// Replay one stored job through `/schedule run` against a mock provider.
+    ///
+    /// The guard is returned rather than dropped here: the caller has to keep the kernel running while it asserts, and `TempDir` has to outlive it either way.
+    async fn replay_job(
+        peer_id: Option<&str>,
+        caller: Option<&str>,
+        session_mode: Option<librefang_types::agent::SessionMode>,
+        probe: &str,
+    ) -> (Arc<librefang_kernel::LibreFangKernel>, KernelGuard, String) {
+        use librefang_types::agent::{AgentManifest, ModelConfig};
+        use librefang_types::scheduler::{
+            CronAction, CronDelivery, CronJob, CronJobId, CronSchedule,
+        };
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let backend = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "chatcmpl-8711-run",
+                "object": "chat.completion",
+                "choices": [{
+                    "index": 0,
+                    "message": { "role": "assistant", "content": "acknowledged" },
+                    "finish_reason": "stop"
+                }],
+                "usage": { "prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7 }
+            })))
+            .mount(&backend)
+            .await;
+
+        let (kernel, home) = librefang_testing::MockKernelBuilder::new().build();
+        let guard = KernelGuard {
+            kernel: kernel.clone(),
+            _home: home,
+        };
+        let agent_id = kernel
+            .spawn_agent(AgentManifest {
+                name: "schedule-run-agent".to_string(),
+                description: "manual cron run ownership".to_string(),
+                author: "test".to_string(),
+                module: "builtin:chat".to_string(),
+                model: ModelConfig {
+                    provider: "testprov".to_string(),
+                    model: "mock-8711".to_string(),
+                    base_url: Some(backend.uri()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .expect("agent spawns");
+
+        let job_id = kernel
+            .cron()
+            .add_job(
+                CronJob {
+                    id: CronJobId::new(),
+                    agent_id,
+                    name: "manual-run-probe".to_string(),
+                    enabled: true,
+                    schedule: CronSchedule::Every { every_secs: 3600 },
+                    action: CronAction::AgentTurn {
+                        message: format!("{probe} report status"),
+                        model_override: None,
+                        timeout_secs: Some(60),
+                        pre_check_script: None,
+                        pre_script: None,
+                        silent_marker: None,
+                    },
+                    delivery: CronDelivery::None,
+                    delivery_targets: Vec::new(),
+                    peer_id: peer_id.map(str::to_string),
+                    session_mode,
+                    created_at: chrono::Utc::now(),
+                    last_run: None,
+                    next_run: None,
+                    owner: None,
+                },
+                false,
+            )
+            .expect("job is accepted");
+
+        let adapter = KernelBridgeAdapter::new(kernel.clone());
+        let prefix = job_id.0.to_string()[..8].to_string();
+        let reply = adapter
+            .manage_schedule_text("run", std::slice::from_ref(&prefix), caller)
+            .await;
+        (kernel, guard, reply)
+    }
+
+    /// `peer_id` of every episodic row whose content contains `needle`.
+    fn episodic_peers(
+        kernel: &Arc<librefang_kernel::LibreFangKernel>,
+        needle: &str,
+    ) -> Vec<Option<String>> {
+        let conn = kernel
+            .memory_substrate()
+            .pool()
+            .get()
+            .expect("substrate pool is open");
+        let mut stmt = conn
+            .prepare("SELECT peer_id FROM memories WHERE scope = ?1 AND content LIKE ?2")
+            .expect("query prepares");
+        let mut peers = Vec::new();
+        for row in stmt
+            .query_map(
+                (
+                    librefang_types::memory::EPISODIC_SCOPE,
+                    format!("%{needle}%"),
+                ),
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .expect("query runs")
+        {
+            peers.push(row.expect("peer_id decodes"));
+        }
+        peers
+    }
+
+    /// `metadata.session_scope` of the newest episodic row containing `needle` — the session the turn actually ran in.
+    fn episodic_session_scope(
+        kernel: &Arc<librefang_kernel::LibreFangKernel>,
+        needle: &str,
+    ) -> Option<String> {
+        let conn = kernel
+            .memory_substrate()
+            .pool()
+            .get()
+            .expect("substrate pool is open");
+        let mut stmt = conn
+            .prepare(
+                "SELECT json_extract(metadata, '$.session_scope') FROM memories \
+                 WHERE scope = ?1 AND content LIKE ?2 ORDER BY created_at DESC LIMIT 1",
+            )
+            .expect("query prepares");
+        let mut rows = stmt
+            .query_map(
+                (
+                    librefang_types::memory::EPISODIC_SCOPE,
+                    format!("%{needle}%"),
+                ),
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .expect("query runs");
+        rows.next().transpose().expect("scope decodes").flatten()
+    }
+
+    fn session_ids(
+        kernel: &Arc<librefang_kernel::LibreFangKernel>,
+        agent_id: AgentId,
+    ) -> Vec<String> {
+        let conn = kernel
+            .memory_substrate()
+            .pool()
+            .get()
+            .expect("substrate pool is open");
+        let mut stmt = conn
+            .prepare("SELECT id FROM sessions WHERE agent_id = ?1")
+            .expect("query prepares");
+        let mut ids = Vec::new();
+        for row in stmt
+            .query_map((agent_id.0.to_string(),), |row| row.get::<_, String>(0))
+            .expect("query runs")
+        {
+            ids.push(row.expect("session id decodes"));
+        }
+        ids
+    }
+
+    /// #8871 review: `/schedule run` is a fire, so replaying an owned job by hand must write the same owner the tick would, on the same session the tick would pick.
+    /// It used to call `send_message`, which carries no `SenderContext` at all: the same job produced owner-stamped rows on schedule and `NULL` rows on replay.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn schedule_run_fires_the_job_under_its_own_owner() {
+        const OWNER: &str = "tg-owner-8711-run";
+        let probe = "schedule-run-probe";
+
+        let (kernel, _guard, reply) = replay_job(Some(OWNER), Some(OWNER), None, probe).await;
+        assert!(reply.contains("ran:"), "unexpected reply: {reply}");
+        assert_eq!(
+            episodic_peers(&kernel, probe),
+            vec![Some(OWNER.to_string())],
+            "a manual run of an owned job must write its owner, not NULL"
+        );
+
+        let agent_id = kernel
+            .agent_registry()
+            .find_by_name("schedule-run-agent")
+            .expect("agent is registered")
+            .id;
+        let shared = librefang_types::agent::SessionId::for_channel(agent_id, "cron").to_string();
+        assert!(
+            session_ids(&kernel, agent_id).contains(&shared),
+            "a `session_mode = None` job replays on the shared `(agent, \"cron\")` session, exactly like a tick"
+        );
+        assert_eq!(
+            episodic_session_scope(&kernel, probe).as_deref(),
+            Some(shared.as_str()),
+            "the replay's row must land in the shared cron session, not somewhere else"
+        );
+    }
+
+    /// A `session_mode = "new"` job promises *every* fire an isolated session, so a replay must not read or pollute the shared cron history.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn schedule_run_honours_a_new_session_mode_job() {
+        const OWNER: &str = "tg-owner-8711-new";
+        let probe = "schedule-run-new-probe";
+
+        let (kernel, _guard, reply) = replay_job(
+            Some(OWNER),
+            Some(OWNER),
+            Some(librefang_types::agent::SessionMode::New),
+            probe,
+        )
+        .await;
+        assert!(reply.contains("ran:"), "unexpected reply: {reply}");
+        assert_eq!(
+            episodic_peers(&kernel, probe),
+            vec![Some(OWNER.to_string())]
+        );
+
+        let agent_id = kernel
+            .agent_registry()
+            .find_by_name("schedule-run-agent")
+            .expect("agent is registered")
+            .id;
+        let shared = librefang_types::agent::SessionId::for_channel(agent_id, "cron").to_string();
+        let ids = session_ids(&kernel, agent_id);
+        assert!(
+            !ids.contains(&shared),
+            "a `session_mode = \"new\"` replay must not run on the shared cron session; sessions: {ids:?}"
+        );
+        let scope = episodic_session_scope(&kernel, probe)
+            .expect("the replayed turn recorded which session it ran in");
+        assert_ne!(scope, shared);
+        assert!(
+            ids.contains(&scope),
+            "the row's session must exist for this agent; scope {scope}, sessions {ids:?}"
+        );
+    }
+
+    /// The fire now attributes memory to the job's owner, so a chat participant must not be able to author rows in someone else's name by replaying their job.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn schedule_run_refuses_a_job_owned_by_another_sender() {
+        let probe = "schedule-run-stranger-probe";
+        let (kernel, _guard, reply) =
+            replay_job(Some("tg-owner-8711"), Some("tg-someone-else"), None, probe).await;
+
+        assert!(
+            reply.contains("belongs to another sender"),
+            "a stranger's replay must be refused, got: {reply}"
+        );
+        assert!(
+            reply.starts_with("Failed to run job ["),
+            "the refusal must still name the job by its short id, got: {reply}"
+        );
+        assert!(
+            episodic_peers(&kernel, probe).is_empty(),
+            "a refused replay must not run a turn, and so must not write an episodic row"
+        );
+    }
+
+    /// A channel message that resolved no sender identity is not an operator: it must not fire an owned job, or `peer_id = NULL` reads would author rows in the owner's name on demand.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn schedule_run_refuses_an_owned_job_when_the_caller_has_no_identity() {
+        let probe = "schedule-run-anon-probe";
+        let (kernel, _guard, reply) = replay_job(Some("tg-owner-8711"), None, None, probe).await;
+
+        assert!(
+            reply.contains("belongs to another sender"),
+            "an unidentified chat caller must be refused an owned job, got: {reply}"
+        );
+        assert!(
+            episodic_peers(&kernel, probe).is_empty(),
+            "a refused replay must not run a turn"
+        );
+    }
+
+    /// A job with no owner has nobody to misattribute, so the owner check must not refuse it — including for a caller that resolved no identity at all.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn schedule_run_replays_an_unowned_job_for_an_unidentified_caller() {
+        let probe = "schedule-run-unowned-probe";
+        let (kernel, _guard, reply) = replay_job(None, None, None, probe).await;
+
+        assert!(
+            reply.contains("ran:"),
+            "an unowned job must stay replayable by anyone, got: {reply}"
+        );
+        assert_eq!(
+            episodic_peers(&kernel, probe),
+            vec![None],
+            "an unowned job's replay keeps writing an unowned row"
+        );
+    }
 
     #[test]
     fn manifest_name_must_be_one_path_component() {

@@ -1398,29 +1398,13 @@ impl LibreFangKernel {
         // `system_call=true` carve-out as cron (see
         // `resolve_user_tool_decision` in this file).
         let kernel = Arc::clone(self);
+        let owner = schedule.owner_peer_id().map(str::to_string);
         self.workflows
             .background
             .start_agent(agent_id, name, schedule, move |aid, msg| {
                 let k = Arc::clone(&kernel);
+                let sender = autonomous_tick_sender(aid, owner.as_deref());
                 tokio::spawn(async move {
-                    let sender = SenderContext {
-                        channel: SYSTEM_CHANNEL_AUTONOMOUS.to_string(),
-                        user_id: aid.to_string(),
-                        display_name: SYSTEM_CHANNEL_AUTONOMOUS.to_string(),
-                        is_group: false,
-                        was_mentioned: false,
-                        thread_id: None,
-                        account_id: None,
-                        is_internal_cron: false,
-                        // Trusted internal system path: keep the reserved
-                        // `"autonomous"` channel so the kernel resolver derives
-                        // the legacy `for_channel(agent, "autonomous")` session
-                        // instead of rewriting it to `ext-autonomous` (audit:
-                        // cron-channel-name-not-reserved). NOT `is_internal_cron`
-                        // — autonomous ticks must not strip `[SILENT]` markers.
-                        is_internal_system: true,
-                        ..Default::default()
-                    };
                     match k.send_message_with_sender_context(aid, &msg, &sender).await {
                         Ok(_) => crate::background::TickOutcome::Ok,
                         Err(e) => {
@@ -1592,5 +1576,98 @@ impl LibreFangKernel {
             "LibreFang kernel shut down ({} agents preserved)",
             self.agents.registry.list().len()
         );
+    }
+}
+
+/// The sender a background loop's self-prompted turn runs as.
+///
+/// The `"autonomous"` channel is what earns the RBAC carve-out described in `start_background_for_agent`, and `is_internal_system` keeps that reserved name from being rewritten to `ext-autonomous`, so the session stays the legacy `for_channel(agent, "autonomous")` one (audit: cron-channel-name-not-reserved).
+/// Not `is_internal_cron`: autonomous ticks must not strip `[SILENT]` markers.
+///
+/// `user_id` is the turn's `sender_user_id`, which the per-turn episodic writer stamps as the row's `peer_id`.
+/// With an owner declared in the manifest schedule (#8872) it is that owner, so what the loop memorizes is recallable by the person it works for, exactly as a cron job's `peer_id` does for its fires (`cron::cron_sender_context`).
+/// Without one it stays the agent's own id, as it always has been, which no human sender ever matches.
+pub(crate) fn autonomous_tick_sender(agent_id: AgentId, owner: Option<&str>) -> SenderContext {
+    SenderContext {
+        channel: SYSTEM_CHANNEL_AUTONOMOUS.to_string(),
+        user_id: owner.map_or_else(|| agent_id.to_string(), str::to_string),
+        display_name: SYSTEM_CHANNEL_AUTONOMOUS.to_string(),
+        is_group: false,
+        was_mentioned: false,
+        thread_id: None,
+        account_id: None,
+        is_internal_cron: false,
+        is_internal_system: true,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod autonomous_owner_tests {
+    //! #8872: a background loop whose manifest schedule names an owner writes memory that owner can recall; one that names none keeps running as the agent itself.
+
+    use super::autonomous_tick_sender;
+    use crate::kernel::cron_tick::peer_owner_tests::{kernel_with_agent, recall_as, OWNER};
+    use crate::kernel::cron_tick::{await_cron_episodic_row, ShutdownOnDrop};
+    use librefang_types::agent::{AgentId, ScheduleMode};
+
+    #[test]
+    fn tick_sender_runs_as_the_declared_owner_or_the_agent() {
+        let agent = AgentId::new();
+        let owned = autonomous_tick_sender(agent, Some("tg-42"));
+        assert_eq!(owned.user_id, "tg-42");
+        assert_eq!(owned.channel, super::SYSTEM_CHANNEL_AUTONOMOUS);
+        assert!(owned.is_internal_system && !owned.is_internal_cron);
+
+        let unowned = autonomous_tick_sender(agent, None);
+        assert_eq!(unowned.user_id, agent.to_string());
+        assert_eq!(unowned.channel, owned.channel);
+    }
+
+    /// The whole chain through the real loop: manifest schedule `peer_id` → `start_background_for_agent` → the tick's `SenderContext` → the episodic row's `peer_id` → a recall as that owner.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn continuous_loop_with_an_owner_writes_rows_the_owner_can_recall() {
+        let (kernel, _tmp, agent_id, _backend) = kernel_with_agent().await;
+        let _shutdown = ShutdownOnDrop(kernel.clone());
+        // The loop's self-prompt ends with `Agent: {name}`, so the name is the needle.
+        let name = "autonomous-owner-8872";
+        kernel.start_background_for_agent(
+            agent_id,
+            name,
+            &ScheduleMode::Continuous {
+                check_interval_secs: 1,
+                peer_id: Some(OWNER.to_string()),
+            },
+        );
+
+        let peers = await_cron_episodic_row(&kernel, name).await;
+        assert!(
+            peers.iter().all(|p| p.as_deref() == Some(OWNER)),
+            "every autonomous row must carry the declared owner, got {peers:?}"
+        );
+        assert!(recall_as(&kernel, agent_id, name, OWNER).await >= 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn continuous_loop_without_an_owner_keeps_running_as_the_agent() {
+        let (kernel, _tmp, agent_id, _backend) = kernel_with_agent().await;
+        let _shutdown = ShutdownOnDrop(kernel.clone());
+        let name = "autonomous-unowned-8872";
+        kernel.start_background_for_agent(
+            agent_id,
+            name,
+            &ScheduleMode::Continuous {
+                check_interval_secs: 1,
+                peer_id: None,
+            },
+        );
+
+        let peers = await_cron_episodic_row(&kernel, name).await;
+        let agent = agent_id.to_string();
+        assert!(
+            peers.iter().all(|p| p.as_deref() == Some(agent.as_str())),
+            "an undeclared owner must leave the historical sender in place, got {peers:?}"
+        );
+        assert_eq!(recall_as(&kernel, agent_id, name, OWNER).await, 0);
     }
 }

@@ -54,7 +54,7 @@ pub use terminal::{TerminalCapabilities, TerminalClientHandle};
 
 use std::sync::Arc;
 
-use agent_client_protocol::schema::v1::SessionId as AcpSessionId;
+use agent_client_protocol::v1::schema::SessionId as AcpSessionId;
 use async_trait::async_trait;
 use librefang_llm_driver::StreamEvent;
 use librefang_types::agent::{AgentId, SessionId as LfSessionId};

@@ -15,6 +15,7 @@ use async_trait::async_trait;
 use futures::future::join_all;
 use librefang_types::scheduler::CronDeliveryTarget;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -85,6 +86,30 @@ pub trait CronChannelSender: Send + Sync {
     ) -> Result<(), String>;
 }
 
+/// Records a successful channel publication in the target conversation's
+/// session, so the next turn in that chat knows what was sent.
+///
+/// Kept as a trait — like [`CronChannelSender`] — so the recording path can be
+/// asserted from this module's unit tests without booting a kernel or a channel
+/// adapter.
+#[async_trait]
+pub trait CronDeliveryRecorder: Send + Sync {
+    /// `channel_type` is the adapter key the send used (`"telegram"`, or a sidecar instance name such as `"bot-a"`); `account_id` the account it went out through; `body` is the exact text handed to [`CronChannelSender::send_channel_message`].
+    ///
+    /// Called only for a `Channel` target whose send returned `Ok`, after the send.
+    /// Implementations must not wait for a conversation that is in use: taking the session locks without blocking is what keeps a fire — and an HTTP caller of a manual run — from parking on a chat with a turn in flight.
+    /// Implementations are best-effort: a failure here must never make the caller report the delivery as failed.
+    ///
+    /// `thread_id` is not a parameter: a thread takes no part in the session scope (same as inbound dispatch), so the record lands in the chat's session and one record covers every topic of that chat.
+    async fn record_publication(
+        &self,
+        channel_type: &str,
+        recipient: &str,
+        account_id: Option<&str>,
+        body: &str,
+    );
+}
+
 /// Fan-out delivery engine for cron job output.
 ///
 /// Holds a reference to a [`CronChannelSender`] (for adapter-based delivery)
@@ -99,6 +124,10 @@ pub struct CronDeliveryEngine {
     /// Directory that `LocalFile` target paths resolve against: the owning agent's workspace.
     /// `None` means the job has no resolvable workspace, and every `LocalFile` target is refused rather than written relative to the daemon's current directory.
     local_file_root: Option<PathBuf>,
+    /// Optional sink that writes a successful channel publication into the
+    /// conversation's session. `None` (the historical behaviour, and every
+    /// unit test that does not care) leaves delivery byte-identical.
+    recorder: Option<Arc<dyn CronDeliveryRecorder>>,
 }
 
 impl CronDeliveryEngine {
@@ -136,7 +165,20 @@ impl CronDeliveryEngine {
             channel_sender,
             http,
             local_file_root: None,
+            recorder: None,
         }
+    }
+
+    /// Record successful channel publications into the target conversation's
+    /// session via `recorder`.
+    ///
+    /// Without this the text reaches the human but no trace of it survives in
+    /// the chat's history, so the next agent turn in that conversation has no
+    /// idea what was published from it — the same gap the `channel_send`
+    /// mirror (#4824) closed for in-turn sends.
+    pub fn with_recorder(mut self, recorder: Arc<dyn CronDeliveryRecorder>) -> Self {
+        self.recorder = Some(recorder);
+        self
     }
 
     /// Resolve `LocalFile` targets against `root` (the owning agent's workspace).
@@ -156,6 +198,8 @@ impl CronDeliveryEngine {
     /// adapter or a hung HTTP socket cannot stretch the whole fan-out
     /// indefinitely; a timed-out target is reported as a failure with an
     /// explicit "delivery timed out" error.
+    ///
+    /// Once every send has settled, each successful `Channel` target is recorded through [`Self::with_recorder`]'s sink — after the wire, never instead of it, and never changing a [`DeliveryResult`].
     pub async fn deliver(
         &self,
         targets: &[CronDeliveryTarget],
@@ -186,7 +230,49 @@ impl CronDeliveryEngine {
                 }
             }
         });
-        join_all(futures).await
+        let results = join_all(futures).await;
+
+        // Record what was actually published — the tail of the fan-out, not `deliver_one`, for three reasons.
+        // First, it is one sequential pass, so a duplicated target key cannot race another `deliver_one` into writing the same publication twice.
+        // Second, the target variant is checked here, so `Email` (an address, not a conversation) and the machine destinations can never be recorded even though they go through `send_channel_message` too.
+        // Third, the sends and their `DeliveryResult`s stay byte-identical: a problem with the record only produces a `warn!`.
+        if let Some(recorder) = self.recorder.as_deref() {
+            let mut recorded: HashSet<(&str, &str, Option<&str>)> = HashSet::new();
+            for (target, result) in targets.iter().zip(results.iter()) {
+                if !result.success {
+                    continue;
+                }
+                let CronDeliveryTarget::Channel {
+                    channel_type,
+                    recipient,
+                    account_id,
+                    ..
+                } = target
+                else {
+                    continue;
+                };
+                let key = (
+                    channel_type.as_str(),
+                    recipient.as_str(),
+                    account_id.as_deref(),
+                );
+                // Two entries for the same conversation are one publication as far as the transcript is concerned: the human sees two identical messages, and a second identical record would only teach the next turn that the job said it twice.
+                // `thread_id` is deliberately not part of the key: a thread does not take part in the session id either (same as inbound dispatch), so two topics of one chat still land in one session and one record describes them.
+                // The *sends* are still both made; collapsing them is a configuration-semantics change, not this one.
+                if !recorded.insert(key) {
+                    warn!(
+                        target = %result.target,
+                        "Cron fan-out: duplicate channel target; recording once"
+                    );
+                    continue;
+                }
+                recorder
+                    .record_publication(channel_type, recipient, account_id.as_deref(), output)
+                    .await;
+            }
+        }
+
+        results
     }
 
     /// Deliver to a single target. Never panics.
@@ -874,6 +960,204 @@ mod tests {
             "expected account hint in descriptor, got {:?}",
             results[0].target
         );
+    }
+
+    // -- Publication record --------------------------------------------------
+
+    /// Captured `record_publication` arguments: `(channel_type, recipient,
+    /// account_id, body)`.
+    type RecordCall = (String, String, Option<String>, String);
+
+    struct RecordingRecorder {
+        calls: Mutex<Vec<RecordCall>>,
+    }
+
+    impl RecordingRecorder {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                calls: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn calls(&self) -> Vec<RecordCall> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl CronDeliveryRecorder for RecordingRecorder {
+        async fn record_publication(
+            &self,
+            channel_type: &str,
+            recipient: &str,
+            account_id: Option<&str>,
+            body: &str,
+        ) {
+            self.calls.lock().unwrap().push((
+                channel_type.to_string(),
+                recipient.to_string(),
+                account_id.map(str::to_string),
+                body.to_string(),
+            ));
+        }
+    }
+
+    fn channel_target(
+        channel_type: &str,
+        recipient: &str,
+        thread_id: Option<&str>,
+        account_id: Option<&str>,
+    ) -> CronDeliveryTarget {
+        CronDeliveryTarget::Channel {
+            channel_type: channel_type.to_string(),
+            recipient: recipient.to_string(),
+            thread_id: thread_id.map(str::to_string),
+            account_id: account_id.map(str::to_string),
+        }
+    }
+
+    /// The record is a fact about the wire, so it is written after the send,
+    /// with exactly the arguments the send used and exactly the output text.
+    #[tokio::test]
+    async fn channel_target_records_after_success() {
+        let recorder = RecordingRecorder::new();
+        let engine = test_engine(MockSender::new()).with_recorder(recorder.clone());
+        let target = channel_target("telegram", "chat-1", Some("42"), Some("bot-a"));
+
+        let results = engine.deliver(&[target], "job", "published text").await;
+
+        assert!(results[0].success, "error: {:?}", results[0].error);
+        assert_eq!(
+            recorder.calls(),
+            vec![(
+                "telegram".to_string(),
+                "chat-1".to_string(),
+                Some("bot-a".to_string()),
+                "published text".to_string(),
+            )],
+            "one publication record, carrying the send's own routing arguments"
+        );
+    }
+
+    /// A failed send published nothing, so there is nothing to record.
+    #[tokio::test]
+    async fn failed_channel_target_is_not_recorded() {
+        let recorder = RecordingRecorder::new();
+        let engine =
+            test_engine(MockSender::failing_on("telegram")).with_recorder(recorder.clone());
+
+        let results = engine
+            .deliver(
+                &[channel_target("telegram", "chat-1", None, None)],
+                "job",
+                "x",
+            )
+            .await;
+
+        assert!(!results[0].success);
+        assert!(
+            recorder.calls().is_empty(),
+            "a failed delivery must not be recorded as published: {:?}",
+            recorder.calls()
+        );
+    }
+
+    /// Only `Channel` targets describe a conversation. `Webhook` and
+    /// `LocalFile` succeed without one and must not be recorded — a filter on
+    /// `success` alone would write a transcript line for a file append.
+    #[tokio::test]
+    async fn webhook_and_file_targets_are_not_recorded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (port, _rx) = spawn_mock_http_server(200, "OK").await;
+        let recorder = RecordingRecorder::new();
+        let engine = rooted_engine(MockSender::new(), tmp.path()).with_recorder(recorder.clone());
+
+        let targets = vec![
+            CronDeliveryTarget::Webhook {
+                url: format!("http://127.0.0.1:{port}/hook"),
+                auth_header: None,
+            },
+            local_file("out.txt", false),
+            channel_target("telegram", "chat-1", None, None),
+        ];
+        let results = engine.deliver(&targets, "job", "payload").await;
+
+        assert!(results.iter().all(|r| r.success), "{results:?}");
+        assert_eq!(
+            recorder.calls().len(),
+            1,
+            "only the channel target describes a conversation: {:?}",
+            recorder.calls()
+        );
+        assert_eq!(recorder.calls()[0].1, "chat-1");
+    }
+
+    /// Two identical channel targets are one publication as far as the
+    /// transcript goes — but still two sends: collapsing the sends is a
+    /// separate configuration-semantics change.
+    #[tokio::test]
+    async fn duplicate_channel_targets_record_once() {
+        let sender = MockSender::new();
+        let recorder = RecordingRecorder::new();
+        let engine = test_engine(sender.clone()).with_recorder(recorder.clone());
+
+        let targets = vec![
+            channel_target("telegram", "chat-1", None, None),
+            channel_target("telegram", "chat-1", None, None),
+            channel_target("telegram", "chat-2", None, None),
+        ];
+        let results = engine.deliver(&targets, "job", "payload").await;
+
+        assert_eq!(results.len(), 3, "one result per configured target");
+        assert_eq!(sender.calls().len(), 3, "sends are unchanged");
+        let recipients: Vec<String> = recorder.calls().into_iter().map(|c| c.1).collect();
+        assert_eq!(recipients, vec!["chat-1".to_string(), "chat-2".to_string()]);
+    }
+
+    /// A thread is not a session boundary, so two targets that differ only by
+    /// topic are one publication in the transcript — and one record.
+    #[tokio::test]
+    async fn thread_targets_of_one_chat_record_once() {
+        let sender = MockSender::new();
+        let recorder = RecordingRecorder::new();
+        let engine = test_engine(sender.clone()).with_recorder(recorder.clone());
+
+        let targets = vec![
+            channel_target("telegram", "chat-1", Some("topic-a"), None),
+            channel_target("telegram", "chat-1", Some("topic-b"), None),
+        ];
+        let results = engine.deliver(&targets, "job", "payload").await;
+
+        assert_eq!(results.len(), 2, "one result per configured target");
+        assert_eq!(
+            sender.calls().len(),
+            2,
+            "both topics still receive the message"
+        );
+        assert_eq!(
+            recorder.calls().len(),
+            1,
+            "one chat, one session, one record: {:?}",
+            recorder.calls()
+        );
+    }
+
+    /// The recorded body is the text the adapter was given — not the job name
+    /// and not the target descriptor.
+    #[tokio::test]
+    async fn output_is_the_recorded_body() {
+        let recorder = RecordingRecorder::new();
+        let engine = test_engine(MockSender::new()).with_recorder(recorder.clone());
+
+        engine
+            .deliver(
+                &[channel_target("telegram", "chat-1", None, None)],
+                "job-name",
+                "line one\nline {two}",
+            )
+            .await;
+
+        assert_eq!(recorder.calls()[0].3, "line one\nline {two}");
     }
 
     // -- Email target --------------------------------------------------------

@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use agent_client_protocol::schema::v1::SessionId as AcpSessionId;
+use agent_client_protocol::v1::schema::SessionId as AcpSessionId;
 use librefang_types::agent::SessionId as LfSessionId;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;

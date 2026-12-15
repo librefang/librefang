@@ -50,7 +50,7 @@ import {
 } from "../lib/store";
 import { conversationToMarkdown, exportFilename } from "../lib/chatExport";
 import { copyToClipboard } from "../lib/clipboard";
-import { ToolCallsPanel } from "../components/ui/ToolCallsPanel";
+import { TurnWorkLog } from "../components/ui/TurnWorkLog";
 import { filterVisible } from "../lib/hiddenModels";
 import { useVoiceInput } from "../lib/useVoiceInput";
 import { Typewriter_v2 } from "../components/Typewriter_v2";
@@ -71,6 +71,7 @@ import {
   useUploadAgentFile,
 } from "../lib/mutations/agents";
 import { useSetSessionReasoning } from "../lib/mutations/sessions";
+import { TurnQueueStrip } from "../components/TurnQueueStrip";
 
 const isAuthUnavailable = (status?: string) =>
   !!status && status !== "configured" && status !== "validated_key" && status !== "configured_cli" && status !== "not_required" && status !== "auto_detected";
@@ -111,6 +112,8 @@ interface ChatMessage {
   role: "user" | "assistant" | "system";
   content: string;
   timestamp: Date;
+  /** When the turn finished; the work log folds with its duration. */
+  completedAt?: Date;
   isStreaming?: boolean;
   error?: string;
   errorCode?: string;
@@ -455,6 +458,23 @@ const cacheKey = chatSessionCacheKey;
 const cacheGet = getCachedChatMessages<ChatMessage>;
 const cacheSet = setCachedChatMessages<ChatMessage>;
 
+/**
+ * The legacy `thinking` key for an outgoing turn frame or HTTP body.
+ *
+ * Refs #8616: the key was sent as `thinking: deepThinking` unconditionally, so
+ * an untouched toggle sent `false` on every turn — and the kernel's boolean
+ * arm clears the thinking config, erasing a per-session reasoning pin. While
+ * the user has never touched the toggle the key is omitted and the kernel
+ * inherits the pin / agent / global setting; once touched, the user's choice
+ * travels as before.
+ */
+export function thinkingFrameField(
+  deepThinking: boolean,
+  deepThinkingTouched: boolean,
+): { thinking?: boolean } {
+  return deepThinkingTouched ? { thinking: deepThinking } : {};
+}
+
 // Chat message management - includes history loading and sending (with WS streaming)
 // sessionVersion: bump to force reload after session switch
 // Exported as a test seam: the turn lifecycle this hook owns (socket teardown, the
@@ -490,6 +510,9 @@ export function useChatMessages(
   // (see agentQueries.session). Imperative fetchQuery rather than useQuery
   // because the load is gated on `sessionVersion` and `sessionCache`.
   const queryClient = useQueryClient();
+  // Bumped whenever a send was queued instead of run; the page passes it to
+  // the queue strip so a queued message shows at once, not on the next poll.
+  const [queueRevision, setQueueRevision] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [compactedSummary, setCompactedSummary] = useState<string | null>(null);
   const [isCompacting, setIsCompacting] = useState(false);
@@ -549,6 +572,7 @@ export function useChatMessages(
   const { ws, wsConnected, onDropRef, pendingCommandsRef, ariaAnnouncement, ariaNonce } = useWebSocket(agentId, sessionId, onClearError);
   const addSkillOutput = useUIStore((s) => s.addSkillOutput);
   const deepThinking = useUIStore((s) => s.deepThinking);
+  const deepThinkingTouched = useUIStore((s) => s.deepThinkingTouched);
   const showThinkingProcess = useUIStore((s) => s.showThinkingProcess);
   // The one-shot reasoning effort armed on the composer control. Read here
   // rather than passed down, because `sendMessage` is the single point every
@@ -998,13 +1022,35 @@ export function useChatMessages(
           agentId: sendAgentId,
           message: trimmed,
           options: {
-            thinking: deepThinking,
+            // Refs #8616: omit the legacy boolean until the user actually
+            // moves the toggle, so the kernel inherits the session pin.
+            ...thinkingFrameField(deepThinking, deepThinkingTouched),
             show_thinking: showThinkingProcess,
             reasoning_effort: turnReasoningEffort,
             session_id: sessionId,
             attachments: hasAttachments ? attachments : undefined,
           },
         });
+        if (response.queued_admission_id) {
+          // The conversation was busy: the message waits in the durable
+          // queue. Pin the session first (the body carries it, same as a
+          // normal response), then drop the empty bubble and release the
+          // busy flag — no turn ran, so nothing else will.
+          const autoPinArgs = {
+            sendAgentId,
+            currentAgentId: currentAgentRef.current,
+            currentSessionId: currentSessionRef.current,
+            urlSessionId: sessionId,
+            resolvedSessionId: response.session_id,
+          };
+          if (shouldAutoPinResolvedSession(autoPinArgs)) {
+            onAutoPinSession?.(autoPinArgs.resolvedSessionId);
+          }
+          setQueueRevision((key) => key + 1);
+          updateAgentMessages(sendAgentId, prev => prev.filter(m => m.id !== botMsg.id));
+          finishTurnIfCurrent(sendAgentId, botMsg.id);
+          return;
+        }
         const fullContent = response.response || "";
         // Reify the response patch as a pure mapper so the cache seed
         // below sees the same fields the live state update enqueues.
@@ -1014,7 +1060,7 @@ export function useChatMessages(
         const applyResponsePatch = (msgs: ChatMessage[]) => msgs.map(m =>
           m.id === botMsg.id
             ? {
-                ...m, content: fullContent, isStreaming: false,
+                ...m, content: fullContent, isStreaming: false, completedAt: new Date(),
                 tokens: { output: response.output_tokens, input: response.input_tokens },
                 cost_usd: response.cost_usd,
                 memories_saved: response.memories_saved,
@@ -1060,7 +1106,7 @@ export function useChatMessages(
         const errorMsg = err instanceof Error ? err.message : "Unknown error";
         const errorCode = err instanceof ApiError ? err.code : undefined;
         updateAgentMessages(sendAgentId, prev => prev.map(m =>
-          m.id === botMsg.id ? { ...m, isStreaming: false, error: errorMsg, errorCode } : m
+          m.id === botMsg.id ? { ...m, isStreaming: false, completedAt: new Date(), error: errorMsg, errorCode } : m
         ));
       } finally {
         finishTurnIfCurrent(sendAgentId, botMsg.id);
@@ -1162,6 +1208,21 @@ export function useChatMessages(
                 thinkingBufferRef.current.set(botMsg.id, tPrev + chunk);
               }
               scheduleThinkingFlush(sendAgentId, botMsg.id);
+            } else if (data.type === "queued") {
+              // The conversation was busy: the message waits in the durable
+              // queue and the turn runs later, outside this socket. Drop the
+              // empty bubble and detach: the kernel still emits its synthetic
+              // `typing:stop` and placeholder `response` for this request, and
+              // letting them through would paint the bubble back.
+              setQueueRevision((key) => key + 1);
+              const rafHandle = rafHandleRef.current.get(botMsg.id);
+              if (rafHandle !== undefined) cancelAnimationFrame(rafHandle);
+              streamingBufferRef.current.delete(botMsg.id);
+              rafHandleRef.current.delete(botMsg.id);
+              updateAgentMessages(sendAgentId, prev => prev.filter(m => m.id !== botMsg.id));
+              finishTurnIfCurrent(sendAgentId, botMsg.id);
+              turn.responded = true;
+              cleanup();
             } else if (data.type === "typing") {
               if (data.state === "stop") {
                 const rafHandle = rafHandleRef.current.get(botMsg.id);
@@ -1171,7 +1232,7 @@ export function useChatMessages(
                 if (tRaf !== undefined) cancelAnimationFrame(tRaf);
                 flushThinkingContent(sendAgentId, botMsg.id);
                 updateAgentMessages(sendAgentId, prev => prev.map(m =>
-                  m.id === botMsg.id ? { ...m, isStreaming: false } : m
+                  m.id === botMsg.id ? { ...m, isStreaming: false, completedAt: new Date() } : m
                 ));
               }
             } else if (data.type === "tool_start") {
@@ -1248,7 +1309,7 @@ export function useChatMessages(
               const error = data.content || "WebSocket error";
               const errorCode = typeof data.code === "string" ? data.code : undefined;
               updateAgentMessages(sendAgentId, prev => prev.map(m =>
-                m.id === botMsg.id ? { ...m, isStreaming: false, error, errorCode } : m
+                m.id === botMsg.id ? { ...m, isStreaming: false, completedAt: new Date(), error, errorCode } : m
               ));
               // Stop automatic transport fallback immediately so a socket drop cannot replay the failed turn over HTTP.
               // Keep the listener briefly so a defensive late response for this `message_id` can still replace the error without resending the request.
@@ -1274,7 +1335,7 @@ export function useChatMessages(
               const applyResponsePatch = (msgs: ChatMessage[]) => msgs.map(m =>
                 m.id === botMsg.id
                   ? {
-                      ...m, content: data.content || m.content, isStreaming: false,
+                      ...m, content: data.content || m.content, isStreaming: false, completedAt: new Date(),
                       tokens: { output: data.output_tokens, input: data.input_tokens },
                       cost_usd: data.cost_usd,
                       memories_saved: data.memories_saved,
@@ -1355,7 +1416,7 @@ export function useChatMessages(
           if (intentional) {
             cleanup();
             updateAgentMessages(sendAgentId, prev => prev.map(m =>
-              m.id === botMsg.id ? { ...m, isStreaming: false } : m,
+              m.id === botMsg.id ? { ...m, isStreaming: false, completedAt: new Date() } : m,
             ));
             finishTurnIfCurrent(sendAgentId, botMsg.id);
             return;
@@ -1371,7 +1432,9 @@ export function useChatMessages(
         ws.current.send(JSON.stringify({
           type: "message",
           content: trimmed,
-          thinking: deepThinking,
+          // Refs #8616: see thinkingFrameField — an untouched toggle sends no
+          // `thinking` key, so a session pin is not erased on every frame.
+          ...thinkingFrameField(deepThinking, deepThinkingTouched),
           show_thinking: showThinkingProcess,
           // Per-message reasoning effort, only when the operator armed one
           // this turn (see `turnReasoningEffort` above).
@@ -1395,7 +1458,7 @@ export function useChatMessages(
 
     // HTTP fallback — direct, no fake streaming
     await sendViaHttp();
-  }, [addSkillOutput, agentId, agents, chatCommands, commandsPending, clearHistory, deepThinking, finishTurnIfCurrent, flushStreamingContent, flushThinkingContent, nextReasoningEffort, onAutoPinSession, onDropRef, onModelSwitch, onNewSession, pendingCommandsRef, queryClient, scheduleStreamingFlush, scheduleThinkingFlush, sendAgentMessageMutation, sessionId, setAgentLoading, setNextReasoningEffort, showThinkingProcess, t, updateAgentMessages, ws, wsConnected]);
+  }, [addSkillOutput, agentId, agents, chatCommands, commandsPending, clearHistory, deepThinking, deepThinkingTouched, finishTurnIfCurrent, flushStreamingContent, flushThinkingContent, nextReasoningEffort, onAutoPinSession, onDropRef, onModelSwitch, onNewSession, pendingCommandsRef, queryClient, scheduleStreamingFlush, scheduleThinkingFlush, sendAgentMessageMutation, sessionId, setAgentLoading, setNextReasoningEffort, showThinkingProcess, t, updateAgentMessages, ws, wsConnected]);
 
   // Abort an in-flight agent run. Hits the backend stop endpoint (which aborts
   // the tokio task on the kernel side) and optimistically finalizes any
@@ -1405,7 +1468,7 @@ export function useChatMessages(
     if (!agentId) return;
     const targetId = agentId;
     updateAgentMessages(targetId, prev => prev.map(m =>
-      m.isStreaming ? { ...m, isStreaming: false } : m,
+      m.isStreaming ? { ...m, isStreaming: false, completedAt: new Date() } : m,
     ));
     const pendingBotId = latestTurnRef.current[targetId];
     if (pendingBotId) finishTurnIfCurrent(targetId, pendingBotId);
@@ -1431,7 +1494,7 @@ export function useChatMessages(
     }
   }, [agentId, updateAgentMessages, finishTurnIfCurrent, stopAgentMutation]);
 
-  return { messages, isLoading, sendMessage, stopMessage, clearHistory, wsConnected, ariaAnnouncement, ariaNonce, compactedSummary, isCompacting };
+  return { messages, isLoading, sendMessage, stopMessage, clearHistory, wsConnected, ariaAnnouncement, ariaNonce, compactedSummary, isCompacting, queueRevision };
 }
 
 /**
@@ -1669,12 +1732,14 @@ export const MessageBubble = memo(function MessageBubble({ message, usageFooter,
           </div>
         )}
 
-        {/* Tool calls — one pill per message bubble that opens a Modal
-            listing every call in this turn (input/result for each). */}
+        {/* Tool calls — an inline work log per assistant turn, open while it runs and folded to one line once it ends. */}
         {!isUser && message.tools && message.tools.length > 0 && (
-          <div className="w-full mb-1.5">
-            <ToolCallsPanel tools={message.tools} />
-          </div>
+          <TurnWorkLog
+            tools={message.tools}
+            startedAt={message.timestamp}
+            completedAt={message.completedAt}
+            running={message.isStreaming}
+          />
         )}
 
         {!isUser && message.canvases && message.canvases.length > 0 && (
@@ -3572,7 +3637,7 @@ export function ChatPage() {
     addToast(message, "error");
   }, [addToast]);
 
-  const { messages, isLoading, sendMessage, stopMessage, clearHistory, wsConnected, ariaAnnouncement, ariaNonce, compactedSummary, isCompacting } = useChatMessages(
+  const { messages, isLoading, sendMessage, stopMessage, clearHistory, wsConnected, ariaAnnouncement, ariaNonce, compactedSummary, isCompacting, queueRevision } = useChatMessages(
     selectedAgentId || null,
     agents,
     sessionVersion,
@@ -4702,6 +4767,13 @@ export function ChatPage() {
               MobileBottomTabs (lg:hidden, ~56px + safe-area), so we don't
               need a separate fixed bar here. */}
           <div className={`shrink-0 pt-2 px-2 pb-2 sm:pt-4 sm:px-4 sm:pb-4 border-t border-border-subtle bg-surface transition-opacity ${!selectedAgentId ? "opacity-30 pointer-events-none" : ""}`}>
+            <TurnQueueStrip
+              agentId={selectedAgentId ?? ""}
+              // The chat runs on the URL session when one is pinned, else on
+              // the agent's canonical session — the same lane the kernel gates.
+              sessionId={urlSessionId ?? selectedAgent?.session_id ?? ""}
+              refreshKey={queueRevision}
+            />
             <ChatInput
               agentId={selectedAgentId ?? ""}
               onSend={sendMessage}

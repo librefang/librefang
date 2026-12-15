@@ -264,6 +264,15 @@ impl CronScheduler {
                     "Cron: persisted job carries a session_mode that is ignored for its action"
                 );
             }
+            // #8875: the same treatment for a workflow job saved with a `peer_id` its steps never run under.
+            if let Err(reason) = meta.job.validate_peer_id() {
+                warn!(
+                    job_id = %meta.job.id,
+                    agent = %meta.job.agent_id,
+                    %reason,
+                    "Cron: persisted job carries a peer_id that is ignored for its action"
+                );
+            }
 
             if let CronSchedule::Cron { expr, .. } = &meta.job.schedule {
                 if compute_next_run_after_opt(&meta.job.schedule, now).is_none() {
@@ -351,6 +360,9 @@ impl CronScheduler {
         // #8533: refuse a `session_mode` on a workflow job, whose dispatch branch never reads it.
         // Enforced here rather than in `validate_with_home` so the boot-time re-validation of persisted jobs keeps legacy rows firing.
         job.validate_session_mode()
+            .map_err(LibreFangError::InvalidInput)?;
+        // #8875: refuse a `peer_id` on a workflow job, whose steps never run under it; same placement and reason as `session_mode` above.
+        job.validate_peer_id()
             .map_err(LibreFangError::InvalidInput)?;
 
         // Defense against silently-wedged cron expressions (#5113). The
@@ -486,6 +498,10 @@ impl CronScheduler {
         if action_updated {
             candidate
                 .validate_session_mode()
+                .map_err(LibreFangError::InvalidInput)?;
+            // #8875: the same for a `peer_id` a workflow action would never read.
+            candidate
+                .validate_peer_id()
                 .map_err(LibreFangError::InvalidInput)?;
         }
 
@@ -1315,6 +1331,74 @@ pub fn compute_next_run_after_opt(
 // ---------------------------------------------------------------------------
 // Per-fire session derivation
 // ---------------------------------------------------------------------------
+
+/// The `SenderContext` a cron fire runs under.
+///
+/// [`CronJob::peer_id`] is the only place a scheduled job can declare who owns the facts it produces, and this is where that declaration reaches the turn: the value becomes `SenderContext.user_id`, the kernel stamps it on the turn as `sender_user_id`, and the agent loop writes it as the episodic row's `peer_id`.
+/// Only agent turns pass through here — a `CronAction::Workflow` job records the same field and its steps never see it, which is tracked in #8875.
+/// A job with no `peer_id` yields an empty `user_id`, which the kernel's sender-metadata stamp skips, so the per-turn episodic write has no `peer_id` and the row stays unowned — the historical behaviour, unchanged.
+/// Without this the row would be `peer_id = NULL`, and the strict `peer_id = ?` filter on any peer-scoped recall would make it invisible (#8711).
+///
+/// This is also what makes a manual `/schedule run` agree with a scheduled fire: both go through the job's own context instead of an anonymous one, so one job cannot have two different memory owners.
+pub(crate) fn cron_sender_context(job: &CronJob) -> librefang_channels::types::SenderContext {
+    librefang_channels::types::SenderContext {
+        channel: crate::kernel::SYSTEM_CHANNEL_CRON.to_string(),
+        user_id: job.peer_id.clone().unwrap_or_default(),
+        display_name: crate::kernel::SYSTEM_CHANNEL_CRON.to_string(),
+        is_group: false,
+        was_mentioned: false,
+        thread_id: None,
+        account_id: None,
+        is_internal_cron: true,
+        is_internal_system: true,
+        ..Default::default()
+    }
+}
+
+/// The session a cron fire runs on, resolved once so every fire path agrees.
+///
+/// `CronJob::session_mode` promises that `New` gives *every* fire a fresh isolated session, so the rule cannot live in the tick alone: a manual `/schedule run` is a fire too, and deriving its session separately is how the two drift apart.
+pub(crate) struct CronFireSession {
+    /// Per-job override, else the agent manifest default, else `None` — the historical persistent cron session.
+    pub effective_mode: Option<SessionMode>,
+    /// `Some(New)` only when the fire must land on an isolated per-fire session.
+    pub session_mode_override: Option<SessionMode>,
+    /// The explicit session id a `New` fire runs on; `None` lets the channel branch pick the shared cron session.
+    pub session_id_override: Option<SessionId>,
+}
+
+/// Resolve the session for one fire of `job`.
+///
+/// Resolution order is per-job `session_mode` > the agent manifest's default > the historical persistent session.
+/// `manifest_session_mode` is passed in rather than looked up here so the scheduler stays free of the agent registry.
+pub(crate) fn cron_fire_session(
+    job: &CronJob,
+    manifest_session_mode: Option<SessionMode>,
+    fire_time: chrono::DateTime<chrono::Utc>,
+) -> CronFireSession {
+    let effective_mode = job.session_mode.or(manifest_session_mode);
+    let (session_mode_override, session_id_override) =
+        cron_fire_session_override(job.agent_id, effective_mode, job.id, fire_time);
+    CronFireSession {
+        effective_mode,
+        session_mode_override,
+        session_id_override,
+    }
+}
+
+/// Who is asking for a stored job to be fired now.
+///
+/// A replay attributes its memory rows to the job's owner, so "who is asking" decides whether it may happen at all — and the three cases are not interchangeable: an operator behind an authenticated surface may fire any job, a peer may fire its own, and a channel message that resolved no identity at all may fire only a job that has no owner to misattribute.
+/// Collapsing the last two into a single `None` made "we do not know who this is" read as "this is not a person, so there is nothing to check" (#8711 review).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayCaller<'a> {
+    /// An authenticated operator (the dashboard's "Run now", a CLI, an operator script): authorised by the surface it came through.
+    Operator,
+    /// A channel participant, identified by the peer id the turn stamps on memory.
+    Peer(&'a str),
+    /// A channel message whose adapter resolved no identity: not an operator, and not proof that the caller owns the job.
+    Unknown,
+}
 
 /// Compute `(session_mode_override, session_id_override)` for a cron fire.
 ///
@@ -3109,6 +3193,51 @@ mod tests {
             .update_job(jobs[0].id, &serde_json::json!({ "name": "renamed" }))
             .expect("an edit that leaves the action alone must still be accepted");
         assert_eq!(updated.name, "renamed");
+    }
+
+    /// #8875: a workflow job's steps never run under `peer_id`, so creating one with the field, or switching an owned agent_turn job to a workflow, is refused; a legacy row that already carries it keeps loading and stays editable.
+    #[test]
+    fn peer_id_is_refused_on_workflow_jobs_but_legacy_rows_survive() {
+        let (sched, _tmp) = make_scheduler(100);
+        let mut job = make_job(AgentId::new());
+        job.action = workflow_action();
+        job.peer_id = Some("tg-42".into());
+        let err = sched
+            .add_job(job, false)
+            .expect_err("a workflow job must not be created with a peer_id");
+        assert!(matches!(err, LibreFangError::InvalidInput(_)), "{err:?}");
+        assert!(sched.list_all_jobs().is_empty());
+
+        let mut job = make_job(AgentId::new());
+        job.action = agent_turn_action();
+        job.peer_id = Some("tg-42".into());
+        let id = sched.add_job(job, false).unwrap();
+        let err = sched
+            .update_job(id, &serde_json::json!({ "action": workflow_action() }))
+            .expect_err("switching an owned job to workflow must be refused");
+        assert!(matches!(err, LibreFangError::InvalidInput(_)), "{err:?}");
+        assert!(matches!(
+            sched.get_job(id).unwrap().action,
+            CronAction::AgentTurn { .. }
+        ));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = AgentId::new();
+        {
+            let sched = CronScheduler::new(tmp.path(), 100);
+            let mut job = make_job(agent);
+            job.action = workflow_action();
+            job.peer_id = Some("tg-42".into());
+            sched.jobs.insert(job.id, JobMeta::new(job, false));
+            sched.persist().unwrap();
+        }
+        let sched = CronScheduler::new(tmp.path(), 100);
+        assert_eq!(sched.load().unwrap(), 1);
+        let jobs = sched.list_jobs(agent);
+        assert!(jobs[0].enabled, "a legacy row must not be quarantined");
+        sched
+            .update_job(jobs[0].id, &serde_json::json!({ "name": "renamed" }))
+            .expect("an edit that leaves the action alone must still be accepted");
     }
 
     /// Same atomicity guarantee in the other direction: failure in the

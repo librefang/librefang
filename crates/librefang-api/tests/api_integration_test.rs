@@ -7725,3 +7725,92 @@ async fn task_post_rejects_malformed_limits() {
         );
     }
 }
+
+/// Ownerless upload metadata, as the upload route writes it for an unauthenticated caller.
+fn write_upload_meta(dir: &std::path::Path, file_id: &str, filename: &str, content_type: &str) {
+    std::fs::write(
+        dir.join(format!(".{file_id}.meta.json")),
+        serde_json::to_vec(&serde_json::json!({
+            "filename": filename,
+            "content_type": content_type,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+/// #8626: for a text-bearing upload the `[File: …] saved to …` marker must come before the inlined body.
+/// The body can run to 200K chars; a marker behind it sits past the point a model reads, so the agent works from the truncated inline copy instead of the file on disk.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_resolve_attachments_puts_saved_marker_before_inlined_body() {
+    use librefang_types::message::ContentBlock;
+
+    let server = start_test_server().await;
+    let upload_dir = server
+        .state
+        .kernel
+        .config_ref()
+        .channels
+        .effective_file_download_dir();
+    std::fs::create_dir_all(&upload_dir).unwrap();
+
+    let text_id = uuid::Uuid::new_v4().to_string();
+    let text_path = upload_dir.join(librefang_types::media::on_disk_name(
+        &text_id,
+        "text/plain",
+        "chat-export.txt",
+    ));
+    std::fs::write(&text_path, "line one\nline two\n".repeat(64)).unwrap();
+    write_upload_meta(&upload_dir, &text_id, "chat-export.txt", "text/plain");
+
+    let other_id = uuid::Uuid::new_v4().to_string();
+    let other_path = upload_dir.join(librefang_types::media::on_disk_name(
+        &other_id,
+        "application/x-sqlite3",
+        "notes.db",
+    ));
+    std::fs::write(&other_path, b"SQLite format 3\0").unwrap();
+    write_upload_meta(&upload_dir, &other_id, "notes.db", "application/x-sqlite3");
+
+    let refs = [
+        librefang_api::types::AttachmentRef {
+            file_id: text_id.clone(),
+            filename: "chat-export.txt".to_string(),
+            content_type: "text/plain".to_string(),
+        },
+        librefang_api::types::AttachmentRef {
+            file_id: other_id.clone(),
+            filename: "notes.db".to_string(),
+            content_type: "application/x-sqlite3".to_string(),
+        },
+    ];
+    let blocks = routes::resolve_attachments(&server.state, &refs, None)
+        .await
+        .expect("unowned uploads resolve for an unauthenticated caller");
+
+    let texts: Vec<&str> = blocks
+        .iter()
+        .map(|b| match b {
+            ContentBlock::Text { text, .. } => text.as_str(),
+            other => panic!("expected only Text blocks, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(texts.len(), 4, "two blocks per attachment: {texts:?}");
+
+    // Each attachment: marker first, then the inlined body / not-inlined note.
+    assert!(
+        texts[0].starts_with("[File: ") && texts[0].contains("] saved to "),
+        "text upload must lead with the saved-to marker, got {:?}",
+        &texts[0][..texts[0].len().min(80)]
+    );
+    assert!(texts[0].contains(&*text_path.to_string_lossy()));
+    assert!(texts[1].starts_with("[Attached file: chat-export.txt"));
+    assert!(texts[1].contains("line two"));
+
+    assert!(
+        texts[2].starts_with("[File: notes.db] saved to "),
+        "not-inlined upload must lead with the saved-to marker, got {:?}",
+        texts[2]
+    );
+    assert!(texts[3].starts_with("[Attached file: notes.db"));
+}

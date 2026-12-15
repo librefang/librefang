@@ -5,7 +5,30 @@
 //! caching contract has a single owner instead of being inlined alongside
 //! the dispatch path.
 
+use librefang_types::agent::AgentManifest;
 use librefang_types::tool::ToolDefinition;
+
+/// Whether an agent runs with lazy tool loading (#3044): `metadata.lazy_tools` in its manifest, default `true`.
+///
+/// The single reader of that key, shared by both agent loops and by `GET /api/agents/{id}` so the footprint the endpoint reports cannot disagree with the mode the loop runs in (#8801).
+pub fn manifest_lazy_tools(manifest: &AgentManifest) -> bool {
+    manifest
+        .metadata
+        .get("lazy_tools")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+/// The tool list the first request of a turn carries, before the model has pulled anything in with `tool_load`.
+///
+/// This is the static per-request tool cost: in lazy mode over the threshold it is the always-native subset, not the full granted catalog (#8801).
+/// Schemas loaded later in a turn add to it, so it is a floor for a turn's payload, not a ceiling.
+pub fn baseline_request_tools(
+    available_tools: &[ToolDefinition],
+    lazy_mode: bool,
+) -> Vec<ToolDefinition> {
+    resolve_request_tools(available_tools, &[], lazy_mode)
+}
 
 /// Lazy tool loading kicks in only when the agent's granted-tool set is
 /// larger than this threshold. Below this, it's cheaper and simpler to just

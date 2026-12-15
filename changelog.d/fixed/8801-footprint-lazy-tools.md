@@ -1,0 +1,2 @@
+`GET /api/agents/{id}` now reports `injected_footprint_tokens` from the tools a request actually carries: with lazy tool loading on, that is the always-native subset, not the full granted catalog, which overstated the per-request overhead several-fold.
+  The catalog figure is still available as `injected_footprint_tokens_eager`, next to `lazy_tools`, `tools_granted` and `tools_in_request`. (#8860) (@houko)
