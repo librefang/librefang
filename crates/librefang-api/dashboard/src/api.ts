@@ -590,6 +590,9 @@ export interface AgentSessionResponse {
 
 export interface AgentMessageResponse {
   response?: string;
+  /** Set when the conversation was busy and the message went to the turn
+   *  queue instead of running (HTTP 202); the id the queue surface uses. */
+  queued_admission_id?: string;
   input_tokens?: number;
   output_tokens?: number;
   iterations?: number;
@@ -2939,6 +2942,15 @@ export interface ModelOverrides {
   // produce at most.
   context_window?: number;
   max_output_tokens?: number;
+  // Refs #8591/#8616: reasoning-effort policy overrides. `supported_efforts`
+  // is the model's declared rung set (`[]` = explicitly no enum, `undefined` =
+  // inherit the catalog entry), `default_effort` its own default rung. The PUT
+  // body is a whole document — an omitted field is cleared — so every saved
+  // override must carry these through.
+  supported_efforts?: string[];
+  default_effort?: string;
+  off_allowed?: boolean;
+  mandatory?: boolean;
 }
 
 export async function getModelOverrides(modelKey: string): Promise<ModelOverrides> {
@@ -3270,6 +3282,77 @@ export async function evolveWriteFile(name: string, params: {
 
 export async function evolveRemoveFile(name: string, path: string): Promise<EvolutionResult> {
   return del<EvolutionResult>(`/api/skills/${encodeURIComponent(name)}/evolve/file?path=${encodeURIComponent(path)}`);
+}
+
+// ---------------------------------------------------------------------------
+// Skill version history (#8021)
+// ---------------------------------------------------------------------------
+
+/**
+ * What produced a stored skill version, as the skill version store writes it (#8021).
+ *
+ * Closed inventory of every `skill_versions.change_source` token a writer can record:
+ * `create` / `update` / `evolve` / `patch` / `rollback` / `delete` / `file-write` /
+ * `file-remove` are the versioned evolve writes in
+ * `crates/librefang-api/src/routes/skills/skill.rs` (their dashboard endpoints and the
+ * agent-facing `skill_evolve_*` tools), where `update` marks a rewrite applied without
+ * the evolve editor — a workshop-update approval or a reviewer refinement — and
+ * `evolve` marks one made through it; `install` / `uninstall` are
+ * `POST /api/skills/install` and `POST /api/skills/uninstall`; `restore` is the
+ * history restore route below; `unknown` is the SQLite column default
+ * (`crates/librefang-memory/src/migration.rs`), which no producer writes but an older
+ * row can carry.
+ * Every entry needs a `skills.change_source.<value>` locale key — render through
+ * `skillChangeSourceLabel` in `lib/changeSource.ts`, never the raw token.
+ */
+export const SKILL_CHANGE_SOURCES = [
+  "create",
+  "update",
+  "evolve",
+  "patch",
+  "rollback",
+  "install",
+  "uninstall",
+  "delete",
+  "file-write",
+  "file-remove",
+  "restore",
+  "unknown",
+] as const;
+export type SkillChangeSource = (typeof SKILL_CHANGE_SOURCES)[number];
+
+/** One snapshot in a skill's version history, `skill.toml` + `prompt_context.md` included. */
+export interface SkillHistoryEntry {
+  id: number;
+  skill_name: string;
+  /** Naive UTC, SQLite's `YYYY-MM-DD HH:MM:SS` shape. */
+  timestamp: string;
+  manifest_toml: string;
+  prompt_context: string;
+  author: string;
+  // The column is free text on the server, so a producer this list does not know yet still type-checks and renders verbatim.
+  change_source: SkillChangeSource | (string & {});
+}
+
+export async function getSkillHistory(
+  name: string,
+  limit = 30,
+): Promise<SkillHistoryEntry[]> {
+  const data = await get<{ versions?: SkillHistoryEntry[] }>(
+    `/api/skills/${encodeURIComponent(name)}/history?limit=${limit}`,
+  );
+  return data.versions ?? [];
+}
+
+/** POST /api/skills/{name}/history/{version_id}/restore. */
+export async function restoreSkillVersion(
+  name: string,
+  versionId: number,
+): Promise<{ status: string; skill_name: string; restored_version_id: number }> {
+  return post(
+    `/api/skills/${encodeURIComponent(name)}/history/${versionId}/restore`,
+    {},
+  );
 }
 
 /** Result of proposing an evolved skill to the public registry as a PR. */
@@ -4848,6 +4931,59 @@ export async function switchAgentSession(
   );
 }
 
+
+// ---------------------------------------------------------------------------
+// Per-conversation turn queue (migration 68).
+//
+// A message sent while the conversation is already working waits here instead
+// of blocking the request. The composer strip reads this lane, can discard an
+// entry, and can hold the whole lane with pause/resume.
+// ---------------------------------------------------------------------------
+
+/** One queued turn as the strip renders it. */
+export interface TurnQueueEntry {
+  admission_id: string;
+  body: string;
+  sender_id: string;
+  channel: string;
+  created_at: string;
+}
+
+/** A conversation's queue: waiting turns, turns lost to a restart, and the pause flag. */
+export interface TurnQueueLane {
+  paused: boolean;
+  pending: TurnQueueEntry[];
+  lost: TurnQueueEntry[];
+}
+
+export async function getTurnQueue(
+  agentId: string,
+  sessionId: string
+): Promise<TurnQueueLane> {
+  return get<TurnQueueLane>(
+    `/api/agents/${encodeURIComponent(agentId)}/queue?session_id=${encodeURIComponent(sessionId)}`
+  );
+}
+
+export async function discardQueuedTurn(
+  agentId: string,
+  admissionId: string
+): Promise<void> {
+  await del(
+    `/api/agents/${encodeURIComponent(agentId)}/queue/${encodeURIComponent(admissionId)}`
+  );
+}
+
+export async function setTurnQueuePaused(
+  agentId: string,
+  sessionId: string,
+  paused: boolean
+): Promise<void> {
+  await post(`/api/agents/${encodeURIComponent(agentId)}/queue/${paused ? "pause" : "resume"}`, {
+    session_id: sessionId,
+  });
+}
+
 export async function listAgentSessions(agentId: string): Promise<SessionListItem[]> {
   const data = await get<{ sessions?: SessionListItem[] }>(
     `/api/agents/${encodeURIComponent(agentId)}/sessions`
@@ -5812,6 +5948,185 @@ export async function listPluginRegistries(): Promise<{ registries: RegistryEntr
   return get<{ registries: RegistryEntry[] }>("/api/plugins/registries");
 }
 
+// ── Context engine ───────────────────────────────────
+
+export interface ContextEngineHealthIssue {
+  plugin: string;
+  errors: string[];
+}
+
+export interface ContextEngineHealth {
+  healthy: boolean;
+  active_plugins: string[];
+  issues: ContextEngineHealthIssue[];
+}
+
+export type ContextEngineMode = "default" | "single" | "stacked";
+
+export interface ContextEngineHookCoverage {
+  ingest: boolean;
+  after_turn: boolean;
+  assemble: boolean;
+  compact: boolean;
+  bootstrap: boolean;
+  prepare_subagent: boolean;
+  merge_subagent: boolean;
+  // Runtime launcher tag (`python`, `native`, …); null when the manifest omits it.
+  runtime: string | null;
+  enabled: boolean;
+  hooks_valid: boolean;
+  cache_ttl_secs: number | null;
+}
+
+export interface ContextEngineChainEntry {
+  plugin: string;
+  hooks: ContextEngineHookCoverage | { error: string };
+}
+
+export interface ContextEngineChain {
+  mode: ContextEngineMode;
+  chain: ContextEngineChainEntry[];
+  chain_length: number;
+  fallback: string;
+}
+
+export interface ContextEngineHookStats {
+  calls: number;
+  successes: number;
+  failures: number;
+  total_ms: number;
+}
+
+export type ContextEngineHookName =
+  | "ingest"
+  | "after_turn"
+  | "bootstrap"
+  | "assemble"
+  | "compact"
+  | "transform_tool_result"
+  | "prepare_subagent"
+  | "merge_subagent";
+
+export type ContextEngineMetrics = Record<ContextEngineHookName, ContextEngineHookStats>;
+
+export interface ContextEngineTrace {
+  trace_id: string;
+  correlation_id: string;
+  hook: string;
+  started_at: string;
+  elapsed_ms: number;
+  success: boolean;
+  error?: string | null;
+  input_preview: unknown;
+  output_preview?: unknown;
+  annotations?: unknown;
+}
+
+export interface ContextEngineTraces {
+  traces: ContextEngineTrace[];
+  count: number;
+}
+
+export interface ContextEngineCircuitBreaker {
+  max_failures: number;
+  reset_secs: number;
+}
+
+export interface ContextEngineRegistry {
+  name: string;
+  github_repo: string;
+}
+
+export interface ContextEngineConfigSnapshot {
+  engine: string;
+  plugin: string | null;
+  plugin_stack: string[] | null;
+  // `Option<u64>` in the config: absent resolves to null, not the runtime default.
+  hook_timeout_secs: number | null;
+  on_hook_failure: string;
+  max_retries: number;
+  retry_delay_ms: number;
+  hook_cache_ttl_secs: number | null;
+  assemble_cache_ttl_secs: number | null;
+  compact_cache_ttl_secs: number | null;
+  persistent_subprocess: boolean;
+  prewarm_subprocesses: boolean;
+  allow_network: boolean;
+  allow_filesystem: boolean;
+  max_memory_mb: number | null;
+  after_turn_queue_depth: number;
+  circuit_breaker: ContextEngineCircuitBreaker | null;
+  otel_endpoint: string | null;
+  registries: ContextEngineRegistry[];
+}
+
+export interface ContextEngineSandboxPlugin {
+  name: string;
+  allow_filesystem?: boolean;
+  allow_network?: boolean;
+  max_memory_mb?: number | null;
+  otel_endpoint?: string | null;
+  persistent_subprocess?: boolean;
+  prewarm_subprocesses?: boolean;
+  after_turn_queue_depth?: number;
+  circuit_breaker?: ContextEngineCircuitBreaker | null;
+  error?: string;
+}
+
+export interface ContextEngineSandboxPolicy {
+  mode: ContextEngineMode;
+  plugins: ContextEngineSandboxPlugin[];
+  global_defaults?: {
+    allow_filesystem: boolean;
+    allow_network: boolean;
+    max_memory_mb: number | null;
+    otel_endpoint: string | null;
+  };
+}
+
+// The shared `get<T>` helper always parses JSON, so the 204 branches these
+// three routes use for "no plugin engine" are handled explicitly.
+async function getAllowNoContent<T>(path: string): Promise<T | null> {
+  const response = await fetchWithTimeout(path, { headers: buildHeaders() });
+  if (response.status === 204) return null;
+  if (!response.ok) {
+    throw await parseError(response);
+  }
+  return (await response.json()) as T;
+}
+
+/** 204 when no plugin engine is configured; 503 still carries the report. */
+export async function getContextEngineHealth(): Promise<ContextEngineHealth | null> {
+  const response = await fetchWithTimeout("/api/context-engine/health", {
+    headers: buildHeaders(),
+  });
+  if (response.status === 204) return null;
+  if (!response.ok && response.status !== 503) {
+    throw await parseError(response);
+  }
+  return (await response.json()) as ContextEngineHealth;
+}
+
+export async function getContextEngineChain(): Promise<ContextEngineChain> {
+  return get<ContextEngineChain>("/api/context-engine/chain");
+}
+
+export async function getContextEngineMetrics(): Promise<ContextEngineMetrics | null> {
+  return getAllowNoContent<ContextEngineMetrics>("/api/context-engine/metrics");
+}
+
+export async function getContextEngineTraces(): Promise<ContextEngineTraces | null> {
+  return getAllowNoContent<ContextEngineTraces>("/api/context-engine/traces");
+}
+
+export async function getContextEngineConfig(): Promise<ContextEngineConfigSnapshot> {
+  return get<ContextEngineConfigSnapshot>("/api/context-engine/config");
+}
+
+export async function getContextEngineSandboxPolicy(): Promise<ContextEngineSandboxPolicy | null> {
+  return getAllowNoContent<ContextEngineSandboxPolicy>("/api/context-engine/sandbox-policy");
+}
+
 export interface PromptVersion {
   id: string;
   agent_id: string;
@@ -6048,6 +6363,17 @@ export interface NamedTaintRuleSet {
   rules?: TaintRuleId[];
 }
 
+/** Manual OAuth fallback for servers whose metadata cannot be discovered (issue #8670). */
+export interface McpServerOAuth {
+  auth_url?: string | null;
+  token_url?: string | null;
+  client_id?: string | null;
+  /** Name of the env var holding the client secret; never the secret itself. */
+  client_secret_env?: string | null;
+  scopes?: string[];
+  user_scopes?: string[];
+}
+
 export interface McpServerConfigured {
   /** Stable identifier; falls back to `name` when the backend omits it. */
   id?: string;
@@ -6056,6 +6382,11 @@ export interface McpServerConfigured {
   timeout_secs?: number;
   env?: string[];
   headers?: string[];
+  /**
+   * Manual OAuth fallback. On update, an absent key leaves the stored block
+   * unchanged and an explicit `null` clears it.
+   */
+  oauth?: McpServerOAuth | null;
   /** Catalog template this server was installed from, when applicable. */
   template_id?: string;
   auth_state?: { state: string; auth_url?: string; message?: string };

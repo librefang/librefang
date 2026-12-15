@@ -3,11 +3,9 @@
 
 use super::error::{ToolError, ToolResult};
 use super::{
-    caller_agent_id_missing, check_taint_outbound_text, current_agent_depth, require_kernel_typed,
-    with_agent_call_depth,
+    caller_agent_id_missing, current_agent_depth, require_kernel_typed, with_agent_call_depth,
 };
 use crate::kernel_handle::prelude::*;
-use librefang_types::taint::TaintSink;
 use std::fmt::Write;
 use std::sync::Arc;
 use tracing::warn;
@@ -47,6 +45,7 @@ pub(super) async fn tool_agent_send(
     caller_agent_id: Option<&str>,
     caller_session_id: Option<librefang_types::agent::SessionId>,
     chat_id: Option<&str>,
+    sender_account_id: Option<&str>,
 ) -> ToolResult {
     let kh = require_kernel_typed(kernel)?;
     let agent_id = input["agent_id"]
@@ -77,22 +76,6 @@ pub(super) async fn tool_agent_send(
                 name: "agent_id",
                 reason: "agent_send: an agent cannot send a message to itself".to_string(),
             });
-        }
-    }
-
-    let sink = TaintSink::agent_message();
-    // agent_id is a UUID/name identifier, not free-form content — skip taint
-    // check here. Taint validation remains on message, conversation_key, etc.
-    if let Some(violation) = check_taint_outbound_text(message, &sink) {
-        return Err(ToolError::PermissionDenied(format!(
-            "Taint violation (message): {violation}"
-        )));
-    }
-    if let Some(key) = conversation_key {
-        if let Some(violation) = check_taint_outbound_text(key, &sink) {
-            return Err(ToolError::PermissionDenied(format!(
-                "Taint violation (conversation_key): {violation}"
-            )));
         }
     }
 
@@ -133,6 +116,7 @@ pub(super) async fn tool_agent_send(
                 session_str.as_deref(),
                 conversation_key,
                 chat_id,
+                sender_account_id,
             )
             .await
             .map_err(ToolError::upstream)?;
@@ -455,20 +439,6 @@ pub(super) async fn tool_agent_spawn(
         .ok_or(ToolError::MissingParameter("name"))?;
     let system_prompt = input["system_prompt"].as_str();
 
-    let spawn_sink = TaintSink::agent_message();
-    if let Some(violation) = check_taint_outbound_text(name, &spawn_sink) {
-        return Err(ToolError::PermissionDenied(format!(
-            "Taint violation (name): {violation}"
-        )));
-    }
-    if let Some(prompt) = system_prompt {
-        if let Some(violation) = check_taint_outbound_text(prompt, &spawn_sink) {
-            return Err(ToolError::PermissionDenied(format!(
-                "Taint violation (system_prompt): {violation}"
-            )));
-        }
-    }
-
     if input["ephemeral"].as_bool().unwrap_or(false) {
         return tool_agent_spawn_ephemeral(
             input,
@@ -640,12 +610,6 @@ async fn tool_agent_spawn_ephemeral(
     let message = input["message"]
         .as_str()
         .ok_or(ToolError::MissingParameter("message"))?;
-    if let Some(violation) = check_taint_outbound_text(message, &TaintSink::agent_message()) {
-        return Err(ToolError::PermissionDenied(format!(
-            "Taint violation (message): {violation}"
-        )));
-    }
-
     let parent = parent_id.ok_or_else(|| caller_agent_id_missing("agent_spawn"))?;
     let parent_id: librefang_types::agent::AgentId =
         parent.parse().map_err(|_| ToolError::InvalidParameter {
@@ -657,14 +621,6 @@ async fn tool_agent_spawn_ephemeral(
         librefang_types::ephemeral::EphemeralSpawnRequest::new(parent_id, name, message);
     request.system_prompt = system_prompt.map(str::to_string);
     request.agent_type = input["agent_type"].as_str().map(str::to_string);
-    if let Some(agent_type) = request.agent_type.as_deref() {
-        if let Some(violation) = check_taint_outbound_text(agent_type, &TaintSink::agent_message())
-        {
-            return Err(ToolError::PermissionDenied(format!(
-                "Taint violation (agent_type): {violation}"
-            )));
-        }
-    }
 
     // An explicit tool list is honoured as-is; the kernel rejects any name the
     // parent cannot itself call. When the model asks for no particular tools,

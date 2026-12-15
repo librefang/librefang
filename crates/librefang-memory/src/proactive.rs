@@ -198,7 +198,8 @@ impl ProactiveMemoryStore {
         let knowledge = substrate.knowledge().clone();
         Self {
             structured: StructuredStore::new(pool.clone()),
-            semantic: SemanticStore::new(pool),
+            semantic: SemanticStore::new(pool)
+                .with_unowned_recall_policy_slot(substrate.unowned_recall_policy_slot()),
             knowledge,
             substrate,
             config: Arc::new(RwLock::new(config)),
@@ -221,7 +222,8 @@ impl ProactiveMemoryStore {
         let knowledge = substrate.knowledge().clone();
         Self {
             structured: StructuredStore::new(pool.clone()),
-            semantic: SemanticStore::new(pool),
+            semantic: SemanticStore::new(pool)
+                .with_unowned_recall_policy_slot(substrate.unowned_recall_policy_slot()),
             knowledge,
             substrate,
             config: Arc::new(RwLock::new(config)),
@@ -3362,6 +3364,56 @@ mod tests {
     /// over-uses `MemoryLevel::User` and would otherwise mask the bug —
     /// in production the LLM extractor defaults to `MemoryLevel::Session`,
     /// matching what this test stamps explicitly).
+    /// #8711: `auto_retrieve` runs on the proactive store's own `SemanticStore`, which must consult the policy installed on the substrate; otherwise the opt-in would widen the substrate recall and leave automatic retrieval strict.
+    #[tokio::test]
+    async fn auto_retrieve_follows_the_substrates_unowned_recall_policy() {
+        let substrate = Arc::new(MemorySubstrate::open_in_memory(0.1).unwrap());
+        let store = ProactiveMemoryStore::with_default_config(Arc::clone(&substrate));
+        let agent_id = AgentId::new();
+        let agent_id_str = agent_id.to_string();
+        for (content, peer) in [
+            ("I prefer dark mode in the editor", None),
+            ("Bob prefers dark mode in the terminal", Some("user-B")),
+        ] {
+            store
+                .semantic
+                .remember_with_embedding_and_peer(
+                    agent_id,
+                    content,
+                    MemorySource::Conversation,
+                    MemoryLevel::User.scope_str(),
+                    HashMap::new(),
+                    None,
+                    None,
+                    None,
+                    Default::default(),
+                    peer,
+                )
+                .unwrap();
+        }
+        let recall_as_a = || async {
+            store
+                .auto_retrieve(&agent_id_str, "dark mode", Some("user-A"), None, None)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|m| m.content)
+                .collect::<Vec<_>>()
+        };
+
+        assert!(
+            recall_as_a().await.is_empty(),
+            "strict by default: user-A owns no row"
+        );
+
+        substrate.set_unowned_recall_policy(Some(Arc::new(move |id| id == agent_id)));
+        assert_eq!(
+            recall_as_a().await,
+            vec!["I prefer dark mode in the editor".to_string()],
+            "opted-in agent sees the unowned row, never user-B's"
+        );
+    }
+
     #[tokio::test]
     async fn test_auto_retrieve_cross_chat_isolation_5227() {
         use librefang_types::memory::CHAT_SCOPE_METADATA_KEY;

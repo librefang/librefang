@@ -1,0 +1,3 @@
+`[proactive_memory] recall_unowned_memories = true` in an agent's `agent.toml` lets a channel turn recall that agent's memories that have no owner, such as ones written from the dashboard, a REST call, the MCP bridge or an import, or before #5647 started recording the sender.
+  Without it a single-user agent behaved as if it had forgotten things on Telegram that it still knew in the dashboard, because recall on a turn with a sender matched the owner exactly and a row without one never matched.
+  Memories that belong to another sender stay hidden either way, and the default is unchanged, because on an agent shared by several people an unowned memory may have been written on anyone's behalf. (#8711) (@houko)

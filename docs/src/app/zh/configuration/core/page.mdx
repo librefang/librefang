@@ -463,10 +463,20 @@ cdp_auth_token_env = "LIBREFANG_CDP_TOKEN"   # 可选 bearer token 环境变量
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `cdp_endpoint` | string \| null | `null` | 设了就走 CDP attach 而不是启动新进程。可接受形式：`http[s]://host:port`、`ws[s]://host:port`、`ws[s]://host:port/devtools/browser/<id>`。HTTP 形式会通过 `/json/list` 发现一个 page。 |
-| `cdp_auth_token_env` | string \| null | `null` | 持有 bearer token 的环境变量名（Browserless 等用）。token 以 `Authorization: Bearer <token>` 发送。 |
+| `cdp_endpoint` | string \| null | `null` | 设置后通过 CDP 连接已有浏览器。支持 HTTP(S) 发现服务的基地址、浏览器级 WebSocket URL 和页面级 WebSocket URL。 |
+| `cdp_auth_token_env` | string \| null | `null` | 持有 bearer token 的环境变量名（Browserless 等用）。在升级到 WebSocket 时通过 `Authorization: Bearer <token>` 发送。 |
 
-attach 模式下，本地启动路径被完全绕过；`Drop` 不会终止外部浏览器。
+根据想让 LibreFang 使用的标签页选择连接方式。
+
+- **HTTP(S) 发现服务的基地址**通过 `PUT /json/new` 新建标签页。
+  服务器返回 HTTP 405 时会改用 `GET`。
+  LibreFang 连接响应中返回的页面 WebSocket。
+- **浏览器级 WebSocket URL** 直接通过 CDP 新建并连接一个标签页，无需 HTTP 发现接口。
+- **页面级 WebSocket URL** 连接该地址指定的已有标签页。
+
+`browser_close` 关闭 LibreFang 为当前会话创建的标签页。
+已有标签页和外部浏览器会保持运行。
+浏览器自行管理配置文件和保存的状态，这些标签页操作不会改变这一点。
 
 ---
 

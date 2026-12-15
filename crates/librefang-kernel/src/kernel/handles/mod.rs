@@ -27,6 +27,8 @@ mod knowledge_graph;
 mod memory_access;
 mod prompt_store;
 mod session_writer;
+pub(in crate::kernel) use session_writer::RecordingOutcome;
+mod skill_history;
 mod task_queue;
 mod tool_policy;
 mod wiki_access;

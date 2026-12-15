@@ -57,16 +57,17 @@ use self::cron::{tool_cron_cancel, tool_cron_create, tool_cron_enable, tool_cron
 pub(crate) use self::definitions::tool_name;
 pub use self::definitions::{builtin_tool_definitions, select_native_tools, ALWAYS_NATIVE_TOOLS};
 pub use self::dispatch::{
-    current_agent_depth, execute_tool, execute_tool_raw, execute_tool_with_sender_account,
-    ToolExecContext,
+    current_agent_depth, execute_tool, execute_tool_raw, execute_tool_raw_with_taint,
+    execute_tool_with_sender_account, ToolExecContext,
 };
 #[allow(unused_imports)] // Re-exported for incremental migration of submodules (#3576).
 pub(super) use self::error::{ToolError, ToolResult as TypedToolResult};
 use self::event::tool_event_publish;
 use self::fs::{
-    check_absolute_path_inside_workspace, expand_alias_in_tool_input, maybe_dedup_file_read,
-    maybe_snapshot, named_ws_prefixes, named_ws_prefixes_readonly, named_ws_prefixes_writable,
-    resolve_file_path_ext, tool_apply_patch, tool_file_list, tool_file_read, tool_file_write,
+    apply_patch_ops, check_absolute_path_inside_workspace, expand_alias_in_tool_input,
+    maybe_dedup_file_read, maybe_snapshot, named_ws_aliases, named_ws_prefixes,
+    named_ws_prefixes_readonly, named_ws_prefixes_writable, parse_and_expand_patch,
+    resolve_file_path_ext, tool_file_list, tool_file_read, tool_file_write,
 };
 use self::goal::tool_goal_update;
 use self::hand::{tool_hand_activate, tool_hand_deactivate, tool_hand_list, tool_hand_status};
@@ -105,10 +106,8 @@ use self::skill::{
 pub(crate) use self::spill::resolve_spill_config;
 use self::spill::spill_or_passthrough;
 use self::system::{tool_location_get, tool_system_time};
-use self::taint::{
-    check_taint_net_fetch, check_taint_outbound_header, check_taint_outbound_text,
-    check_taint_shell_exec,
-};
+use self::taint::{check_taint_net_fetch, check_taint_shell_exec, egress_fields};
+pub(crate) use self::taint::{EgressGate, EgressOutcome};
 use self::task::{
     tool_task_claim, tool_task_complete, tool_task_list, tool_task_post, tool_task_status,
 };

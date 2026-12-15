@@ -106,7 +106,9 @@ pub(super) fn build_silent_agent_loop_result(
     new_messages_start: usize,
 ) -> AgentLoopResult {
     AgentLoopResult {
+        queued: None,
         hit_iteration_cap: false,
+        truncated_by_continuation: false,
         response: String::new(),
         total_usage,
         iterations,
@@ -169,6 +171,52 @@ pub(super) fn classify_end_turn_retry(ctx: EndTurnRetryContext<'_>) -> Option<En
     }
 
     None
+}
+
+/// The instruction for the one tools-disabled completion a tool-only capped turn gets (#8703).
+///
+/// It is sent with the request only and never persisted: the session records the reply it produces, not the nudge.
+pub(super) const ITERATION_CAP_WRAP_UP_PROMPT: &str = "[System: this turn has reached its iteration limit and no more tools can run. Reply to the user now, in prose: what you did, what is still left, and anything that failed or is uncertain. Do not call tools.]";
+
+/// Whether a turn that hit its iteration cap should get one tools-disabled wrap-up completion (#8703).
+///
+/// Only a turn that produced no prose at all qualifies: a turn with prose already delivers it ahead of the cut-off notice.
+/// Forks are internal and never shown to a user, and an interrupted turn was stopped on purpose, so neither gets the extra call.
+pub(super) fn wants_iteration_cap_wrap_up(
+    accumulated_text: &str,
+    is_fork: bool,
+    interrupted: bool,
+) -> bool {
+    accumulated_text.trim().is_empty() && !is_fork && !interrupted
+}
+
+/// Build the wrap-up request for a tool-only capped turn (#8703) from the last request the loop sent.
+///
+/// Everything that shaped that request (model, system prompt, sampling, caching, sender scope) is kept; the tool list is emptied so `tool_choice` resolves to none and the model has to answer in prose, and [`ITERATION_CAP_WRAP_UP_PROMPT`] is appended to the history the loop ended with.
+/// `allows_images` carries the last iteration's vision decision, so a text-only model never receives image blocks here either.
+pub(super) fn iteration_cap_wrap_up_request(
+    last: &CompletionRequest,
+    messages: &[Message],
+    allows_images: bool,
+) -> CompletionRequest {
+    let mut history = messages.to_vec();
+    history.push(Message::user(ITERATION_CAP_WRAP_UP_PROMPT));
+    let history = if allows_images {
+        history
+    } else {
+        redact_images_for_text_only(history, &last.model)
+    };
+    let mut request = last.clone();
+    request.messages = std::sync::Arc::new(history);
+    request.tools = std::sync::Arc::new(Vec::new());
+    request.step_id = Some("iteration-cap-wrap-up".to_string());
+    request
+}
+
+/// The prose a wrap-up completion produced, or `None` when it produced nothing usable.
+pub(super) fn iteration_cap_wrap_up_text(response_text: &str) -> Option<String> {
+    let text = response_text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// What a turn that exhausted its iteration budget delivers (#8556).
@@ -320,6 +368,52 @@ pub(super) async fn remember_turn_exchange(
     .await;
 }
 
+/// Emit the per-turn prompt-cache metric.
+///
+/// One helper rather than a copy per exit path, so the field set cannot drift between a turn that ended normally and one that did not.
+/// The loops call it directly before returning `Err` (an `Err` carries no usage, so the wrapper cannot log it), and `log_cache_metrics_on_exit` covers every `Ok` path: a capped, truncated, interrupted, silent or failed turn still paid for its prompt, and it is exactly the turn someone opens the log to diagnose (#8754).
+///
+/// `None` is folded to 0.0 for the log field, so "nothing was cached" and a genuine 0 % hit share that value; the `input` / `creation` / `read` totals printed alongside are what tells them apart.
+/// `outcome` says how the turn ended, because this line now covers capped, interrupted, silent and failed turns as well as completed ones, and a trend that mixes them without a label cannot be filtered back.
+pub(super) fn log_cache_metrics(agent: &str, usage: &TokenUsage, outcome: &str) {
+    // A turn that never reached the model has nothing to report: logging zeros would add a row per config or validation error and dilute the trend this exists for.
+    if usage.input_tokens == 0
+        && usage.output_tokens == 0
+        && usage.cache_read_input_tokens == 0
+        && usage.cache_creation_input_tokens == 0
+    {
+        return;
+    }
+    tracing::info!(
+        target: "librefang::cache",
+        agent,
+        hit_ratio = usage.cache_hit_ratio().unwrap_or(0.0),
+        outcome,
+        input = usage.input_tokens,
+        creation = usage.cache_creation_input_tokens,
+        read = usage.cache_read_input_tokens,
+        "prompt cache metrics for turn"
+    );
+}
+
+/// Emit the cache metric for a finished turn, from the same place that counts the exit.
+///
+/// Every `Ok` path funnels through the instrumented wrapper, so this one call covers the ordinary end-turn, the iteration cap, the interrupt and the silent exits (no-reply, cascade-leak, progress-leak) alike.
+/// The label comes from the same `classify_exit_reason` the exit counter uses, so the two series cannot drift apart.
+///
+/// One known gap, documented rather than silently claimed away: an `Err` that escapes through `?` before the loop reaches one of its logging returns carries usage but writes no line.
+/// A turn truncated by the max-token continuation limit is not one of them — `AgentLoopResult::truncated_by_continuation` carries it into `max_continuation`.
+pub(super) fn log_cache_metrics_on_exit(agent: &str, result: &LibreFangResult<AgentLoopResult>) {
+    let Ok(result) = result else {
+        return;
+    };
+    log_cache_metrics(
+        agent,
+        &result.total_usage,
+        super::classify_ok_outcome(result),
+    );
+}
+
 pub(super) async fn finalize_successful_end_turn(
     ctx: FinalizeEndTurnContext<'_>,
     mut end_turn: FinalizeEndTurnResultData,
@@ -406,20 +500,6 @@ pub(super) async fn finalize_successful_end_turn(
         }
     );
 
-    // Prompt-cache observability (M2): emit a single-line metric so log
-    // pipelines can compute hit-rate trends per agent without parsing the
-    // surrounding loop summary. `None` (no caching activity) is folded to
-    // 0.0 for the log field; readers wanting to distinguish "no caching"
-    // from "0% hit" should look at the `creation` + `read` totals.
-    tracing::info!(
-        target: "librefang::cache",
-        agent = ctx.agent_id_str,
-        hit_ratio = end_turn.total_usage.cache_hit_ratio().unwrap_or(0.0),
-        creation = end_turn.total_usage.cache_creation_input_tokens,
-        read = end_turn.total_usage.cache_read_input_tokens,
-        "prompt cache metrics for turn"
-    );
-
     if !ctx.opts.is_fork && !ctx.opts.incognito {
         if let Some(pm_store) = ctx.proactive_memory {
             let user_id = ctx.session.agent_id.0.to_string();
@@ -476,7 +556,9 @@ pub(super) async fn finalize_successful_end_turn(
 
     let tool_call_count = end_turn.decision_traces.len();
     Ok(AgentLoopResult {
+        queued: None,
         hit_iteration_cap: false,
+        truncated_by_continuation: false,
         response: end_turn.final_response,
         total_usage: end_turn.total_usage,
         iterations: end_turn.iteration + 1,

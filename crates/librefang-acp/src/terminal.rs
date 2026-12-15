@@ -31,13 +31,13 @@ const TERMINAL_RPC_TIMEOUT: Duration = Duration::from_secs(60);
 /// editor never sends `terminal/kill`).
 const TERMINAL_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     ClientCapabilities, CreateTerminalRequest, EnvVariable, KillTerminalRequest,
     ReleaseTerminalRequest, SessionId as AcpSessionId, TerminalExitStatus, TerminalId,
     TerminalOutputRequest, WaitForTerminalExitRequest,
 };
+use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::Client;
-use agent_client_protocol::ConnectionTo;
 use async_trait::async_trait;
 use librefang_kernel_handle::{
     AcpTerminalClient, AcpTerminalRunResult, KernelOpError, KernelResult,

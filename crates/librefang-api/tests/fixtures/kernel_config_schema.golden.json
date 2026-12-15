@@ -77,6 +77,18 @@
         }
       ]
     },
+    "artifacts": {
+      "description": "Session artifact store (content-addressed blobs plus versioned rows).",
+      "default": {
+        "retention_days": 90,
+        "blob_dir": null
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/ArtifactConfig"
+        }
+      ]
+    },
     "audit": {
       "description": "Audit log configuration.",
       "default": {
@@ -1348,6 +1360,14 @@
       "default": false,
       "type": "boolean"
     },
+    "taint_policy": {
+      "description": "Per-tool taint actions for **runtime** (non-MCP) egress sinks — `[taint_policy.tools.<tool>] default = \"scan\" | \"ask\" | \"skip\"`.\n\nKept separate from `taint_rules` on purpose: rule sets only exist for the MCP scanner, which walks a JSON argument tree; runtime sinks have named egress fields and consult this table directly. An absent entry means `scan`, so an empty table preserves the historical hard block.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/RuntimeTaintPolicy"
+        }
+      ]
+    },
     "taint_rules": {
       "description": "Reusable named taint rule sets referenced by [`McpTaintToolPolicy::rule_sets`]. Each entry defines a group of taint rules with a severity action (block / warn / log) that the MCP scanner applies to every tool that opts in.\n\n**Hot-reload caveat:** the kernel snapshots this list onto each connected MCP server at install / reload time. Edits to `[[taint_rules]]` followed by a config reload do NOT propagate to already-connected MCP servers until the server itself is reloaded (e.g. via `reload_mcp_server_config` or a daemon restart). The snapshot keeps the scanner's view stable for the lifetime of a single tool call.",
       "type": "array",
@@ -1663,6 +1683,9 @@
           "use_eu_endpoint": false,
           "no_cache": false
         },
+        "keenable": {
+          "api_key_env": "KEENABLE_API_KEY"
+        },
         "searxng": {
           "url": ""
         },
@@ -1933,6 +1956,27 @@
         "tool_pattern": {
           "description": "Tool name glob pattern (e.g. \"shell_*\", \"file_delete\").",
           "type": "string"
+        }
+      }
+    },
+    "ArtifactConfig": {
+      "description": "Artifact store configuration (exposed in the `[artifacts]` TOML section).\n\nSession artifacts are content-addressed blobs on disk plus a versioned SQLite row per `(session, path)`. Blobs shared by several sessions are stored once, so pruning is driven by rows and only removes blobs no row references any more.",
+      "type": "object",
+      "properties": {
+        "blob_dir": {
+          "description": "Blob storage directory. `None` means `<home_dir>/artifacts`.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retention_days": {
+          "description": "Age in days after which artifacts are pruned (0 = keep everything).",
+          "default": 90,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
         }
       }
     },
@@ -4449,6 +4493,17 @@
         }
       }
     },
+    "KeenableSearchConfig": {
+      "description": "Keenable Search API configuration.\n\nKeenable works without an API key through its public endpoint; when the env var named by `api_key_env` is set, the keyed endpoint is used instead.",
+      "type": "object",
+      "properties": {
+        "api_key_env": {
+          "description": "Env var name holding the (optional) API key.",
+          "default": "KEENABLE_API_KEY",
+          "type": "string"
+        }
+      }
+    },
     "KernelMode": {
       "description": "Kernel operating mode.",
       "oneOf": [
@@ -4632,7 +4687,7 @@
           ]
         },
         "taint_policy": {
-          "description": "Fine-grained taint exemptions per tool and per argument path.\n\nWhen `taint_scanning = true` (the default), specific rules can be disabled for known-safe fields here rather than disabling all scanning. When `taint_scanning = false`, this field is ignored.",
+          "description": "Fine-grained taint exemptions per tool and per argument path.\n\nWhen `taint_scanning = true` (the default), specific rules can be disabled for known-safe fields here rather than disabling all scanning.\n\nStill consulted when `taint_scanning = false`: per-path `skip_rules`, a tool `default` of [`McpTaintToolAction::Skip`], and a `default` of [`McpTaintToolAction::Ask`] (which turns the always-on sensitive-key check into an approval request) all apply — only the value-content heuristic is disabled.",
           "anyOf": [
             {
               "$ref": "#/definitions/McpTaintPolicy"
@@ -4643,7 +4698,7 @@
           ]
         },
         "taint_scanning": {
-          "description": "Enable outbound taint scanning for this MCP server (default: true).\n\nSet to `false` to disable the credential/PII content heuristic for trusted local servers (e.g. browser automation, database adapters) whose tool results contain opaque session handles that would otherwise trip the scanner. Key-name blocking remains active regardless.",
+          "description": "Enable outbound taint scanning for this MCP server (default: true).\n\nSet to `false` to disable the credential/PII content heuristic for trusted local servers (e.g. browser automation, database adapters) whose tool results contain opaque session handles that would otherwise trip the scanner. Key-name blocking remains active regardless — though under a tool policy `default` of [`McpTaintToolAction::Ask`] that check returns an approval request instead of a hard block; it is still not bypassed.",
           "default": true,
           "type": "boolean"
         },
@@ -4740,6 +4795,13 @@
           ]
         },
         {
+          "description": "On a rule hit, enqueue a one-shot human approval instead of blocking. The approval is bound to the SHA-256 of the exact serialized arguments and is consumed by the single resumed call, so it authorizes that one call and nothing else. See [`crate::taint::TaintEgressRequest`].\n\nA `[[taint_rules]]` entry with `action = \"block\"` that names the fired rule still wins: an explicit hard block set by the operator is never downgraded to a prompt. `ask` applies to rules that would otherwise be blocked by the default (`scan`) disposition only.",
+          "type": "string",
+          "enum": [
+            "ask"
+          ]
+        },
+        {
           "description": "Bypass scanning entirely for this tool. Even sensitive object keys are allowed through. Use as a tool-level kill switch when a tool's arguments are by-design opaque (browser tab handles, DB session IDs, etc.).",
           "type": "string",
           "enum": [
@@ -4753,7 +4815,7 @@
       "type": "object",
       "properties": {
         "default": {
-          "description": "What to do for argument paths not matched by `paths`. Defaults to [`McpTaintToolAction::Scan`] (current behaviour).\n\nSet to [`McpTaintToolAction::Skip`] to bypass scanning for the whole tool with one line, instead of enumerating every argument path.",
+          "description": "What to do for argument paths not matched by `paths`. Defaults to [`McpTaintToolAction::Scan`] (current behaviour).\n\n- [`McpTaintToolAction::Ask`] — prompt a human once per call instead of hard-blocking; the approval is bound to the exact arguments. - [`McpTaintToolAction::Skip`] — bypass scanning for the whole tool with one line, instead of enumerating every argument path.",
           "default": "scan",
           "allOf": [
             {
@@ -6625,6 +6687,36 @@
         }
       ]
     },
+    "RuntimeTaintPolicy": {
+      "description": "Runtime egress taint policy — the `[taint_policy]` table.\n\nRuntime built-in tools (`web_fetch`, `channel_send`, `agent_send`, …) have no MCP server to hang a `taint_policy` on, so they get their own top-level table:\n\n```toml [taint_policy.tools.web_fetch] default = \"ask\" ```\n\nTool names match exactly first, then by the longest matching glob (the same precedence `[tool_timeouts]` uses). No entry means `scan`.\n\n`[[taint_rules]]` (rule sets with `warn` / `log` downgrades) apply to the MCP scanner only: runtime sinks have no rule-set registry, and this table deliberately exposes just `scan` / `ask` / `skip`.",
+      "type": "object",
+      "properties": {
+        "tools": {
+          "description": "Per-tool actions, keyed by exact tool name or glob.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/RuntimeTaintToolPolicy"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuntimeTaintToolPolicy": {
+      "description": "Per-tool policy for a **runtime** egress sink.\n\nUnlike [`McpTaintToolPolicy`] there are no argument paths or rule sets to configure: a runtime tool's egress fields are named in code (`$.body`, `$.message`, `$.headers.<name>`), not discovered by walking a JSON tree.",
+      "type": "object",
+      "properties": {
+        "default": {
+          "description": "What to do when a taint rule fires for this tool. Defaults to `scan` (hard block), so an empty policy changes nothing.",
+          "default": "scan",
+          "allOf": [
+            {
+              "$ref": "#/definitions/McpTaintToolAction"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "SanitizeConfig": {
       "description": "Configuration for channel input sanitization / prompt-injection detection.\n\nThe sanitizer is **enabled by default** (mode = \"block\"). To opt out set `disable_input_sanitizer = true` in `[sanitize]` or change `mode`:\n\n```toml [sanitize] mode = \"block\"          # off | warn | block  (default: block) max_message_length = 32768 custom_block_patterns = [\"(?i)secret\\\\s+code\"] # disable_input_sanitizer = true  # emergency opt-out ```",
       "type": "object",
@@ -6718,6 +6810,13 @@
           ]
         },
         {
+          "description": "Keenable web search (works without an API key; a key is optional).",
+          "type": "string",
+          "enum": [
+            "keenable"
+          ]
+        },
+        {
           "description": "DuckDuckGo HTML (no API key needed).",
           "type": "string",
           "enum": [
@@ -6732,7 +6831,7 @@
           ]
         },
         {
-          "description": "Auto-select based on available API keys (Tavily → Brave → Jina → Perplexity → Searxng → DuckDuckGo).",
+          "description": "Auto-select based on available API keys (Tavily → Brave → Jina → Keenable → Perplexity → Searxng → DuckDuckGo; Keenable only when its API key is set).",
           "type": "string",
           "enum": [
             "auto"
@@ -7613,7 +7712,7 @@
           "minimum": 0.0
         },
         "reasoning_effort": {
-          "description": "Explicit reasoning effort (#7946).\n\nWhen set it wins over the [`Self::budget_tokens`] bucket mapping for drivers that honour it; when `None` the budget bucket is used, which is the pre-#7946 behaviour.\n\nThe value is the provider-facing effort token (`#8591`): the four pre-existing spellings plus whatever the model's catalog entry declares (`xhigh`, `medium`, `minimal`, …), passed to the wire verbatim.\n\nThe TOML key is `reasoning_effort`; `reasoning_mode` — the key this field shipped under during #7946 — is accepted as a deprecated alias so existing manifests keep loading unchanged (#8591).",
+          "description": "Explicit reasoning effort (#7946).\n\nWhen set it wins over the [`Self::budget_tokens`] bucket mapping for drivers that honour it; when `None` the budget bucket is used, which is the pre-#7946 behaviour.\n\nThe value is the provider-facing effort token (`#8591`): the four pre-existing spellings plus whatever the model's catalog entry declares (`xhigh`, `medium`, `minimal`, …), passed to the wire verbatim.\n\nThe TOML key is `reasoning_effort`; `reasoning_mode` — the key this field shipped under during #7946 — is accepted as a deprecated alias so existing manifests keep loading unchanged (#8591). A table carrying both keys fails to deserialize as a duplicate field rather than silently choosing one.",
           "default": null,
           "type": [
             "string",
@@ -8464,6 +8563,17 @@
           "allOf": [
             {
               "$ref": "#/definitions/JinaSearchConfig"
+            }
+          ]
+        },
+        "keenable": {
+          "description": "Keenable Search configuration.",
+          "default": {
+            "api_key_env": "KEENABLE_API_KEY"
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeenableSearchConfig"
             }
           ]
         },

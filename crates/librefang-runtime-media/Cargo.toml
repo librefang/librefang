@@ -30,7 +30,7 @@ toml = { workspace = true }
 serial_test = "4"
 # Thread-local recorder for asserting `metrics::counter!` output in unit
 # tests, same version pin as `librefang-runtime`.
-metrics-util = { version = "0.20", features = ["debugging"] }
+metrics-util = { version = "0.21", features = ["debugging"] }
 
 [lints]
 workspace = true

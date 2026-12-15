@@ -60,7 +60,6 @@ impl AcpError {
     /// Convert this error into an `agent_client_protocol::Error` suitable
     /// for returning from a request handler.
     pub fn into_acp_error(self) -> agent_client_protocol::Error {
-        use agent_client_protocol::util::internal_error;
         match self {
             Self::Transport(e) => e,
             error @ (Self::UnknownSession(_) | Self::AgentNotFound(_)) => {
@@ -74,7 +73,7 @@ impl AcpError {
                 })),
             error => {
                 tracing::error!(error = %error, "ACP request failed");
-                internal_error("internal acp error")
+                agent_client_protocol::Error::internal_error().data("internal acp error")
             }
         }
     }
@@ -91,7 +90,7 @@ mod tests {
     fn prompt_in_flight_is_an_invalid_params_error() {
         let error = AcpError::PromptInFlight("session-7".to_string()).into_acp_error();
 
-        assert_eq!(error.code, ErrorCode::InvalidParams);
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
         assert_eq!(
             error.data,
             Some(serde_json::json!({
@@ -104,7 +103,7 @@ mod tests {
     fn internal_error_details_are_not_exposed_to_clients() {
         let error = AcpError::internal("channel dropped at /private/agent.sock").into_acp_error();
 
-        assert_eq!(error.code, ErrorCode::InternalError);
+        assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
         assert_eq!(error.data, Some(serde_json::json!("internal acp error")));
     }
 
@@ -115,7 +114,7 @@ mod tests {
         ))
         .into_acp_error();
 
-        assert_eq!(error.code, ErrorCode::InternalError);
+        assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
         assert_eq!(error.data, Some(serde_json::json!("internal acp error")));
     }
 }
