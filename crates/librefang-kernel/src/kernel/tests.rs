@@ -26869,12 +26869,13 @@ async fn a_stalled_publication_record_neither_parks_the_caller_nor_records() {
         .clone();
     let _held = owner_lock.lock().await;
 
-    // The record gives up instead of waiting. The outer timeout is what keeps a
-    // mutation that removes the inner one red rather than hanging.
+    // The record waits for the lock and gives up on its budget. The outer timeout
+    // is what keeps a mutation that removes the budget red rather than hanging.
     let recorded = tokio::time::timeout(
         std::time::Duration::from_secs(2),
         kernel.record_publication_within(
             std::time::Duration::from_millis(10),
+            agent,
             &destination,
             agent,
             "[System] [ASYNC_RESULT] task stalled completed",
@@ -27750,6 +27751,142 @@ async fn a_completion_with_no_configured_conversation_leaves_no_mark_behind() {
     );
 
     kernel.teardown_injection_channel(agent, session);
+    kernel.shutdown();
+}
+
+/// A conversation whose owner is mid-turn is waited out, not skipped.
+///
+/// Since #8870 the shared recorder takes the owner's locks with `try_lock_owned` and answers `Busy` when a turn is running — which on the mid-turn path is the normal state, since `injected == true` means the publishing turn is alive.
+/// The wait lives in `record_publication_within`: it takes the same locks in the same order, registers them as held, and the recorder's re-entry guard then writes under them instead of finding them busy.
+/// Both halves are pinned here — the recorder really does answer `Busy` to a caller that does not wait, and the waiting path still ends in one record once the turn lets go.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_conversation_is_waited_out_rather_than_skipped() {
+    use crate::kernel::handles::RecordingOutcome;
+    use librefang_types::config::SidecarChannelConfig;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-busy-owner");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "busy-agent",
+                "default_conversation": "ops-room",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let primary = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-primary",
+        "telegram",
+    ));
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), primary.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), primary);
+
+    let agent = kernel
+        .spawn_agent(test_manifest("busy-agent", "busy", vec![]))
+        .expect("spawn agent");
+    let destination = kernel
+        .resolve_forward_destination(agent, "ops-room", Some("tg-primary"))
+        .expect("the agent has a home sidecar");
+    let destination_session = destination.session_id;
+
+    // Stand in for the live turn: it holds the owner's lock until it ends.
+    let owner_lock = kernel
+        .agents
+        .agent_msg_locks
+        .entry(agent)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let held = owner_lock.lock().await;
+
+    // Premise: the shared recorder does not wait, so a caller that does not wait
+    // itself gets `Busy` here.
+    let busy = kernel
+        .record_published_channel_delivery(
+            agent,
+            "premise",
+            "telegram",
+            "ops-room",
+            Some("tg-primary"),
+            "[System] [ASYNC_RESULT] task busy completed",
+        )
+        .await;
+    assert!(
+        matches!(busy, RecordingOutcome::Busy(_)),
+        "a turn is holding the owner, so the recorder must answer Busy; got {busy:?}"
+    );
+
+    let record = tokio::spawn({
+        let kernel = kernel.clone();
+        async move {
+            kernel
+                .record_publication_within(
+                    std::time::Duration::from_secs(10),
+                    agent,
+                    &destination,
+                    agent,
+                    "[System] [ASYNC_RESULT] task busy completed",
+                    "test",
+                )
+                .await
+        }
+    });
+
+    // While the turn still runs, the waiting record has written nothing.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(
+        kernel
+            .memory
+            .substrate
+            .get_session(destination_session)
+            .expect("substrate read")
+            .is_none(),
+        "nothing may be recorded while the turn holds the owner's lock"
+    );
+
+    drop(held);
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), record)
+        .await
+        .expect("the record must finish once the lock is released")
+        .expect("the record task must not panic");
+    assert!(
+        matches!(outcome, Some(RecordingOutcome::Recorded(_))),
+        "the wait must end in a record rather than Busy, got {outcome:?}"
+    );
+    let recorded = kernel
+        .memory
+        .substrate
+        .get_session(destination_session)
+        .expect("substrate read")
+        .expect("the record must be in the conversation session");
+    assert_eq!(
+        recorded.messages.len(),
+        1,
+        "exactly one record, got {:?}",
+        recorded
+            .messages
+            .iter()
+            .map(|m| m.content.text_content())
+            .collect::<Vec<_>>()
+    );
+
     kernel.shutdown();
 }
 

@@ -682,14 +682,12 @@ impl LibreFangKernel {
         };
         // No owner means no session to record into, and on this path the record *is* the only copy of the event — a delivery here would be exactly the "delivered, not recorded" shape this change exists to remove.
         // Checked before the send, so the refusal costs nothing and leaves nothing behind.
-        if self
-            .resolve_channel_owner(
-                &destination.channel,
-                &destination.chat_id,
-                Some(destination.instance.as_str()),
-            )
-            .is_none()
-        {
+        // The owner also names the lock the record has to wait on below.
+        let Some(owner) = self.resolve_channel_owner(
+            &destination.channel,
+            &destination.chat_id,
+            Some(destination.instance.as_str()),
+        ) else {
             tracing::warn!(
                 agent = %agent_id,
                 chat_id,
@@ -699,7 +697,7 @@ impl LibreFangKernel {
                 "completion forward: no agent owns this conversation, so there is no session to record the publication in; nothing sent"
             );
             return Ok(false);
-        }
+        };
         self.send_forward(&destination, body).await?;
         let Some(kernel) = self.self_handle.get().and_then(|weak| weak.upgrade()) else {
             // No handle means no task to record in, and waiting here is the failure this function exists to avoid.
@@ -716,51 +714,103 @@ impl LibreFangKernel {
         let source = source.to_string();
         tokio::spawn(async move {
             kernel
-                .record_publication_within(record_budget, &destination, agent_id, &body, &source)
+                .record_publication_within(
+                    record_budget,
+                    owner,
+                    &destination,
+                    agent_id,
+                    &body,
+                    &source,
+                )
                 .await;
         });
         Ok(true)
     }
 
-    /// Record one published delivery, giving up after `budget`.
+    /// Record one published delivery, waiting up to `budget` for the turn that holds the conversation's locks and giving up after it.
     ///
+    /// Since #8870 the recorder no longer waits: it takes the owner's locks with `try_lock_owned` and answers `Busy` when a turn is running, and on this path a turn *is* running — `injected == true` is what put us here.
+    /// So the wait lives here, in the shape the recorder itself recognises: take the same locks in the same order (agent, then session), register them as held on this task, and call the recorder, whose re-entry guard then writes under them instead of finding them busy.
+    /// Registering the locks is not a formality: it is what makes the recorder's `is_held` branch true, and without it the same call would come back `Busy` against a lock this very task is holding.
+    ///
+    /// The wait is bounded by `budget`: a turn runs for minutes, and a lock that never frees has to end in a warning rather than a task that never finishes.
     /// Returns the recorder's outcome, or `None` when the budget ran out — the delivery already happened either way, so a missing record is a warning and never an error.
-    /// The budget is a parameter so a test can observe the give-up without waiting ten seconds.
     pub(crate) async fn record_publication_within(
         &self,
         budget: std::time::Duration,
+        owner: AgentId,
         destination: &ForwardDestination,
         origin: AgentId,
         body: &str,
         source: &str,
     ) -> Option<crate::kernel::handles::RecordingOutcome> {
-        let recorded = tokio::time::timeout(
-            budget,
-            self.record_published_channel_delivery(
-                origin,
-                source,
-                &destination.channel,
-                &destination.chat_id,
-                Some(destination.instance.as_str()),
-                body,
-            ),
-        )
-        .await;
-        let outcome = match recorded {
-            Ok(outcome) => outcome,
-            Err(_elapsed) => {
-                // A delivery that silently leaves no trace is the class this change exists to close, so this is a warning, not a debug.
-                tracing::warn!(
-                    agent = %origin,
-                    source,
-                    channel = %destination.channel,
-                    chat_id = %destination.chat_id,
-                    budget_ms = budget.as_millis() as u64,
-                    reason = "record_timeout",
-                    "completion forward: publication record did not complete in time; delivered, not recorded"
-                );
+        use librefang_runtime::held_agent_locks;
+
+        let recorded = held_agent_locks::scope(async {
+            let deadline = tokio::time::Instant::now() + budget;
+            let agent_lock = self
+                .agents
+                .agent_msg_locks
+                .entry(owner)
+                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+                .clone();
+            let Ok(_agent_guard) = tokio::time::timeout_at(deadline, agent_lock.lock_owned()).await
+            else {
                 return None;
-            }
+            };
+            let _held_agent = held_agent_locks::HeldLockGuard::register(owner);
+
+            // Same condition the recorder applies before it reaches for the session lock.
+            let canonical_session_id = self
+                .agents
+                .registry
+                .get(owner)
+                .map(|entry| entry.session_id);
+            let _session_locks = if canonical_session_id == Some(destination.session_id) {
+                None
+            } else {
+                let session_lock = self
+                    .agents
+                    .session_msg_locks
+                    .entry(destination.session_id)
+                    .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+                    .clone();
+                let Ok(guard) = tokio::time::timeout_at(deadline, session_lock.lock_owned()).await
+                else {
+                    return None;
+                };
+                Some((
+                    guard,
+                    held_agent_locks::HeldSessionLockGuard::register(destination.session_id),
+                ))
+            };
+
+            Some(
+                self.record_published_channel_delivery(
+                    origin,
+                    source,
+                    &destination.channel,
+                    &destination.chat_id,
+                    Some(destination.instance.as_str()),
+                    body,
+                )
+                .await,
+            )
+        })
+        .await;
+
+        let Some(outcome) = recorded else {
+            // A delivery that silently leaves no trace is the class this change exists to close, so this is a warning, not a debug.
+            tracing::warn!(
+                agent = %origin,
+                source,
+                channel = %destination.channel,
+                chat_id = %destination.chat_id,
+                budget_ms = budget.as_millis() as u64,
+                reason = "record_timeout",
+                "completion forward: the conversation stayed locked for the whole budget; delivered, not recorded"
+            );
+            return None;
         };
         match outcome {
             crate::kernel::handles::RecordingOutcome::Recorded(session_id) => tracing::info!(
@@ -776,6 +826,23 @@ impl LibreFangKernel {
                 source,
                 session_id = %session_id,
                 "completion forward: an identical channel_send mirror already covers this text"
+            ),
+            crate::kernel::handles::RecordingOutcome::SaveFailed(session_id) => tracing::warn!(
+                agent = %origin,
+                source,
+                session_id = %session_id,
+                reason = "record_save_failed",
+                "completion forward: the publication record was staged but the session could not be saved"
+            ),
+            // Unreachable while the locks above are held and registered: the recorder's
+            // re-entry guard skips the very try-locks that would answer `Busy`. A warning
+            // rather than a silent drop, because reaching it means that contract broke.
+            crate::kernel::handles::RecordingOutcome::Busy(session_id) => tracing::warn!(
+                agent = %origin,
+                source,
+                session_id = %session_id,
+                reason = "record_busy_after_wait",
+                "completion forward: the recorder still reported the conversation busy while this task held its locks"
             ),
             // The recorder already warned, with the source label; there is nothing left to say here.
             crate::kernel::handles::RecordingOutcome::NoOwner => {}
@@ -1015,7 +1082,7 @@ const DELIVERY_TAIL_WINDOW: usize = 5;
 
 /// Ceiling on how long the **detached** publication record may wait.
 ///
-/// This is not an estimate of the work: the recorder begins by taking `agent_msg_locks[owner]`, and on the mid-turn path that lock belongs to the turn that just published — a REST- or dashboard-started turn holds it for the whole remainder of the turn.
+/// This is not an estimate of the work: `record_publication_within` begins by waiting for `agent_msg_locks[owner]`, and on the mid-turn path that lock belongs to the turn that just published — a REST- or dashboard-started turn holds it for the whole remainder of the turn.
 /// So the wait means "record once that turn releases the lock", and the ceiling is set to an hour for that reason: it matches `PUBLISHED_COMPLETION_TTL`, and no turn of that length can be queued against the same agent, so waiting cannot starve a later publication of the same agent.
 /// It stays finite because the alternative is a task parked forever on a lock nobody will release, in which case a warning is the honest outcome.
 pub(crate) const RECORD_WAIT_CEILING: std::time::Duration = std::time::Duration::from_secs(3600);
