@@ -472,7 +472,7 @@ cdp_auth_token_env = "LIBREFANG_CDP_TOKEN"   # 可选 bearer token 环境变量
 - **浏览器级 WebSocket URL** 直接通过 CDP 新建并连接一个标签页，无需 HTTP 发现接口。
 - **页面级 WebSocket URL** 连接该地址指定的已有标签页。
 
-`browser_close` 关闭 LibreFang 为当前会话创建的标签页。已有标签页和外部浏览器会保持运行。[远程浏览器配置文件与保存的状态](https://cloudbrowser.tv/virtual-browser#virtual-browser-profile)由浏览器管理。
+`browser_close` 关闭 LibreFang 为当前会话创建的标签页。已有标签页和外部浏览器会保持运行。浏览器自行管理配置文件和保存的状态，这些标签页操作不会改变这一点。
 
 ---
 
