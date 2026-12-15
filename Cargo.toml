@@ -90,7 +90,7 @@ opentelemetry-http = "0.33"
 
 # Prometheus metrics
 metrics = "0.25"
-metrics-exporter-prometheus = "0.18"
+metrics-exporter-prometheus = "0.19"
 
 # Time
 chrono = { version = "0.4", features = ["serde"] }
