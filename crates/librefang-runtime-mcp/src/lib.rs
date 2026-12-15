@@ -805,7 +805,7 @@ fn walk_taint(
 /// This hides a few legitimate hyphen/UUID keys, but the displayed path is for
 /// a human decision — not a `skip_rules` pattern, which always matches on the
 /// real path.
-fn display_key(k: &str) -> String {
+pub fn display_key(k: &str) -> String {
     if is_sensitive_key_name(k) {
         return k.to_string();
     }
