@@ -9266,6 +9266,31 @@ async fn test_cron_create_preserves_peer_id() {
         "an empty peer_id must be dropped, not stored as an owner"
     );
 
+    // #8875: the tool paths stamp the creating turn's sender on every job, but a workflow's steps never run under it.
+    // The create must still succeed (refusing would break `cron_create` for workflows from any chat) and the owner must not be stored.
+    let job_workflow_peer = serde_json::json!({
+        "name": "workflow-peer-id",
+        "peer_id": "peer-abc-123",
+        "schedule": { "kind": "cron", "expr": "0 * * * *" },
+        "action": { "kind": "workflow", "workflow_id": "wf-8875" },
+    });
+    kernel
+        .cron_create(&agent_id, job_workflow_peer, None)
+        .await
+        .expect("cron_create for a workflow with a stamped peer_id should succeed");
+    let jobs4 = kernel
+        .cron_list(&agent_id)
+        .await
+        .expect("cron_list should succeed");
+    let job4 = jobs4
+        .iter()
+        .find(|j| j["name"].as_str() == Some("workflow-peer-id"))
+        .expect("workflow job should appear in list");
+    assert!(
+        job4["peer_id"].is_null(),
+        "a workflow job must not store a peer_id its steps never run under"
+    );
+
     kernel.shutdown();
 }
 
