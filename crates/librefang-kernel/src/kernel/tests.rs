@@ -1,4 +1,5 @@
 use super::*;
+use crate::kernel::subsystems::events::EventSubsystemApi;
 use crate::registry::AgentRegistry;
 use crate::GovernanceSubsystemApi;
 use crate::McpSubsystemApi;
@@ -11,6 +12,7 @@ use librefang_types::approval::{
     RiskLevel, SecondFactor,
 };
 use librefang_types::config::DefaultModelConfig;
+use librefang_types::message::Role;
 use std::collections::HashMap;
 use std::pin::Pin;
 
@@ -4097,9 +4099,7 @@ async fn test_send_message_ephemeral_does_not_modify_session() {
 /// well — otherwise the result silently goes out through the home adapter.
 #[tokio::test(flavor = "multi_thread")]
 async fn forward_resolves_the_reported_account_alias() {
-    use crate::kernel::subsystems::events::EventSubsystemApi;
     use librefang_types::config::SidecarChannelConfig;
-    use librefang_types::task::{TaskKind, TaskStatus};
 
     fn sidecar(name: &str, agent: &str) -> SidecarChannelConfig {
         serde_json::from_value(serde_json::json!({
@@ -4162,27 +4162,29 @@ async fn forward_resolves_the_reported_account_alias() {
             ..Default::default()
         })
         .expect("spawn agent");
-
-    let session = SessionId::new();
-    let (tx, _rx) = tokio::sync::mpsc::channel(8);
-    kernel.injection_senders_ref().insert((agent, session), tx);
-    let handle = kernel.register_async_task_on(
-        agent,
-        session,
-        TaskKind::Delegation {
-            agent_id: agent,
-            prompt_hash: "alias".to_string(),
-        },
-        Some("chat-42".to_string()),
-        Some("bot-42".to_string()),
-    );
+    // The sibling record names its own agent, and a chat whose configured agent is
+    // not registered has nobody to own it — the forward refuses those, so the
+    // agent the record names has to exist for this test to be about the alias.
     kernel
-        .complete_async_task(
-            handle.id,
-            TaskStatus::Completed(serde_json::json!({"result": "alias answer"})),
-        )
+        .spawn_agent(AgentManifest {
+            name: "alias-other".to_string(),
+            source_template: None,
+            ..Default::default()
+        })
+        .expect("spawn the sibling agent");
+
+    // Exercised through the forward's own address resolution, which is the path
+    // that has to accept the alias. Deliberately not through `complete_async_task`:
+    // the mid-turn branch publishes nothing (the loop's own marker is the agent's
+    // signal), so an end-to-end assertion there would be green over a path that
+    // sends nothing. The account-carrying end-to-end path is the wake-idle turn —
+    // `wake_idle_forward_uses_the_account_the_task_came_from` — and the drain's,
+    // `an_unread_completion_is_published_at_turn_end`.
+    let published = kernel
+        .forward_and_record(agent, "chat-42", "alias answer", Some("bot-42"), "test")
         .await
-        .expect("complete async task");
+        .expect("the forward itself must not error");
+    assert!(published, "the alias must resolve to an address");
 
     let sales_got = sales_sent.lock().unwrap().clone();
     assert_eq!(
@@ -4207,9 +4209,7 @@ async fn forward_resolves_the_reported_account_alias() {
 /// applies to an ambiguous channel type.
 #[tokio::test(flavor = "multi_thread")]
 async fn ambiguous_recorded_account_falls_back_instead_of_guessing() {
-    use crate::kernel::subsystems::events::EventSubsystemApi;
     use librefang_types::config::SidecarChannelConfig;
-    use librefang_types::task::{TaskKind, TaskStatus};
 
     fn sidecar(name: &str, agent: &str) -> SidecarChannelConfig {
         serde_json::from_value(serde_json::json!({
@@ -4272,8 +4272,6 @@ async fn ambiguous_recorded_account_falls_back_instead_of_guessing() {
             .insert(format!("{name}:{name}"), adapter);
     }
 
-    // No model on the manifest: the completion runs the mid-turn branch through
-    // the injection sender below, so no agent-loop turn (and no LLM) happens.
     let agent = kernel
         .spawn_agent(AgentManifest {
             name: "amb-agent".to_string(),
@@ -4282,26 +4280,14 @@ async fn ambiguous_recorded_account_falls_back_instead_of_guessing() {
         })
         .expect("spawn agent");
 
-    let session = SessionId::new();
-    let (tx, _rx) = tokio::sync::mpsc::channel(8);
-    kernel.injection_senders_ref().insert((agent, session), tx);
-    let handle = kernel.register_async_task_on(
-        agent,
-        session,
-        TaskKind::Delegation {
-            agent_id: agent,
-            prompt_hash: "ambiguous".to_string(),
-        },
-        Some("chat-8".to_string()),
-        Some("bot-42".to_string()),
-    );
-    kernel
-        .complete_async_task(
-            handle.id,
-            TaskStatus::Completed(serde_json::json!({"result": "ambiguous answer"})),
-        )
+    // Driven through the forward's address resolution, which is where the account
+    // is looked up: no turn is needed to decide which adapter a delivery uses, and
+    // the mid-turn branch publishes nothing to drive it through.
+    let published = kernel
+        .forward_and_record(agent, "chat-8", "ambiguous answer", Some("bot-42"), "test")
         .await
-        .expect("complete async task");
+        .expect("the forward itself must not error");
+    assert!(published, "the home adapter is always an address");
 
     assert_eq!(
         primary_sent.lock().unwrap().len(),
@@ -4524,7 +4510,10 @@ async fn async_delegation_registers_the_inbound_account() {
     callee_manifest.model.base_url = Some(backend.uri());
     kernel.spawn_agent(callee_manifest).expect("spawn callee");
 
-    let session = SessionId::new();
+    // The session inbound dispatch would have created for `chat-11`: the wake-idle
+    // forward publishes a response only from the conversation's own session, so a
+    // made-up id here would (correctly) mean silence.
+    let session = LibreFangKernel::channel_session_id(caller, "telegram", Some("chat-11"), false);
     let outcome = AgentControl::send_to_agent_async_tracked(
         &*kernel,
         "hop-callee",
@@ -4659,9 +4648,16 @@ async fn wake_idle_forward_uses_the_account_the_task_came_from() {
 
     // The conversation belongs to the *sibling* bot, whose record is not the
     // agent's home one: only the account carried by the task can address it.
+    //
+    // The session is the one inbound dispatch would have created for this
+    // conversation — `channel_session_id(agent, channel_type, chat_id)`. The
+    // forward refuses to publish a response whose session is a different one,
+    // so a made-up `SessionId` here would (correctly) mean silence.
+    let conversation_session =
+        LibreFangKernel::channel_session_id(agent, "telegram", Some("chat-7"), false);
     let handle = kernel.register_async_task_on(
         agent,
-        SessionId::new(),
+        conversation_session,
         TaskKind::Delegation {
             agent_id: agent,
             prompt_hash: "wake-idle".to_string(),
@@ -4701,6 +4697,203 @@ async fn wake_idle_forward_uses_the_account_the_task_came_from() {
     assert!(
         primary_got.is_empty(),
         "the home adapter must not receive it: {primary_got:?}"
+    );
+
+    // What was published is what the conversation's session holds: the marker the
+    // turn was woken with, then the answer exactly once, as the turn's own
+    // `assistant` message — not copied in under another role (#8868), and not
+    // wrapped in a publication envelope.
+    let session = kernel
+        .memory
+        .substrate
+        .get_session(conversation_session)
+        .expect("substrate read")
+        .expect("the conversation session exists");
+    let roles: Vec<_> = session.messages.iter().map(|m| m.role).collect();
+    assert_eq!(
+        roles,
+        vec![Role::User, Role::Assistant],
+        "expected the marker and one answer, got {:?}",
+        session
+            .messages
+            .iter()
+            .map(|m| (m.role, m.content.text_content()))
+            .collect::<Vec<_>>()
+    );
+    assert!(session.messages[0]
+        .content
+        .text_content()
+        .contains("[ASYNC_RESULT]"));
+    let answer = session.messages[1].content.text_content();
+    assert_eq!(
+        answer, "wake-idle answer",
+        "the forwarded body must be the answer the session holds"
+    );
+    assert_eq!(
+        session
+            .messages
+            .iter()
+            .filter(|m| m.content.text_content().contains("wake-idle answer"))
+            .count(),
+        1,
+        "the answer must be recorded once, not mirrored alongside itself"
+    );
+    assert!(
+        !session
+            .messages
+            .iter()
+            .any(|m| m.content.text_content().contains("mirror_from")),
+        "the forward must not add a publication envelope to the turn's own session"
+    );
+
+    kernel.shutdown();
+}
+
+/// The counterpart of the test above: when the destination conversation is **not**
+/// the session the turn ran on, the forward publishes nothing.
+///
+/// This is the #8862 shape from the human's side — they hold a message the session
+/// that will serve their next turn has never seen. Refusing to send is the only
+/// answer that does not require copying the text across sessions (a mirror, which
+/// duplicates the `assistant` reply under the wrong role, #8868). `Ok(true)` still
+/// reports the completion as delivered: the signal reached the agent loop, and the
+/// forward is best-effort by contract.
+#[tokio::test(flavor = "multi_thread")]
+async fn wake_idle_forward_refuses_a_session_the_conversation_does_not_own() {
+    use librefang_types::config::SidecarChannelConfig;
+    use librefang_types::task::{TaskKind, TaskStatus};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn sidecar(name: &str, agent: &str) -> SidecarChannelConfig {
+        serde_json::from_value(serde_json::json!({
+            "name": name,
+            "command": "python3",
+            "channel_type": "telegram",
+            "agent": agent,
+        }))
+        .expect("sidecar config")
+    }
+
+    let backend = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "message": {"content": "unrecorded answer"},
+                    "done": true,
+                    "done_reason": "stop",
+                })
+            ),
+            "application/json",
+        ))
+        .mount(&backend)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-wake-idle-mismatch");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![sidecar("tg-primary", "mismatch-agent")],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let primary = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-primary",
+        "telegram",
+    ));
+    let primary_sent = primary.sent.clone();
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), primary.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), primary);
+
+    let mut manifest = test_manifest("mismatch-agent", "wake-idle mismatch", vec![]);
+    manifest.model.provider = "ollama".to_string();
+    manifest.model.model = "llama3.2".to_string();
+    manifest.model.base_url = Some(backend.uri());
+    let agent = kernel.spawn_agent(manifest).expect("spawn agent");
+
+    // A live graph with a dead link: the conversation is `chat-7`, but the task
+    // says the turn ran somewhere else.
+    let unrelated_session = SessionId::new();
+    let handle = kernel.register_async_task_on(
+        agent,
+        unrelated_session,
+        TaskKind::Delegation {
+            agent_id: agent,
+            prompt_hash: "wake-idle-mismatch".to_string(),
+        },
+        Some("chat-7".to_string()),
+        Some("tg-primary".to_string()),
+    );
+    let delivered = kernel
+        .complete_async_task(
+            handle.id,
+            TaskStatus::Completed(serde_json::json!({"result": "delegated"})),
+        )
+        .await
+        .expect("complete async task");
+    assert!(delivered, "the completion itself must still be delivered");
+
+    // Wait for the spawned turn to finish by watching the session it was told to
+    // write: the forward is decided after that save, so an empty adapter before
+    // it means nothing yet.
+    let mut waited = 0;
+    loop {
+        let answered = kernel
+            .memory
+            .substrate
+            .get_session(unrelated_session)
+            .ok()
+            .flatten()
+            .is_some_and(|s| s.messages.iter().any(|m| m.role == Role::Assistant));
+        if answered || waited >= 100 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
+    assert!(
+        kernel
+            .memory
+            .substrate
+            .get_session(unrelated_session)
+            .ok()
+            .flatten()
+            .is_some_and(|s| s.messages.iter().any(|m| m.role == Role::Assistant)),
+        "the wake-idle turn must have run"
+    );
+
+    assert!(
+        primary_sent.lock().unwrap().is_empty(),
+        "an answer saved to a different session must not be published: {:?}",
+        primary_sent.lock().unwrap()
+    );
+    assert!(
+        kernel
+            .memory
+            .substrate
+            .get_session(LibreFangKernel::channel_session_id(
+                agent,
+                "telegram",
+                Some("chat-7"),
+                false
+            ))
+            .expect("substrate read")
+            .is_none(),
+        "the forward must not create the conversation's session to have somewhere to write"
     );
 
     kernel.shutdown();
@@ -25370,11 +25563,17 @@ async fn delegation_forward_addresses_the_agents_own_adapter() {
         .expect("spawn sales agent");
 
     kernel
-        .forward_to_channel(assistant, "chat-1", "result for the assistant", None)
+        .forward_and_record(
+            assistant,
+            "chat-1",
+            "result for the assistant",
+            None,
+            "test",
+        )
         .await
         .expect("forward for assistant");
     kernel
-        .forward_to_channel(sales_agent, "chat-2", "result for sales", None)
+        .forward_and_record(sales_agent, "chat-2", "result for sales", None, "test")
         .await
         .expect("forward for sales agent");
 
@@ -25393,17 +25592,15 @@ async fn delegation_forward_addresses_the_agents_own_adapter() {
     assert_eq!(sales_got.len(), 1, "each agent forwards to its own bot");
     assert!(sales_got[0].starts_with("chat-2:"));
 
-    // The real path: an async delegation completes and the *forward itself* must
-    // land on the agent's own adapter. Asserting only on the helper above would
-    // leave the call site in `task_registry.rs` free to go back to the
-    // channel-typed send with the whole suite still green — which is exactly how
-    // the first revision of this fix regressed.
+    // The mid-turn path, with the inbound conversation known: the completion is
+    // injected into the loop and **nothing is published to the channel**. The
+    // turn's own answer reaches that conversation when the turn ends, recorded as
+    // an `assistant` message; the `[System] [ASYNC_RESULT]` marker is the agent's
+    // signal, not the agent's words, and its record would only land after the send
+    // (#8862). Publishing it here is what #8868 got wrong the other way round —
+    // it reached the human twice, once as a kernel directive.
     //
-    // Scope: this covers the **mid-turn** site only. The wake-idle site runs a
-    // full agent turn (it needs a model) and is not exercised here; it calls the
-    // same helper, but nothing catches a revert of that one call.
-    // A live receiver on the registered session makes the tracker take the
-    // mid-turn path, which is the one that forwards to the channel.
+    // A live receiver on the registered session is what selects this branch.
     let session = SessionId::new();
     let (tx, _rx) = tokio::sync::mpsc::channel(8);
     kernel
@@ -25426,19 +25623,17 @@ async fn delegation_forward_addresses_the_agents_own_adapter() {
         .await
         .expect("complete async task");
     assert!(delivered, "the delegation completion must be delivered");
+    // Give a would-be publish every chance to happen before asserting silence.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let after = primary_sent.lock().unwrap().clone();
     assert_eq!(
         after.len(),
-        2,
-        "the completion forward must reach the home adapter, got {after:?}"
+        1,
+        "the mid-turn branch must not publish the completion marker, got {after:?}"
     );
     assert!(
-        after[1].starts_with("chat-4:"),
-        "the forward must go to the inbound conversation, got {after:?}"
-    );
-    assert!(
-        after[1].contains("delegated answer"),
-        "unexpected forward body: {after:?}"
+        !after.iter().any(|s| s.contains("[ASYNC_RESULT]")),
+        "the marker must never reach a human: {after:?}"
     );
 
     // An agent with no home sidecar has nowhere to forward to, and that is not
@@ -25450,13 +25645,17 @@ async fn delegation_forward_addresses_the_agents_own_adapter() {
             ..Default::default()
         })
         .expect("spawn loner");
-    kernel
-        .forward_to_channel(loner, "chat-3", "nowhere", None)
+    let published = kernel
+        .forward_and_record(loner, "chat-3", "nowhere", None, "test")
         .await
         .expect("a missing home channel is not an error");
+    assert!(
+        !published,
+        "an agent with no sidecar has no address to publish through"
+    );
     assert_eq!(
         primary_sent.lock().unwrap().len(),
-        2,
+        1,
         "the loner must not add a send to another agent's adapter"
     );
     assert_eq!(sales_sent.lock().unwrap().len(), 1);
@@ -25489,17 +25688,2205 @@ async fn delegation_forward_addresses_the_agents_own_adapter() {
     let sales_after_b = sales_sent.lock().unwrap().clone();
     assert_eq!(
         primary_after_b.len(),
-        2,
+        1,
         "the home adapter must not receive the sibling-bot forward: {primary_after_b:?}"
     );
     assert_eq!(
         sales_after_b.len(),
-        2,
-        "the recorded account must win over the home adapter: {sales_after_b:?}"
+        1,
+        "the mid-turn branch must not publish through the sibling bot either: {sales_after_b:?}"
+    );
+
+    kernel.shutdown();
+}
+
+/// The mid-turn branch of #6266: a completion that arrived from a turn with no
+/// inbound conversation (the web UI sends none and runs on the canonical session)
+/// is published to the home channel's configured `default_conversation` — and the
+/// publication is left in **that conversation's session**.
+///
+/// Nobody else writes the marker there: no turn is running in the chat and no
+/// other path publishes this text, so the record is the first and only copy. That
+/// is what separates this from the mirror #8868 tried: it duplicated a reply that
+/// was already recorded, under the wrong role.
+#[tokio::test(flavor = "multi_thread")]
+async fn mid_turn_completion_publishes_to_the_configured_conversation_and_records_it() {
+    use librefang_types::config::SidecarChannelConfig;
+    use librefang_types::task::{TaskKind, TaskStatus};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-mid-turn-publish");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "pub-agent",
+                "default_conversation": "ops-room",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let primary = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-primary",
+        "telegram",
+    ));
+    let primary_sent = primary.sent.clone();
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), primary.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), primary);
+
+    let agent = kernel
+        .spawn_agent(test_manifest("pub-agent", "publish", vec![]))
+        .expect("spawn agent");
+
+    let session = SessionId::new();
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    kernel.injection_senders_ref().insert((agent, session), tx);
+    let handle = kernel.register_async_task(
+        agent,
+        session,
+        TaskKind::Delegation {
+            agent_id: agent,
+            prompt_hash: "mid-turn-publish".to_string(),
+        },
+        None,
+    );
+    let delivered = kernel
+        .complete_async_task(
+            handle.id,
+            TaskStatus::Completed(serde_json::json!({"result": "delegated"})),
+        )
+        .await
+        .expect("complete async task");
+    assert!(delivered, "the completion must be delivered mid-turn");
+
+    let sent = primary_sent.lock().unwrap().clone();
+    assert_eq!(
+        sent.len(),
+        1,
+        "the configured conversation must receive the completion, got {sent:?}"
     );
     assert!(
-        sales_after_b[1].starts_with("chat-5:"),
-        "unexpected recipient on the sibling adapter: {sales_after_b:?}"
+        sent[0].starts_with("ops-room:"),
+        "the publish must go to the configured conversation, got {sent:?}"
+    );
+    assert!(
+        sent[0].contains("[ASYNC_RESULT]"),
+        "the published body is the completion text: {sent:?}"
+    );
+    let body = sent[0]
+        .strip_prefix("ops-room:")
+        .expect("adapter records `recipient:body`")
+        .to_string();
+
+    // The record: the same text, in the conversation's session, as the
+    // `channel_send` mirror envelope — one copy, and it is not an `assistant`
+    // message, because the agent did not say these words (#8868).
+    let destination =
+        LibreFangKernel::channel_session_id(agent, "telegram", Some("ops-room"), false);
+    // The record is detached, so wait for it rather than assuming it already ran.
+    let mut waited = 0;
+    while kernel
+        .memory
+        .substrate
+        .get_session(destination)
+        .expect("substrate read")
+        .is_none()
+        && waited < 50
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
+    let recorded = kernel
+        .memory
+        .substrate
+        .get_session(destination)
+        .expect("substrate read")
+        .expect("the publication must leave a record in the conversation session");
+    assert_eq!(
+        recorded.messages.len(),
+        1,
+        "exactly one record per delivery, got {:?}",
+        recorded
+            .messages
+            .iter()
+            .map(|m| (m.role, m.content.text_content()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(recorded.messages[0].role, Role::User);
+    let envelope: serde_json::Value =
+        serde_json::from_str(&recorded.messages[0].content.text_content())
+            .expect("the record is a publication envelope");
+    assert_eq!(
+        envelope["mirror_from"],
+        serde_json::Value::String(agent.to_string()),
+        "the envelope names the agent whose completion was published"
+    );
+    assert_eq!(
+        envelope["body"],
+        serde_json::Value::String(body.clone()),
+        "the record must hold exactly what the human received"
+    );
+
+    // A turn-exit drain that sees this completion must not send it again: the mid-turn branch published it and marked it, and the drain covers a subset of the same events.
+    // The drain asserts its ordering precondition, so the channel is torn down
+    // first — exactly what the loop exit does.
+    kernel.teardown_injection_channel(agent, session);
+    let (tx_repeat, rx_repeat) = tokio::sync::mpsc::channel(8);
+    tx_repeat
+        .send(librefang_types::tool::AgentLoopSignal::TaskCompleted {
+            event: librefang_types::task::TaskCompletionEvent {
+                handle: librefang_types::task::TaskHandle {
+                    id: handle.id,
+                    kind: handle.kind.clone(),
+                    started_at: handle.started_at,
+                },
+                status: TaskStatus::Completed(serde_json::json!({"result": "delegated"})),
+                completed_at: chrono::Utc::now(),
+            },
+        })
+        .await
+        .expect("queue the repeat");
+    kernel
+        .settle_unconsumed_completions(
+            agent,
+            session,
+            &Arc::new(tokio::sync::Mutex::new(rx_repeat)),
+            None,
+        )
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // One lock, held in a binding: taking it twice — once for `len`, once for the
+    // failure message — self-deadlocks a non-reentrant mutex, and the test would
+    // hang exactly when the invariant it checks is broken.
+    let sent = primary_sent.lock().unwrap();
+    assert_eq!(
+        sent.len(),
+        1,
+        "an already-published completion must not be published again by the drain: {sent:?}"
+    );
+    drop(sent);
+
+    kernel.shutdown();
+}
+
+/// The recorder used by the mid-turn publish is the cron one, dedupe included: if
+/// the same text is already in the chat's session as a `channel_send` mirror, the
+/// forward must not leave a second copy.
+///
+/// Without this, the forward path could grow its own envelope shape or bypass the
+/// dedupe and still look correct in the happy-path test above.
+#[tokio::test(flavor = "multi_thread")]
+async fn mid_turn_publish_does_not_duplicate_a_mirror_already_in_the_chat() {
+    use librefang_types::config::SidecarChannelConfig;
+    use librefang_types::task::{TaskKind, TaskStatus};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-mid-turn-dedupe");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "dedupe-agent",
+                "default_conversation": "ops-room",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let primary = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-primary",
+        "telegram",
+    ));
+    let primary_sent = primary.sent.clone();
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), primary.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), primary);
+
+    let agent = kernel
+        .spawn_agent(test_manifest("dedupe-agent", "dedupe", vec![]))
+        .expect("spawn agent");
+
+    let session = SessionId::new();
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    kernel.injection_senders_ref().insert((agent, session), tx);
+    let handle = kernel.register_async_task(
+        agent,
+        session,
+        TaskKind::Delegation {
+            agent_id: agent,
+            prompt_hash: "mid-turn-dedupe".to_string(),
+        },
+        None,
+    );
+
+    // The exact text the forward is about to send, so the pre-seeded mirror is the
+    // one `channel_send` would have left for the same publication.
+    let body = format!(
+        "[System] [ASYNC_RESULT] task {id} (delegation to agent {sales}) completed. Output: {output}",
+        id = handle.id,
+        sales = agent,
+        output = serde_json::json!({"result": "delegated"}),
+    );
+    let seeded = kernel
+        .record_published_channel_delivery(
+            agent,
+            "seed",
+            "telegram",
+            "ops-room",
+            Some("tg-primary"),
+            &body,
+        )
+        .await;
+    assert!(
+        matches!(
+            seeded,
+            crate::kernel::handles::RecordingOutcome::Recorded(_)
+        ),
+        "the seed must be a fresh publication, got {seeded:?}"
+    );
+
+    let delivered = kernel
+        .complete_async_task(
+            handle.id,
+            TaskStatus::Completed(serde_json::json!({"result": "delegated"})),
+        )
+        .await
+        .expect("complete async task");
+    assert!(delivered);
+
+    let sent = primary_sent.lock().unwrap().clone();
+    assert_eq!(
+        sent.len(),
+        1,
+        "the delivery itself still happens, got {sent:?}"
+    );
+    assert_eq!(
+        sent[0].strip_prefix("ops-room:"),
+        Some(body.as_str()),
+        "the published body must be the completion text, got {sent:?}"
+    );
+
+    let destination =
+        LibreFangKernel::channel_session_id(agent, "telegram", Some("ops-room"), false);
+    // The record is detached, so a read taken right after the completion sees the
+    // seeded row and nothing else — which is what a dead dedupe would also look
+    // like. Wait for the write to have had its chance, then assert the count.
+    tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+    let recorded = kernel
+        .memory
+        .substrate
+        .get_session(destination)
+        .expect("substrate read")
+        .expect("the seeded record exists");
+    assert_eq!(
+        recorded.messages.len(),
+        1,
+        "an identical mirror already covered this text; the forward must not add a \
+         second copy, got {:?}",
+        recorded
+            .messages
+            .iter()
+            .map(|m| m.content.text_content())
+            .collect::<Vec<_>>()
+    );
+
+    kernel.shutdown();
+}
+
+/// A sidecar record named by instance (`name`, no `channel_type`) still resolves to
+/// its channel **type** when the forward derives the destination session.
+///
+/// The inbound dispatch that created the conversation's session keyed it by the
+/// channel type, so comparing against `"<instance>"` would refuse every delivery
+/// on such a daemon — a silent outage on exactly the multi-instance deployments
+/// this address resolution exists for (#8862).
+#[tokio::test(flavor = "multi_thread")]
+async fn wake_idle_forward_maps_an_instance_record_to_its_channel_type() {
+    use librefang_types::config::SidecarChannelConfig;
+    use librefang_types::task::{TaskKind, TaskStatus};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let backend = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "message": {"content": "typed answer"},
+                    "done": true,
+                    "done_reason": "stop",
+                })
+            ),
+            "application/json",
+        ))
+        .mount(&backend)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-instance-scope");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    // No `channel_type`: the config key *is* the instance name, which is the shape
+    // `resolve_channel_adapter` has to map back to the type.
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-sales",
+                "command": "python3",
+                "agent": "scope-agent",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let sales = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-sales", "telegram",
+    ));
+    let sales_sent = sales.sent.clone();
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-sales".to_string(), sales.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-sales:tg-sales".to_string(), sales);
+
+    let mut manifest = test_manifest("scope-agent", "instance scope", vec![]);
+    manifest.model.provider = "ollama".to_string();
+    manifest.model.model = "llama3.2".to_string();
+    manifest.model.base_url = Some(backend.uri());
+    let agent = kernel.spawn_agent(manifest).expect("spawn agent");
+
+    let conversation_session =
+        LibreFangKernel::channel_session_id(agent, "telegram", Some("chat-9"), false);
+    let handle = kernel.register_async_task_on(
+        agent,
+        conversation_session,
+        TaskKind::Delegation {
+            agent_id: agent,
+            prompt_hash: "instance-scope".to_string(),
+        },
+        Some("chat-9".to_string()),
+        Some("tg-sales".to_string()),
+    );
+    kernel
+        .complete_async_task(
+            handle.id,
+            TaskStatus::Completed(serde_json::json!({"result": "delegated"})),
+        )
+        .await
+        .expect("complete async task");
+
+    let mut waited = 0;
+    while sales_sent.lock().unwrap().is_empty() && waited < 100 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
+    let sent = sales_sent.lock().unwrap().clone();
+    assert_eq!(
+        sent.len(),
+        1,
+        "an instance-named record must still deliver, got {sent:?}"
+    );
+    assert!(
+        sent[0].starts_with("chat-9:") && sent[0].contains("typed answer"),
+        "unexpected publish: {sent:?}"
+    );
+
+    kernel.shutdown();
+}
+
+/// A conversation bound to another agent is not this agent's to publish into.
+///
+/// `[[bindings]]` route a chat to a specific agent, and inbound dispatch — like `record_published_channel_delivery` — derives that chat's session from the bound owner.
+/// The forward derived it from the producing agent instead, so with a binding in play the guard compared two different sessions: it either refused a delivery that was genuinely recorded, or let the text into a chat whose session another agent reads.
+/// Neither shows up without a binding, which is why this test has one.
+#[tokio::test(flavor = "multi_thread")]
+async fn wake_idle_forward_refuses_a_chat_bound_to_another_agent() {
+    use librefang_types::config::{AgentBinding, BindingMatchRule, SidecarChannelConfig};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-bound-chat");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "bound-producer",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let primary = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-primary",
+        "telegram",
+    ));
+    let primary_sent = primary.sent.clone();
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), primary.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), primary);
+
+    let producer = kernel
+        .spawn_agent(test_manifest("bound-producer", "producer", vec![]))
+        .expect("spawn producer");
+    // Registered because the binding names it: `resolve_channel_owner` falls back to the channel default when the bound agent does not exist.
+    let _owner = kernel
+        .spawn_agent(test_manifest("bound-owner", "owner", vec![]))
+        .expect("spawn owner");
+    kernel.add_binding(AgentBinding {
+        agent: "bound-owner".to_string(),
+        match_rule: BindingMatchRule {
+            channel: Some("telegram".to_string()),
+            peer_id: Some("chat-bound".to_string()),
+            ..Default::default()
+        },
+    });
+
+    // The turn ran — and saved — in the *producing* agent's session for this chat, which is exactly the situation a binding turns into a mismatch.
+    let producer_session =
+        LibreFangKernel::channel_session_id(producer, "telegram", Some("chat-bound"), false);
+    kernel
+        .memory
+        .substrate
+        .save_session(&librefang_memory::session::Session {
+            id: producer_session,
+            agent_id: producer,
+            parent_session_id: None,
+            messages: vec![
+                librefang_types::message::Message::user("[System] [ASYNC_RESULT] task x completed"),
+                librefang_types::message::Message::assistant("bound answer"),
+            ],
+            context_window_tokens: 0,
+            label: None,
+            model_override: None,
+            reasoning_effort: None,
+            messages_generation: 0,
+            last_repaired_generation: None,
+            peer_id: None,
+        })
+        .expect("save producer session");
+
+    let saved = crate::kernel::messaging::SavedResponse {
+        text: "bound answer",
+        session_id: producer_session,
+        new_messages_start: 0,
+        hit_iteration_cap: false,
+    };
+    let delivered = kernel
+        .forward_saved_response(producer, &saved, "chat-bound", None)
+        .await
+        .expect("the forward itself must not error");
+
+    assert!(
+        !delivered,
+        "a chat bound to another agent must not receive a response saved in the producer's session"
+    );
+    assert!(
+        primary_sent.lock().unwrap().is_empty(),
+        "nothing may go out through the adapter: {:?}",
+        primary_sent.lock().unwrap()
+    );
+    kernel.shutdown();
+}
+
+/// The **streaming** dispatcher tears its turn down and drains too.
+///
+/// `send_message_full_inner` and the streaming entry point
+/// (`send_message_streaming_with_sender_and_session` →
+/// `run_agent_loop_streaming`) each tear down the injection channel and settle
+/// what the loop never read. The non-streaming half is covered by
+/// `a_completion_that_lands_in_the_final_answer_is_still_published`; without
+/// this test, deleting the streaming drain leaves the whole crate green while a
+/// streamed turn silently drops the completion the loop never read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_completion_that_lands_in_a_streamed_final_answer_is_still_published() {
+    use librefang_channels::types::SenderContext;
+    use librefang_types::config::{SidecarChannelConfig, ThinkingOverride};
+    use librefang_types::task::{TaskKind, TaskStatus};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let backend = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                // The delay keeps the turn in flight long enough for the
+                // completion to be queued while nothing is reading the channel.
+                .set_delay(std::time::Duration::from_millis(600))
+                // One NDJSON line with `done: true` **and a trailing newline**:
+                // the native Ollama streaming reader only consumes a line once
+                // it finds `\n`, so a body without one sits unparsed in the
+                // buffer and the turn retries to `MaxIterationsExceeded`
+                // instead of ending (same shape as
+                // `boot_kernel_with_catalog_top_p_override`).
+                .set_body_raw(
+                    format!(
+                        "{}\n",
+                        serde_json::json!({
+                            "message": {"content": "streamed answer"},
+                            "done": true,
+                            "done_reason": "stop",
+                        })
+                    ),
+                    "application/json",
+                ),
+        )
+        .mount(&backend)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-stream-final-answer-window");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "stream-window-agent",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let primary = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-primary",
+        "telegram",
+    ));
+    let primary_sent = primary.sent.clone();
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), primary.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), primary);
+
+    let mut manifest = test_manifest("stream-window-agent", "stream window", vec![]);
+    manifest.model.provider = "ollama".to_string();
+    manifest.model.model = "llama3.2".to_string();
+    manifest.model.base_url = Some(backend.uri());
+    let agent = kernel.spawn_agent(manifest).expect("spawn agent");
+
+    let session =
+        LibreFangKernel::channel_session_id(agent, "telegram", Some("chat-stream"), false);
+    let sender_ctx = SenderContext {
+        channel: "telegram".to_string(),
+        chat_id: Some("chat-stream".to_string()),
+        account_id: Some("tg-primary".to_string()),
+        use_canonical_session: false,
+        ..Default::default()
+    };
+
+    let (mut rx, join) = kernel
+        .send_message_streaming_with_sender_and_session(
+            agent,
+            "do the thing",
+            kernel.kernel_handle(),
+            Some(&sender_ctx),
+            ThinkingOverride::Inherit,
+            None,
+        )
+        .expect("the streaming turn must start");
+    // An undrained receiver back-pressures the fanout and stalls the turn.
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+
+    // Barrier instead of a sleep: the turn registers its injection channel
+    // before it calls the model. Before that, `try_send` finds no receiver and
+    // the completion takes the wake-idle path — a different test.
+    let mut waited = 0;
+    while !kernel
+        .injection_senders_ref()
+        .contains_key(&(agent, session))
+        && waited < 100
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        waited += 1;
+    }
+    assert!(
+        kernel
+            .injection_senders_ref()
+            .contains_key(&(agent, session)),
+        "the streaming turn must have registered its injection channel in \
+         {session}"
+    );
+
+    let task = kernel.register_async_task_on(
+        agent,
+        session,
+        TaskKind::Delegation {
+            agent_id: agent,
+            prompt_hash: "stream-final-answer-window".to_string(),
+        },
+        Some("chat-stream".to_string()),
+        Some("tg-primary".to_string()),
+    );
+    let delivered = kernel
+        .complete_async_task(
+            task.id,
+            TaskStatus::Completed(serde_json::json!({"result": "streamed late result"})),
+        )
+        .await
+        .expect("complete async task");
+    assert!(delivered, "the completion is queued, not refused");
+
+    join.await
+        .expect("the streaming task joins")
+        .expect("the streamed turn must not error");
+    drain.await.expect("the drain task joins");
+
+    // The settlement publishes from its own task, so wait for the send and then
+    // for the record that follows it.
+    let mut waited = 0;
+    while primary_sent.lock().unwrap().is_empty() && waited < 50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
+    let sent = primary_sent.lock().unwrap().clone();
+    assert_eq!(
+        sent.len(),
+        1,
+        "the completion landed in the streamed final answer, so the streaming \
+         drain must publish it; got {sent:?}"
+    );
+    assert!(
+        sent[0].starts_with("chat-stream:") && sent[0].contains("[ASYNC_RESULT]"),
+        "unexpected publication: {sent:?}"
+    );
+
+    let mut waited = 0;
+    while kernel
+        .memory
+        .substrate
+        .get_session(session)
+        .expect("substrate read")
+        .is_none_or(|s| {
+            !s.messages
+                .iter()
+                .any(|m| m.content.text_content().contains("[ASYNC_RESULT]"))
+        })
+        && waited < 50
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
+    let session_state = kernel
+        .memory
+        .substrate
+        .get_session(session)
+        .expect("substrate read")
+        .expect("the streamed turn wrote its session");
+    assert!(
+        session_state
+            .messages
+            .iter()
+            .any(|m| m.content.text_content().contains("[ASYNC_RESULT]")),
+        "the streaming drain must leave a record in the conversation session, got {:?}",
+        session_state
+            .messages
+            .iter()
+            .map(|m| m.content.text_content())
+            .collect::<Vec<_>>()
+    );
+
+    kernel.shutdown();
+}
+
+/// A completion the loop never read is published at turn end instead of dying with the channel.
+///
+/// The loop drains `AgentLoopSignal` only between tool calls, so a `TaskCompleted` that arrives while the model is writing its final answer is accepted by `try_send` — and `complete_async_task` has already deleted the registry entry, so no wake-idle turn follows.
+/// Before the drain this was total silence; the assertion here is that the settlement publishes the marker and leaves the record the invariant requires.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unread_completion_is_published_at_turn_end() {
+    use librefang_channels::types::SenderContext;
+    use librefang_types::config::SidecarChannelConfig;
+    use librefang_types::task::{TaskCompletionEvent, TaskHandle, TaskKind, TaskStatus};
+    use librefang_types::tool::AgentLoopSignal;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-drain");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "drain-agent",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let primary = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-primary",
+        "telegram",
+    ));
+    let primary_sent = primary.sent.clone();
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), primary.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), primary);
+
+    let agent = kernel
+        .spawn_agent(test_manifest("drain-agent", "drain", vec![]))
+        .expect("spawn agent");
+
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let event = TaskCompletionEvent {
+        handle: TaskHandle {
+            id: librefang_types::task::TaskId::new(),
+            kind: TaskKind::Delegation {
+                agent_id: agent,
+                prompt_hash: "drain".to_string(),
+            },
+            started_at: chrono::Utc::now(),
+        },
+        status: TaskStatus::Completed(serde_json::json!({"result": "late"})),
+        completed_at: chrono::Utc::now(),
+    };
+    tx.send(AgentLoopSignal::TaskCompleted {
+        event: event.clone(),
+    })
+    .await
+    .expect("queue the signal");
+    let rx = Arc::new(tokio::sync::Mutex::new(rx));
+
+    let sender_ctx = SenderContext {
+        channel: "telegram".to_string(),
+        chat_id: Some("chat-drain".to_string()),
+        account_id: Some("tg-primary".to_string()),
+        use_canonical_session: false,
+        ..Default::default()
+    };
+    kernel
+        .settle_unconsumed_completions(
+            agent,
+            LibreFangKernel::channel_session_id(agent, "telegram", Some("chat-drain"), false),
+            &rx,
+            Some(&sender_ctx),
+        )
+        .await;
+
+    // The settlement publishes from a task of its own (it runs on the turn's
+    // task, which still holds the agent lock), so wait for it to land.
+    let mut waited = 0;
+    while primary_sent.lock().unwrap().is_empty() && waited < 50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
+    let sent = primary_sent.lock().unwrap().clone();
+    assert_eq!(
+        sent.len(),
+        1,
+        "the unread completion must be published, got {sent:?}"
+    );
+    assert!(
+        sent[0].starts_with("chat-drain:") && sent[0].contains("[ASYNC_RESULT]"),
+        "the marker must reach the conversation the turn ran in, got {sent:?}"
+    );
+    let body = sent[0]
+        .strip_prefix("chat-drain:")
+        .expect("adapter records `recipient:body`")
+        .to_string();
+
+    let destination =
+        LibreFangKernel::channel_session_id(agent, "telegram", Some("chat-drain"), false);
+    let mut waited = 0;
+    while kernel
+        .memory
+        .substrate
+        .get_session(destination)
+        .expect("substrate read")
+        .is_none()
+        && waited < 50
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
+    let recorded = kernel
+        .memory
+        .substrate
+        .get_session(destination)
+        .expect("substrate read")
+        .expect("the drained publication must be recorded");
+    assert_eq!(recorded.messages.len(), 1);
+    let envelope: serde_json::Value =
+        serde_json::from_str(&recorded.messages[0].content.text_content())
+            .expect("the record is a publication envelope");
+    assert_eq!(
+        envelope["body"],
+        serde_json::Value::String(body),
+        "the record must hold what the human received"
+    );
+
+    // A settled channel is a no-op: nothing was left unread.
+    kernel
+        .settle_unconsumed_completions(
+            agent,
+            LibreFangKernel::channel_session_id(agent, "telegram", Some("chat-drain"), false),
+            &rx,
+            Some(&sender_ctx),
+        )
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let sent = primary_sent.lock().unwrap();
+    assert_eq!(
+        sent.len(),
+        1,
+        "a second settlement must not republish: {sent:?}"
+    );
+    drop(sent);
+
+    kernel.shutdown();
+}
+
+/// The window that made the mid-turn publication look necessary: a completion that arrives while the model is writing its final answer.
+///
+/// This drives the real exit — `send_message_full` returns, the drain runs, the channel is torn down — rather than calling the settlement directly, so a revert that drops the drain call leaves the adapter empty.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_completion_that_lands_in_the_final_answer_is_still_published() {
+    use librefang_channels::types::SenderContext;
+    use librefang_types::config::SidecarChannelConfig;
+    use librefang_types::task::{TaskKind, TaskStatus};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let backend = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        // The delay is the point: it keeps the turn in flight long enough for the
+        // completion to be queued while nothing is reading the channel, which is
+        // the shape of a turn whose final answer is being generated.
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_millis(400))
+                .set_body_raw(
+                    format!(
+                        "{}\n",
+                        serde_json::json!({
+                            "message": {"content": "final answer"},
+                            "done": true,
+                            "done_reason": "stop",
+                        })
+                    ),
+                    "application/json",
+                ),
+        )
+        .mount(&backend)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-final-answer-window");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "window-agent",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let primary = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-primary",
+        "telegram",
+    ));
+    let primary_sent = primary.sent.clone();
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), primary.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), primary);
+
+    let mut manifest = test_manifest("window-agent", "window", vec![]);
+    manifest.model.provider = "ollama".to_string();
+    manifest.model.model = "llama3.2".to_string();
+    manifest.model.base_url = Some(backend.uri());
+    let agent = kernel.spawn_agent(manifest).expect("spawn agent");
+
+    let session = LibreFangKernel::channel_session_id(agent, "telegram", Some("chat-late"), false);
+    let sender_ctx = SenderContext {
+        channel: "telegram".to_string(),
+        chat_id: Some("chat-late".to_string()),
+        account_id: Some("tg-primary".to_string()),
+        use_canonical_session: false,
+        ..Default::default()
+    };
+
+    let turn = {
+        let kernel = kernel.clone();
+        let handle = kernel.kernel_handle();
+        tokio::spawn(async move {
+            kernel
+                .send_message_full(
+                    agent,
+                    "do the thing",
+                    handle,
+                    None,
+                    Some(&sender_ctx),
+                    None,
+                    None,
+                    None,
+                )
+                .await
+        })
+    };
+
+    // Barrier instead of a sleep: the turn registers its injection channel before it calls the model.
+    // Before that, `try_send` would find no receiver at all and take the wake-idle path — a different test.
+    let mut waited = 0;
+    while !kernel
+        .injection_senders_ref()
+        .contains_key(&(agent, session))
+        && waited < 50
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        waited += 1;
+    }
+    assert!(
+        kernel
+            .injection_senders_ref()
+            .contains_key(&(agent, session)),
+        "the turn must have registered its injection channel"
+    );
+    let task = kernel.register_async_task_on(
+        agent,
+        session,
+        TaskKind::Delegation {
+            agent_id: agent,
+            prompt_hash: "final-answer-window".to_string(),
+        },
+        Some("chat-late".to_string()),
+        Some("tg-primary".to_string()),
+    );
+    let delivered = kernel
+        .complete_async_task(
+            task.id,
+            TaskStatus::Completed(serde_json::json!({"result": "late result"})),
+        )
+        .await
+        .expect("complete async task");
+    assert!(delivered, "the completion is queued, not refused");
+
+    turn.await
+        .expect("the turn task must not panic")
+        .expect("the turn must succeed");
+
+    // The settlement publishes from its own task, so wait for the send and then
+    // for the record that follows it.
+    let mut waited = 0;
+    while primary_sent.lock().unwrap().is_empty() && waited < 50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
+    let sent = primary_sent.lock().unwrap().clone();
+    assert_eq!(
+        sent.len(),
+        1,
+        "the completion landed in the final answer, so the drain must publish it; got {sent:?}"
+    );
+    assert!(
+        sent[0].starts_with("chat-late:") && sent[0].contains("[ASYNC_RESULT]"),
+        "unexpected publication: {sent:?}"
+    );
+
+    let mut waited = 0;
+    let mut recorded = kernel
+        .memory
+        .substrate
+        .get_session(session)
+        .expect("substrate read")
+        .expect("the turn wrote its session");
+    while !recorded
+        .messages
+        .iter()
+        .any(|m| m.content.text_content().contains("mirror_from"))
+        && waited < 50
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+        recorded = kernel
+            .memory
+            .substrate
+            .get_session(session)
+            .expect("substrate read")
+            .expect("the turn wrote its session");
+    }
+    assert!(
+        recorded
+            .messages
+            .iter()
+            .any(|m| m.content.text_content().contains("mirror_from")),
+        "the drained publication must be recorded in the conversation session, got {:?}",
+        recorded
+            .messages
+            .iter()
+            .map(|m| m.content.text_content())
+            .collect::<Vec<_>>()
+    );
+
+    kernel.shutdown();
+}
+
+/// The publication record never blocks its caller, and gives up on the budget it is given.
+/// The production ceiling is an hour and is meant to outlast the turn; the ten-millisecond budget here is injected so the give-up path can be observed at all.
+///
+/// The recorder takes `agent_msg_locks[owner]`, and a live channel turn holds that lock for its whole duration — which is the situation the mid-turn branch is in, since `injected == true` means the turn is alive.
+/// Waiting there spent the budget on a lock that was guaranteed to be busy; the caller now returns after the send and the record runs detached.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_publication_record_neither_parks_the_caller_nor_records() {
+    use librefang_types::config::SidecarChannelConfig;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-record-timeout");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "stall-agent",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let primary = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-primary",
+        "telegram",
+    ));
+    let primary_sent = primary.sent.clone();
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), primary.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), primary);
+
+    let agent = kernel
+        .spawn_agent(test_manifest("stall-agent", "stall", vec![]))
+        .expect("spawn agent");
+    let destination = kernel
+        .resolve_forward_destination(agent, "chat-stalled", Some("tg-primary"))
+        .expect("the agent has a home sidecar");
+
+    // Stand in for the live parent turn: hold the lock the recorder needs.
+    let owner_lock = kernel
+        .agents
+        .agent_msg_locks
+        .entry(agent)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let _held = owner_lock.lock().await;
+
+    // The record waits for the lock and gives up on its budget. The outer timeout
+    // is what keeps a mutation that removes the budget red rather than hanging.
+    let recorded = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        kernel.record_publication_within(
+            std::time::Duration::from_millis(10),
+            agent,
+            &destination,
+            agent,
+            "[System] [ASYNC_RESULT] task stalled completed",
+            "test",
+        ),
+    )
+    .await
+    .expect("the record must give up instead of waiting for the lock");
+    assert!(recorded.is_none(), "a timed-out record reports no outcome");
+    assert!(
+        kernel
+            .memory
+            .substrate
+            .get_session(destination.session_id)
+            .expect("substrate read")
+            .is_none(),
+        "a record that gave up must not have written anything"
+    );
+
+    // The caller does not wait for it either.
+    let sent_before = primary_sent.lock().unwrap().len();
+    let published = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        kernel.forward_and_record(
+            agent,
+            "chat-stalled",
+            "[System] [ASYNC_RESULT] task stalled completed",
+            Some("tg-primary"),
+            "test",
+        ),
+    )
+    .await
+    .expect("the caller must not wait for the record")
+    .expect("a stalled record is not an error");
+    assert!(published, "the delivery itself already happened");
+    let sent = primary_sent.lock().unwrap();
+    assert_eq!(
+        sent.len(),
+        sent_before + 1,
+        "the message must go out before the record is attempted: {sent:?}"
+    );
+    drop(sent);
+
+    kernel.shutdown();
+}
+
+/// A response the session does not hold is not published, even when the destination is the right conversation.
+///
+/// This is the negative half of the read-back: the positive half alone left "publish anyway when the check fails" indistinguishable from "refuse", since the check was never observed returning `false`.
+#[tokio::test(flavor = "multi_thread")]
+async fn wake_idle_forward_refuses_a_response_the_session_lost() {
+    use librefang_types::config::SidecarChannelConfig;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-lost-answer");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "lost-agent",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let primary = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-primary",
+        "telegram",
+    ));
+    let primary_sent = primary.sent.clone();
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), primary.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), primary);
+
+    let agent = kernel
+        .spawn_agent(test_manifest("lost-agent", "lost", vec![]))
+        .expect("spawn agent");
+
+    // The conversation's own session — so the identity guard passes and only the
+    // read-back can refuse — holding a *different* answer, which is what a failed
+    // save on a cap exit looks like.
+    let session = LibreFangKernel::channel_session_id(agent, "telegram", Some("chat-lost"), false);
+    kernel
+        .memory
+        .substrate
+        .save_session(&librefang_memory::session::Session {
+            id: session,
+            agent_id: agent,
+            parent_session_id: None,
+            messages: vec![
+                librefang_types::message::Message::user("[System] [ASYNC_RESULT] task x completed"),
+                librefang_types::message::Message::assistant("an answer from an earlier turn"),
+            ],
+            context_window_tokens: 0,
+            label: None,
+            model_override: None,
+            reasoning_effort: None,
+            messages_generation: 0,
+            last_repaired_generation: None,
+            peer_id: None,
+        })
+        .expect("save session");
+
+    let saved = crate::kernel::messaging::SavedResponse {
+        text: "the answer the save lost",
+        session_id: session,
+        // Anchored so this turn's window holds the earlier assistant message:
+        // the refusal has to come from comparing the text, not from an empty
+        // window, or the comparison itself would go untested.
+        new_messages_start: 1,
+        hit_iteration_cap: false,
+    };
+    let delivered = kernel
+        .forward_saved_response(agent, &saved, "chat-lost", None)
+        .await
+        .expect("the forward itself must not error");
+    assert!(
+        !delivered,
+        "a response the session does not hold must not be published"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(
+        primary_sent.lock().unwrap().is_empty(),
+        "nothing may go out: {:?}",
+        primary_sent.lock().unwrap()
+    );
+    let after = kernel
+        .memory
+        .substrate
+        .get_session(session)
+        .expect("substrate read")
+        .expect("the session is untouched");
+    assert_eq!(
+        after.messages.len(),
+        2,
+        "a refused forward must not write into the session either"
+    );
+
+    kernel.shutdown();
+}
+
+/// The publication record waits out the turn that is holding the lock, and lands.
+///
+/// The record cannot run while a live turn holds `agent_msg_locks[owner]` — on the mid-turn branch it always does — so the old ten-second budget was spent entirely on that wait and every mid-turn publication read as "delivered, not recorded".
+/// This holds the lock longer than the injected budget, releases it, and expects exactly one record: the write lands **after** the turn, which is what the production ceiling buys.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_publication_record_lands_after_the_turn_that_holds_the_lock() {
+    use librefang_types::config::SidecarChannelConfig;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-record-after-turn");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "deferred-agent",
+                "default_conversation": "ops-room",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let primary = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-primary",
+        "telegram",
+    ));
+    let primary_sent = primary.sent.clone();
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), primary.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), primary);
+
+    let agent = kernel
+        .spawn_agent(test_manifest("deferred-agent", "deferred", vec![]))
+        .expect("spawn agent");
+
+    // Stand in for the live turn: it holds the agent's message lock until it ends.
+    let owner_lock = kernel
+        .agents
+        .agent_msg_locks
+        .entry(agent)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let held = owner_lock.lock().await;
+
+    // Budget far below the hold, so "waits for the lock" and "gives up" are
+    // distinguishable without an eleven-second test.
+    let published = kernel
+        .forward_and_record_within(
+            std::time::Duration::from_millis(300),
+            agent,
+            "ops-room",
+            "[System] [ASYNC_RESULT] task deferred completed",
+            Some("tg-primary"),
+            "test",
+        )
+        .await
+        .expect("the forward itself must not error");
+    assert!(published, "the delivery does not wait for the lock");
+
+    let destination =
+        LibreFangKernel::channel_session_id(agent, "telegram", Some("ops-room"), false);
+    // While the lock is held the record cannot land, and the budget is spent; the
+    // caller is long gone.
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert!(
+        kernel
+            .memory
+            .substrate
+            .get_session(destination)
+            .expect("substrate read")
+            .is_none(),
+        "no record while another turn holds the agent lock"
+    );
+    {
+        // Scoped rather than dropped by hand: the lint cannot see an explicit
+        // `drop`, and the next statement awaits.
+        let sent = primary_sent.lock().unwrap();
+        assert_eq!(
+            sent.len(),
+            1,
+            "the delivery itself already happened: {sent:?}"
+        );
+    }
+
+    // A production ceiling outlives the turn, so the same call with the real
+    // budget records once the turn releases the lock.
+    drop(held);
+    let published = kernel
+        .forward_and_record(
+            agent,
+            "ops-room",
+            "[System] [ASYNC_RESULT] task deferred completed",
+            Some("tg-primary"),
+            "test",
+        )
+        .await
+        .expect("the forward itself must not error");
+    assert!(published);
+    let mut waited = 0;
+    while kernel
+        .memory
+        .substrate
+        .get_session(destination)
+        .expect("substrate read")
+        .is_none()
+        && waited < 50
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
+    let recorded = kernel
+        .memory
+        .substrate
+        .get_session(destination)
+        .expect("substrate read")
+        .expect("the record must land once the turn releases its lock");
+    assert_eq!(
+        recorded.messages.len(),
+        1,
+        "exactly one record, got {:?}",
+        recorded
+            .messages
+            .iter()
+            .map(|m| m.content.text_content())
+            .collect::<Vec<_>>()
+    );
+
+    kernel.shutdown();
+}
+
+/// The production ceiling has to outlive a turn, because the record only gets the
+/// lock after the turn that published lets go of it.
+/// This pins the constant, not a behaviour: the behavioural half is
+/// `the_publication_record_lands_after_the_turn_that_holds_the_lock`, which stays
+/// green even at ten seconds because it releases the lock before the call.
+#[test]
+fn the_record_ceiling_must_be_at_least_an_hour() {
+    assert!(
+        crate::kernel::messaging::RECORD_WAIT_CEILING >= std::time::Duration::from_secs(3600),
+        "the ceiling has to be long enough that waiting for the turn is the same thing as waiting for the lock"
+    );
+}
+
+/// A drained completion whose conversation has no owner is not published.
+///
+/// The destination can resolve from an account — a tenant bot whose config names no agent — while nobody owns the chat it publishes into.
+/// There the record would be the only copy of the event, so "delivered, not recorded" has to be refused before the send rather than reported afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drained_completion_without_an_owner_is_not_published() {
+    use librefang_channels::types::SenderContext;
+    use librefang_types::config::SidecarChannelConfig;
+    use librefang_types::task::{TaskCompletionEvent, TaskHandle, TaskKind, TaskStatus};
+    use librefang_types::tool::AgentLoopSignal;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-ownerless-drain");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "ownerless-agent",
+            }))
+            .expect("home sidecar config"),
+            // A tenant bot: it can send, and it names no agent, so the chat it
+            // serves has no session to record into.
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-tenant",
+                "command": "python3",
+                "channel_type": "telegram",
+            }))
+            .expect("tenant sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let tenant = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-tenant",
+        "telegram",
+    ));
+    let tenant_sent = tenant.sent.clone();
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-tenant".to_string(), tenant.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-tenant:tg-tenant".to_string(), tenant);
+
+    let agent = kernel
+        .spawn_agent(test_manifest("ownerless-agent", "ownerless", vec![]))
+        .expect("spawn agent");
+
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    tx.send(AgentLoopSignal::TaskCompleted {
+        event: TaskCompletionEvent {
+            handle: TaskHandle {
+                id: librefang_types::task::TaskId::new(),
+                kind: TaskKind::Delegation {
+                    agent_id: agent,
+                    prompt_hash: "ownerless".to_string(),
+                },
+                started_at: chrono::Utc::now(),
+            },
+            status: TaskStatus::Completed(serde_json::json!({"result": "late"})),
+            completed_at: chrono::Utc::now(),
+        },
+    })
+    .await
+    .expect("queue the signal");
+    let rx = Arc::new(tokio::sync::Mutex::new(rx));
+    let sender_ctx = SenderContext {
+        channel: "telegram".to_string(),
+        chat_id: Some("chat-tenant".to_string()),
+        account_id: Some("tg-tenant".to_string()),
+        use_canonical_session: false,
+        ..Default::default()
+    };
+    kernel
+        .settle_unconsumed_completions(
+            agent,
+            LibreFangKernel::channel_session_id(agent, "telegram", Some("chat-tenant"), false),
+            &rx,
+            Some(&sender_ctx),
+        )
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(
+        tenant_sent.lock().unwrap().is_empty(),
+        "a conversation no agent owns has no session to record into, so nothing may be sent: {:?}",
+        tenant_sent.lock().unwrap()
+    );
+
+    kernel.shutdown();
+}
+
+/// The "already published" mark goes down **before** the send, so a turn that
+/// ends while that send is still in flight cannot publish the same marker again.
+///
+/// `complete_async_task` marks the completion, then publishes it, and the turn's
+/// own exit drains whatever the loop never read. If the mark were placed after
+/// the send, a sidecar that takes a second to answer would leave the window open
+/// for the drain to publish the same `[ASYNC_RESULT]` marker a second time — the
+/// human gets it twice, and only the record's dedupe would hide it.
+///
+/// The only way to observe that window is to hold the send open: the adapter
+/// below blocks on its **first** `send` until the test releases it, which makes
+/// "mark before" and "mark after" distinguishable. With the mark placed after
+/// the send this test reports two publications.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_ending_mid_send_does_not_republish_the_marker() {
+    use librefang_channels::types::{ChannelMessage, SenderContext};
+    use librefang_types::config::SidecarChannelConfig;
+    use librefang_types::task::{TaskCompletionEvent, TaskHandle, TaskKind, TaskStatus};
+    use librefang_types::tool::AgentLoopSignal;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct GatedAdapter {
+        sent: Arc<std::sync::Mutex<Vec<String>>>,
+        entered: Arc<tokio::sync::Semaphore>,
+        release: Arc<tokio::sync::Semaphore>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl ChannelAdapter for GatedAdapter {
+        fn name(&self) -> &str {
+            "tg-primary"
+        }
+
+        fn channel_type(&self) -> ChannelType {
+            ChannelType::Custom("telegram".to_string())
+        }
+
+        fn account_id(&self) -> Option<&str> {
+            Some("tg-primary")
+        }
+
+        async fn start(
+            &self,
+        ) -> Result<
+            Pin<Box<dyn futures::Stream<Item = ChannelMessage> + Send>>,
+            Box<dyn std::error::Error + Send + Sync>,
+        > {
+            Ok(Box::pin(stream::empty()))
+        }
+
+        async fn send(
+            &self,
+            user: &ChannelUser,
+            content: ChannelContent,
+        ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            if let ChannelContent::Text(text) = content {
+                self.sent
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}:{text}", user.platform_id));
+            }
+            // Only the first send is held: the drain's would-be publication has
+            // to run to completion (and be visible) rather than block too.
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.entered.add_permits(1);
+                let _ = self.release.acquire().await;
+            }
+            Ok(())
+        }
+
+        async fn stop(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            Ok(())
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-mark-order");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "mark-agent",
+                "default_conversation": "ops-room",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let entered = Arc::new(tokio::sync::Semaphore::new(0));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let adapter = Arc::new(GatedAdapter {
+        sent: sent.clone(),
+        entered: entered.clone(),
+        release: release.clone(),
+        calls: Arc::new(AtomicUsize::new(0)),
+    });
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), adapter.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), adapter);
+
+    let agent = kernel
+        .spawn_agent(test_manifest("mark-agent", "mark", vec![]))
+        .expect("spawn agent");
+
+    let session = SessionId::new();
+    // The receiver has to stay alive: without it `try_send` fails and the
+    // completion takes the wake-idle path instead of the mid-turn one.
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    kernel.injection_senders_ref().insert((agent, session), tx);
+    let handle = kernel.register_async_task(
+        agent,
+        session,
+        TaskKind::Delegation {
+            agent_id: agent,
+            prompt_hash: "mark-order".to_string(),
+        },
+        None,
+    );
+
+    let completer = {
+        let kernel = kernel.clone();
+        let id = handle.id;
+        tokio::spawn(async move {
+            kernel
+                .complete_async_task(
+                    id,
+                    TaskStatus::Completed(serde_json::json!({"result": "gated"})),
+                )
+                .await
+                .expect("complete async task")
+        })
+    };
+    // Bounded: if the completion never reaches the adapter, the test has to fail
+    // rather than wait on a permit that will not come.
+    let entered_gate = tokio::time::timeout(std::time::Duration::from_secs(10), entered.acquire())
+        .await
+        .expect("the adapter must see the send")
+        .expect("the send is in flight");
+    entered_gate.forget();
+
+    // The turn ends while that send is still in flight; its drain sees the same
+    // completion and must find the mark already down.
+    kernel.teardown_injection_channel(agent, session);
+    let (tx_repeat, rx_repeat) = tokio::sync::mpsc::channel(8);
+    tx_repeat
+        .send(AgentLoopSignal::TaskCompleted {
+            event: TaskCompletionEvent {
+                handle: TaskHandle {
+                    id: handle.id,
+                    kind: handle.kind.clone(),
+                    started_at: handle.started_at,
+                },
+                status: TaskStatus::Completed(serde_json::json!({"result": "gated"})),
+                completed_at: chrono::Utc::now(),
+            },
+        })
+        .await
+        .expect("queue the repeat");
+    let sender_ctx = SenderContext {
+        channel: "telegram".to_string(),
+        chat_id: Some("ops-room".to_string()),
+        account_id: Some("tg-primary".to_string()),
+        use_canonical_session: false,
+        ..Default::default()
+    };
+    kernel
+        .settle_unconsumed_completions(
+            agent,
+            session,
+            &Arc::new(tokio::sync::Mutex::new(rx_repeat)),
+            Some(&sender_ctx),
+        )
+        .await;
+    // The drain publishes from its own task; give it the window.
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+
+    release.add_permits(1);
+    assert!(completer.await.expect("the completing task"));
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+    let got = sent.lock().unwrap().clone();
+    assert_eq!(
+        got.len(),
+        1,
+        "the marker must be published exactly once even when the turn ends \
+         mid-send: {got:?}"
+    );
+
+    kernel.shutdown();
+}
+
+/// A publication that fails does not swallow the completion: the wake-idle turn runs instead.
+///
+/// The drain cannot pick it up — it consumes the mark, and it runs at most once per turn — so without this fallback the result would reach nobody: the human gets no marker, and no turn is ever woken to produce an answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_publication_falls_back_to_a_wake_idle_turn() {
+    use librefang_channels::types::ChannelMessage;
+    use librefang_types::config::SidecarChannelConfig;
+    use librefang_types::task::{TaskKind, TaskStatus};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    struct FailingAdapter {
+        attempts: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl ChannelAdapter for FailingAdapter {
+        fn name(&self) -> &str {
+            "tg-primary"
+        }
+
+        fn channel_type(&self) -> ChannelType {
+            ChannelType::Custom("telegram".to_string())
+        }
+
+        fn account_id(&self) -> Option<&str> {
+            Some("tg-primary")
+        }
+
+        async fn start(
+            &self,
+        ) -> Result<
+            Pin<Box<dyn futures::Stream<Item = ChannelMessage> + Send>>,
+            Box<dyn std::error::Error + Send + Sync>,
+        > {
+            Ok(Box::pin(stream::empty()))
+        }
+
+        async fn send(
+            &self,
+            _user: &ChannelUser,
+            _content: ChannelContent,
+        ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            Err("transport is down".into())
+        }
+
+        async fn stop(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            Ok(())
+        }
+    }
+
+    let backend = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "message": {"content": "answer from the wake-idle turn"},
+                    "done": true,
+                    "done_reason": "stop",
+                })
+            ),
+            "application/json",
+        ))
+        .mount(&backend)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-failed-publish");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "failing-agent",
+                "default_conversation": "ops-room",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let adapter = Arc::new(FailingAdapter {
+        attempts: attempts.clone(),
+    });
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), adapter.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), adapter);
+
+    let mut manifest = test_manifest("failing-agent", "failing", vec![]);
+    manifest.model.provider = "ollama".to_string();
+    manifest.model.model = "llama3.2".to_string();
+    manifest.model.base_url = Some(backend.uri());
+    let agent = kernel.spawn_agent(manifest).expect("spawn agent");
+
+    // A live receiver selects the mid-turn branch, whose publication this test breaks.
+    let session = SessionId::new();
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    kernel.injection_senders_ref().insert((agent, session), tx);
+    let task = kernel.register_async_task(
+        agent,
+        session,
+        TaskKind::Delegation {
+            agent_id: agent,
+            prompt_hash: "failed-publish".to_string(),
+        },
+        None,
+    );
+    let delivered = kernel
+        .complete_async_task(
+            task.id,
+            TaskStatus::Completed(serde_json::json!({"result": "late"})),
+        )
+        .await
+        .expect("complete async task");
+    assert!(delivered, "the completion itself is still delivered");
+
+    // The publication was attempted and failed; the wake-idle turn is the fallback.
+    let answered = |kernel: &Arc<LibreFangKernel>| {
+        kernel
+            .memory
+            .substrate
+            .get_session(session)
+            .ok()
+            .flatten()
+            .is_some_and(|s| {
+                s.messages.iter().any(|m| {
+                    m.content
+                        .text_content()
+                        .contains("answer from the wake-idle turn")
+                })
+            })
+    };
+    let mut waited = 0;
+    while !answered(&kernel) && waited < 100 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
+    assert!(
+        attempts.load(Ordering::SeqCst) >= 1,
+        "the publication must have been attempted"
+    );
+    assert!(
+        answered(&kernel),
+        "a failed publication must wake the agent, or the completion reaches nobody"
+    );
+
+    // The channel has to be gone before the kernel shuts down; the wake-idle turn
+    // above is fire-and-forget by design.
+    kernel.teardown_injection_channel(agent, session);
+    kernel.shutdown();
+}
+
+/// A completion with no configured conversation leaves no mark behind.
+///
+/// The mark is dropped before the destination is even looked up, so the branch that cannot publish has to put it back — otherwise a `default_conversation` appearing later in the same turn would be suppressed by a mark nobody will ever publish from.
+/// The assertion is on the mark itself because the behaviour is barely observable: with no destination, neither this branch nor the drain has anywhere to send.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_completion_with_no_configured_conversation_leaves_no_mark_behind() {
+    use librefang_types::config::SidecarChannelConfig;
+    use librefang_types::task::{TaskKind, TaskStatus};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-no-conversation-mark");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    // No `default_conversation`: this is the branch that has nowhere to publish.
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "no-destination-agent",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let primary = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-primary",
+        "telegram",
+    ));
+    let primary_sent = primary.sent.clone();
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), primary.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), primary);
+
+    let agent = kernel
+        .spawn_agent(test_manifest(
+            "no-destination-agent",
+            "no destination",
+            vec![],
+        ))
+        .expect("spawn agent");
+
+    // A live receiver selects the mid-turn branch; `chat_id: None` sends it to the
+    // configured-conversation path, which has nothing to configure.
+    let session = SessionId::new();
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    kernel.injection_senders_ref().insert((agent, session), tx);
+    let task = kernel.register_async_task(
+        agent,
+        session,
+        TaskKind::Delegation {
+            agent_id: agent,
+            prompt_hash: "no-conversation".to_string(),
+        },
+        None,
+    );
+    let delivered = kernel
+        .complete_async_task(
+            task.id,
+            TaskStatus::Completed(serde_json::json!({"result": "nowhere"})),
+        )
+        .await
+        .expect("complete async task");
+    assert!(delivered);
+
+    assert!(
+        primary_sent.lock().unwrap().is_empty(),
+        "there is no address, so nothing may be sent: {:?}",
+        primary_sent.lock().unwrap()
+    );
+    assert!(
+        !kernel.events.take_completion_published(&task.id),
+        "the mark must be put back when the branch has nowhere to publish"
+    );
+
+    kernel.teardown_injection_channel(agent, session);
+    kernel.shutdown();
+}
+
+/// A conversation whose owner is mid-turn is waited out, not skipped.
+///
+/// Since #8870 the shared recorder takes the owner's locks with `try_lock_owned` and answers `Busy` when a turn is running — which on the mid-turn path is the normal state, since `injected == true` means the publishing turn is alive.
+/// The wait lives in `record_publication_within`: it takes the same locks in the same order, registers them as held, and the recorder's re-entry guard then writes under them instead of finding them busy.
+/// Both halves are pinned here — the recorder really does answer `Busy` to a caller that does not wait, and the waiting path still ends in one record once the turn lets go.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_conversation_is_waited_out_rather_than_skipped() {
+    use crate::kernel::handles::RecordingOutcome;
+    use librefang_types::config::SidecarChannelConfig;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("librefang-busy-owner");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        sidecar_channels: vec![
+            serde_json::from_value::<SidecarChannelConfig>(serde_json::json!({
+                "name": "tg-primary",
+                "command": "python3",
+                "channel_type": "telegram",
+                "agent": "busy-agent",
+                "default_conversation": "ops-room",
+            }))
+            .expect("sidecar config"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel boots"));
+    kernel.set_self_handle();
+
+    let primary = Arc::new(RecordingChannelAdapter::named_instance(
+        "tg-primary",
+        "telegram",
+    ));
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary".to_string(), primary.clone());
+    kernel
+        .mesh
+        .channel_adapters
+        .insert("tg-primary:tg-primary".to_string(), primary);
+
+    let agent = kernel
+        .spawn_agent(test_manifest("busy-agent", "busy", vec![]))
+        .expect("spawn agent");
+    let destination = kernel
+        .resolve_forward_destination(agent, "ops-room", Some("tg-primary"))
+        .expect("the agent has a home sidecar");
+    let destination_session = destination.session_id;
+
+    // Stand in for the live turn: it holds the owner's lock until it ends.
+    let owner_lock = kernel
+        .agents
+        .agent_msg_locks
+        .entry(agent)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let held = owner_lock.lock().await;
+
+    // Premise: the shared recorder does not wait, so a caller that does not wait
+    // itself gets `Busy` here.
+    let busy = kernel
+        .record_published_channel_delivery(
+            agent,
+            "premise",
+            "telegram",
+            "ops-room",
+            Some("tg-primary"),
+            "[System] [ASYNC_RESULT] task busy completed",
+        )
+        .await;
+    assert!(
+        matches!(busy, RecordingOutcome::Busy(_)),
+        "a turn is holding the owner, so the recorder must answer Busy; got {busy:?}"
+    );
+
+    let record = tokio::spawn({
+        let kernel = kernel.clone();
+        async move {
+            kernel
+                .record_publication_within(
+                    std::time::Duration::from_secs(10),
+                    agent,
+                    &destination,
+                    agent,
+                    "[System] [ASYNC_RESULT] task busy completed",
+                    "test",
+                )
+                .await
+        }
+    });
+
+    // While the turn still runs, the waiting record has written nothing.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(
+        kernel
+            .memory
+            .substrate
+            .get_session(destination_session)
+            .expect("substrate read")
+            .is_none(),
+        "nothing may be recorded while the turn holds the owner's lock"
+    );
+
+    drop(held);
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), record)
+        .await
+        .expect("the record must finish once the lock is released")
+        .expect("the record task must not panic");
+    assert!(
+        matches!(outcome, Some(RecordingOutcome::Recorded(_))),
+        "the wait must end in a record rather than Busy, got {outcome:?}"
+    );
+    let recorded = kernel
+        .memory
+        .substrate
+        .get_session(destination_session)
+        .expect("substrate read")
+        .expect("the record must be in the conversation session");
+    assert_eq!(
+        recorded.messages.len(),
+        1,
+        "exactly one record, got {:?}",
+        recorded
+            .messages
+            .iter()
+            .map(|m| m.content.text_content())
+            .collect::<Vec<_>>()
     );
 
     kernel.shutdown();
