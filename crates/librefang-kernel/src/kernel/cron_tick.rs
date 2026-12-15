@@ -1642,7 +1642,7 @@ fn episodic_row_peers(kernel: &LibreFangKernel, needle: &str) -> Vec<Option<Stri
 ///
 /// `Vec<Option<String>>` assertions panic on the unhappy path, and a panic would otherwise drop the `TempDir` underneath a kernel whose background loops are still running — turning an assertion failure into an unrelated I/O panic.
 #[cfg(test)]
-struct ShutdownOnDrop(Arc<LibreFangKernel>);
+pub(super) struct ShutdownOnDrop(pub(super) Arc<LibreFangKernel>);
 
 #[cfg(test)]
 impl Drop for ShutdownOnDrop {
@@ -1653,7 +1653,10 @@ impl Drop for ShutdownOnDrop {
 
 /// Poll for the episodic row a fired turn writes, since `dispatch_due_jobs` returns before any job's turn finishes.
 #[cfg(test)]
-async fn await_cron_episodic_row(kernel: &LibreFangKernel, needle: &str) -> Vec<Option<String>> {
+pub(super) async fn await_cron_episodic_row(
+    kernel: &LibreFangKernel,
+    needle: &str,
+) -> Vec<Option<String>> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let peers = episodic_row_peers(kernel, needle);
@@ -1669,7 +1672,7 @@ async fn await_cron_episodic_row(kernel: &LibreFangKernel, needle: &str) -> Vec<
 }
 
 #[cfg(test)]
-mod peer_owner_tests {
+pub(super) mod peer_owner_tests {
     //! #8711: a cron job that declares its owner must write memory that owner can recall, and one that declares none must keep writing unowned rows.
     //!
     //! The chain under test is `CronJob.peer_id` → `cron_sender_context` → `SenderContext.user_id` → the turn's `sender_user_id` → the episodic row's `peer_id`.
@@ -1686,10 +1689,11 @@ mod peer_owner_tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    const OWNER: &str = "tg-owner-8711";
+    pub(in crate::kernel) const OWNER: &str = "tg-owner-8711";
 
     /// Boot a kernel whose agent answers from a mock OpenAI-compatible backend, so a cron fire runs the real agent loop and the real episodic write without dialling a provider.
-    async fn kernel_with_agent() -> (Arc<LibreFangKernel>, tempfile::TempDir, AgentId, MockServer) {
+    pub(in crate::kernel) async fn kernel_with_agent(
+    ) -> (Arc<LibreFangKernel>, tempfile::TempDir, AgentId, MockServer) {
         let backend = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/chat/completions"))
@@ -1781,7 +1785,7 @@ mod peer_owner_tests {
         await_cron_episodic_row(kernel, probe).await
     }
 
-    async fn recall_as(
+    pub(in crate::kernel) async fn recall_as(
         kernel: &LibreFangKernel,
         agent_id: AgentId,
         probe: &str,

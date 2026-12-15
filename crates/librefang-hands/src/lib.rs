@@ -510,6 +510,7 @@ fn apply_explicit_autonomous_schedule(value: &toml::Value, manifest: &mut AgentM
     if let Some(autonomous) = manifest.autonomous.as_ref() {
         manifest.schedule = ScheduleMode::Continuous {
             check_interval_secs: autonomous.heartbeat_interval_secs,
+            peer_id: None,
         };
     }
 }
@@ -1282,6 +1283,7 @@ timeout_secs = 45
         match manifest.schedule {
             ScheduleMode::Continuous {
                 check_interval_secs,
+                ..
             } => assert_eq!(
                 check_interval_secs, 900,
                 "an explicitly declared check interval must survive the flat-format \
@@ -1400,6 +1402,7 @@ heartbeat_interval_secs = 900
         match manifest.schedule {
             ScheduleMode::Continuous {
                 check_interval_secs,
+                ..
             } => assert_eq!(
                 check_interval_secs, 900,
                 "an explicit [autonomous] block must schedule the role at its own \
@@ -1460,6 +1463,7 @@ heartbeat_interval_secs = 900
         match manifest.schedule {
             ScheduleMode::Continuous {
                 check_interval_secs,
+                ..
             } => assert_eq!(
                 check_interval_secs, 900,
                 "the nested agent format must resolve an explicit [autonomous] \
@@ -1586,6 +1590,7 @@ heartbeat_interval_secs = 900
             {
                 ScheduleMode::Continuous {
                     check_interval_secs,
+                    ..
                 } => assert_eq!(
                     check_interval_secs, 900,
                     "an explicitly scheduled role must keep its interval across the \

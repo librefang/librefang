@@ -488,6 +488,7 @@ async fn restore_reconciles_the_background_loop_on_a_schedule_change() {
             id,
             ScheduleMode::Continuous {
                 check_interval_secs: 3600,
+                peer_id: None,
             },
         )
         .expect("continuous schedule");

@@ -744,14 +744,41 @@ pub enum ScheduleMode {
     ///
     /// `cron` is either a fixed interval (`"every 30s"`, `"every 5m"`, `"every 2h"`, `"every 1d"`) or a 5/6-field cron expression whose fire times are evaluated in UTC, e.g. `"0 9 * * *"` for daily at 09:00 UTC (#8532).
     /// A 5/6-field expression that does not parse or never fires leaves the loop unstarted with a `WARN`; use a cron job (`cron_create`) when a timezone is needed.
-    Periodic { cron: String },
+    Periodic {
+        cron: String,
+        /// Who owns the turns this schedule fires (#8872); see [`ScheduleMode::owner_peer_id`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peer_id: Option<String>,
+    },
     /// Agent monitors conditions and acts when thresholds are met.
     Proactive { conditions: Vec<String> },
     /// Agent runs in a persistent loop.
     Continuous {
         #[serde(default = "default_check_interval")]
         check_interval_secs: u64,
+        /// Who owns the turns this schedule fires (#8872); see [`ScheduleMode::owner_peer_id`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peer_id: Option<String>,
     },
+}
+
+impl ScheduleMode {
+    /// The sender the background loop's self-prompted turns run as, when the manifest names one (#8872).
+    ///
+    /// Memory recall is per sender on a turn that has one, so the episodic rows an autonomous loop writes are recallable only by the identity they were written under.
+    /// Without this field a loop's turns carry no human sender, and nothing they memorize is visible to the person the agent works for when that person talks to it through a channel.
+    /// Setting it — `[schedule.periodic] peer_id = "<platform user id>"`, or the same key under `[schedule.continuous]` — makes the loop's turns run as that sender, the way a cron job created from a chat runs as the person who created it (#5773).
+    ///
+    /// Empty or whitespace-only values are treated as unset.
+    /// `Reactive` and `Proactive` have no loop, so they have no owner to declare.
+    pub fn owner_peer_id(&self) -> Option<&str> {
+        match self {
+            ScheduleMode::Periodic { peer_id, .. } | ScheduleMode::Continuous { peer_id, .. } => {
+                peer_id.as_deref().map(str::trim).filter(|p| !p.is_empty())
+            }
+            ScheduleMode::Reactive | ScheduleMode::Proactive { .. } => None,
+        }
+    }
 }
 
 fn default_check_interval() -> u64 {
@@ -2607,8 +2634,39 @@ mod tests {
         .expect_err("an unknown key inside a schedule variant must be rejected");
         assert!(
             err.to_string()
-                .contains("unexpected keys in table: zz, available keys: cron"),
+                .contains("unexpected keys in table: zz, available keys: cron, peer_id"),
             "unexpected message: {err}"
+        );
+    }
+
+    /// #8872: a loop schedule may name the sender its turns run as; the key is optional, blank means unset, and an absent one is not written back.
+    #[test]
+    fn schedule_owner_peer_id_parses_and_round_trips() {
+        let m: AgentManifest = toml::from_str(
+            "name = \"x\"\n\n[schedule.periodic]\ncron = \"0 9 * * *\"\npeer_id = \"tg-42\"\n",
+        )
+        .unwrap();
+        assert_eq!(m.schedule.owner_peer_id(), Some("tg-42"));
+        let back: AgentManifest = toml::from_str(&toml::to_string_pretty(&m).unwrap()).unwrap();
+        assert_eq!(back.schedule, m.schedule);
+
+        let m: AgentManifest = toml::from_str(
+            "name = \"x\"\n\n[schedule.continuous]\ncheck_interval_secs = 60\npeer_id = \"  \"\n",
+        )
+        .unwrap();
+        assert_eq!(m.schedule.owner_peer_id(), None, "blank is unset");
+
+        let m: AgentManifest =
+            toml::from_str("name = \"x\"\n\n[schedule.continuous]\ncheck_interval_secs = 60\n")
+                .unwrap();
+        assert_eq!(m.schedule.owner_peer_id(), None);
+        assert!(
+            !toml::to_string_pretty(&m).unwrap().contains("peer_id"),
+            "an undeclared owner must not be written into agent.toml"
+        );
+        assert_eq!(
+            ScheduleMode::Proactive { conditions: vec![] }.owner_peer_id(),
+            None
         );
     }
 
