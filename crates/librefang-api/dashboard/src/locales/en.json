@@ -758,6 +758,7 @@
       "reconcile_orphans": "Orphaned triggers",
       "proactive_memory_min_similarity": "Minimum similarity",
       "proactive_memory_allow_self_consolidation": "Allow self-consolidation",
+      "proactive_memory_recall_unowned_memories": "Recall unowned memories",
       "rl_export": "RL export",
       "auto_dream_min_hours": "Idle hours before dreaming",
       "auto_dream_min_sessions": "Sessions before dreaming",

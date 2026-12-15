@@ -2249,6 +2249,7 @@ describe("proactive_memory overrides", () => {
       session_scoped_recall: "false",
       min_similarity: "0.7",
       allow_self_consolidation: "true",
+      recall_unowned_memories: "true",
     };
 
     const parsed = parseManifestToml(serializeManifestForm(form));

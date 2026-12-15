@@ -63,6 +63,14 @@ const RRF_K: f32 = 60.0;
 /// SQLite has to parse into thousands of OR-ed phrases.
 const MAX_FTS_TERMS: usize = 32;
 
+/// Decides, per agent, whether a peer-scoped recall also admits rows that have no owner (#8711).
+///
+/// Installed by the kernel, which answers from the agent's live manifest (`[proactive_memory] recall_unowned_memories`), so a manifest edit takes effect on the next recall without the store having to be told.
+pub type UnownedRecallPolicy = Arc<dyn Fn(AgentId) -> bool + Send + Sync>;
+
+/// Shared slot for the [`UnownedRecallPolicy`], so every clone of a store, and every store built over the same substrate, consults the same policy.
+pub(crate) type UnownedRecallPolicySlot = Arc<RwLock<Option<UnownedRecallPolicy>>>;
+
 /// Semantic store backed by SQLite with optional vector search.
 ///
 /// When a [`VectorStore`] backend is provided, vector similarity search in
@@ -87,6 +95,11 @@ pub struct SemanticStore {
     /// test store, and any deployment with no embedding driver. In that state
     /// nothing is stamped and nothing is treated as stale.
     active_embedding_model: Arc<RwLock<Option<Arc<str>>>>,
+    /// Which agents' peer-scoped recalls also admit unowned rows (#8711).
+    ///
+    /// Shared through an `Arc` for the same reason as `active_embedding_model`: the kernel installs the policy after the substrate is behind an `Arc`, and `ProactiveMemoryStore` builds a store of its own over the same pool that must see it too.
+    /// Empty means strict per-peer recall for everyone, which is the default.
+    unowned_recall_policy: UnownedRecallPolicySlot,
 }
 
 /// Census key used for rows whose `embedding` predates the `embedding_model`
@@ -103,6 +116,7 @@ impl SemanticStore {
             pool,
             vector_store: None,
             active_embedding_model: Arc::new(RwLock::new(None)),
+            unowned_recall_policy: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -115,6 +129,7 @@ impl SemanticStore {
             pool,
             vector_store: Some(vector_store),
             active_embedding_model: Arc::new(RwLock::new(None)),
+            unowned_recall_policy: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -142,6 +157,48 @@ impl SemanticStore {
             // unrelated panic permanently disables embedding provenance.
             Err(poisoned) => *poisoned.into_inner() = value,
         }
+    }
+
+    /// Install the policy that decides which agents' peer-scoped recalls also return unowned rows (#8711).
+    ///
+    /// `None` restores strict per-peer recall for every agent.
+    pub fn set_unowned_recall_policy(&self, policy: Option<UnownedRecallPolicy>) {
+        match self.unowned_recall_policy.write() {
+            Ok(mut guard) => *guard = policy,
+            Err(poisoned) => *poisoned.into_inner() = policy,
+        }
+    }
+
+    /// The shared policy slot, so a store built separately over the same substrate can consult the same policy.
+    pub(crate) fn unowned_recall_policy_slot(&self) -> UnownedRecallPolicySlot {
+        Arc::clone(&self.unowned_recall_policy)
+    }
+
+    /// Replace this store's policy slot with a shared one (see [`Self::unowned_recall_policy_slot`]).
+    pub(crate) fn with_unowned_recall_policy_slot(mut self, slot: UnownedRecallPolicySlot) -> Self {
+        self.unowned_recall_policy = slot;
+        self
+    }
+
+    /// Turn on [`MemoryFilter::include_unowned`] for a peer-scoped filter when the installed policy says the filtered agent wants it (#8711).
+    ///
+    /// A filter that already asks for it, has no peer, or names no agent is returned unchanged: without a peer every row is visible already, and without an agent there is no manifest to consult.
+    fn apply_unowned_recall_policy(&self, filter: Option<MemoryFilter>) -> Option<MemoryFilter> {
+        let mut f = filter?;
+        if f.include_unowned || f.peer_id.is_none() {
+            return Some(f);
+        }
+        let Some(agent_id) = f.agent_id else {
+            return Some(f);
+        };
+        let policy = match self.unowned_recall_policy.read() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        if policy.is_some_and(|p| p(agent_id)) {
+            f.include_unowned = true;
+        }
+        Some(f)
     }
 
     /// The embedding model identity stamped onto new vectors, if the daemon
@@ -393,6 +450,7 @@ impl SemanticStore {
         track_access: bool,
         allow_fts: bool,
     ) -> LibreFangResult<Vec<MemoryFragment>> {
+        let filter = self.apply_unowned_recall_policy(filter);
         // ── Delegate to external vector store when available ──────────
         if let (Some(vs), Some(qe)) = (&self.vector_store, query_embedding) {
             return self.recall_via_vector_store(
@@ -580,7 +638,11 @@ impl SemanticStore {
                 }
             }
             if let Some(ref pid) = f.peer_id {
-                sql.push_str(&format!(" AND peer_id = ?{param_idx}"));
+                if f.include_unowned {
+                    sql.push_str(&format!(" AND (peer_id = ?{param_idx} OR peer_id IS NULL)"));
+                } else {
+                    sql.push_str(&format!(" AND peer_id = ?{param_idx}"));
+                }
                 params.push(Box::new(pid.clone()));
                 param_idx += 1;
             }
@@ -977,6 +1039,7 @@ impl SemanticStore {
             &ordered_ids,
             false,
             filter.as_ref().and_then(|f| f.peer_id.as_deref()),
+            filter.as_ref().is_some_and(|f| f.include_unowned),
         )?;
         let mut fragments: Vec<MemoryFragment> = Vec::with_capacity(ordered_ids.len());
         for mem_id in &ordered_ids {
@@ -1051,6 +1114,7 @@ impl SemanticStore {
         ids: &[MemoryId],
         include_deleted: bool,
         peer_id: Option<&str>,
+        include_unowned: bool,
     ) -> LibreFangResult<HashMap<MemoryId, MemoryFragment>> {
         if ids.is_empty() {
             return Ok(HashMap::new());
@@ -1065,11 +1129,11 @@ impl SemanticStore {
         // untrusted vector backend returning another peer's id never hydrates
         // (MemoryFragment does not carry peer_id, so this cannot be re-checked
         // after hydration — it must be a query-time predicate). Mirrors the
-        // `peer_id = ?` clause in `recall_impl`.
-        let peer_clause = if peer_id.is_some() {
-            " AND peer_id = ?"
-        } else {
-            ""
+        // `peer_id = ?` clause in `recall_impl`, including its #8711 widening to unowned rows.
+        let peer_clause = match (peer_id.is_some(), include_unowned) {
+            (true, true) => " AND (peer_id = ? OR peer_id IS NULL)",
+            (true, false) => " AND peer_id = ?",
+            (false, _) => "",
         };
         let placeholders = std::iter::repeat_n("?", ids.len())
             .collect::<Vec<_>>()
@@ -1897,7 +1961,14 @@ fn fts_candidate_ids(
         }
         if let Some(ref pid) = f.peer_id {
             params.push(Box::new(pid.clone()));
-            exists.push_str(&format!(" AND m.peer_id = ?{}", params.len()));
+            if f.include_unowned {
+                exists.push_str(&format!(
+                    " AND (m.peer_id = ?{} OR m.peer_id IS NULL)",
+                    params.len()
+                ));
+            } else {
+                exists.push_str(&format!(" AND m.peer_id = ?{}", params.len()));
+            }
         }
     }
     exists.push(')');
@@ -3429,6 +3500,152 @@ mod tests {
         let results = store.recall("coffee", 10, Some(f)).unwrap();
         assert_eq!(results.len(), 1);
         assert!(results[0].content.starts_with("Bob"));
+    }
+
+    /// Seed one agent with a row for peer A, a row for peer B and an unowned row, all mentioning "coffee" and all carrying the same vector.
+    fn seed_owned_and_unowned(store: &SemanticStore, agent_id: AgentId) -> [MemoryId; 3] {
+        let embedding = [0.1_f32, 0.2, 0.3];
+        let mut ids = Vec::new();
+        for (content, peer) in [
+            ("Alice likes dark roast coffee", Some("user-A")),
+            ("Bob likes dark roast coffee", Some("user-B")),
+            ("Unowned note: the team coffee order is Friday", None),
+        ] {
+            ids.push(
+                store
+                    .remember_with_embedding_and_peer(
+                        agent_id,
+                        content,
+                        MemorySource::Conversation,
+                        "episodic",
+                        HashMap::new(),
+                        Some(&embedding),
+                        None,
+                        None,
+                        Default::default(),
+                        peer,
+                    )
+                    .unwrap(),
+            );
+        }
+        [ids[0], ids[1], ids[2]]
+    }
+
+    fn contents(results: &[MemoryFragment]) -> Vec<&str> {
+        let mut out: Vec<&str> = results.iter().map(|r| r.content.as_str()).collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// #8711: a peer-scoped recall is strict by default — an unowned row is invisible to a sender, on the FTS, LIKE and cosine paths alike.
+    #[test]
+    fn peer_scoped_recall_hides_unowned_rows_by_default() {
+        let store = setup();
+        let agent_id = AgentId::new();
+        seed_owned_and_unowned(&store, agent_id);
+        let mut f = MemoryFilter::agent(agent_id);
+        f.peer_id = Some("user-A".into());
+
+        let fts = store.recall("coffee", 10, Some(f.clone())).unwrap();
+        assert_eq!(contents(&fts), vec!["Alice likes dark roast coffee"]);
+        let like = store.recall("offee", 10, Some(f.clone())).unwrap();
+        assert_eq!(contents(&like), vec!["Alice likes dark roast coffee"]);
+        let cosine = store
+            .recall_with_embedding("", 10, Some(f), Some(&[0.1, 0.2, 0.3]))
+            .unwrap();
+        assert_eq!(contents(&cosine), vec!["Alice likes dark roast coffee"]);
+    }
+
+    /// #8711: `include_unowned` widens a peer-scoped recall to the unowned rows and nothing else — another sender's row stays hidden on every path.
+    #[test]
+    fn include_unowned_admits_unowned_rows_but_not_other_peers() {
+        let store = setup();
+        let agent_id = AgentId::new();
+        seed_owned_and_unowned(&store, agent_id);
+        let mut f = MemoryFilter::agent(agent_id);
+        f.peer_id = Some("user-A".into());
+        f.include_unowned = true;
+        let want = vec![
+            "Alice likes dark roast coffee",
+            "Unowned note: the team coffee order is Friday",
+        ];
+
+        let fts = store.recall("coffee", 10, Some(f.clone())).unwrap();
+        assert_eq!(contents(&fts), want, "FTS path");
+        let like = store.recall("offee", 10, Some(f.clone())).unwrap();
+        assert_eq!(contents(&like), want, "LIKE path");
+        let cosine = store
+            .recall_with_embedding("", 10, Some(f), Some(&[0.1, 0.2, 0.3]))
+            .unwrap();
+        assert_eq!(contents(&cosine), want, "cosine path");
+    }
+
+    /// #8711: the store applies the installed policy per agent, so one agent's opt-in never widens another agent's recall, and clearing the policy restores strict recall.
+    #[test]
+    fn unowned_recall_policy_applies_only_to_the_agents_it_names() {
+        let store = setup();
+        let lenient = AgentId::new();
+        let strict = AgentId::new();
+        seed_owned_and_unowned(&store, lenient);
+        seed_owned_and_unowned(&store, strict);
+        store.set_unowned_recall_policy(Some(Arc::new(move |id| id == lenient)));
+
+        let recall_as_a = |agent: AgentId| {
+            let mut f = MemoryFilter::agent(agent);
+            f.peer_id = Some("user-A".into());
+            store.recall("coffee", 10, Some(f)).unwrap()
+        };
+        assert_eq!(
+            contents(&recall_as_a(lenient)),
+            vec![
+                "Alice likes dark roast coffee",
+                "Unowned note: the team coffee order is Friday",
+            ]
+        );
+        assert_eq!(
+            contents(&recall_as_a(strict)),
+            vec!["Alice likes dark roast coffee"]
+        );
+
+        // A clone shares the slot, as `MemorySubstrate` and the proactive store do.
+        let clone = store.clone();
+        store.set_unowned_recall_policy(None);
+        let mut f = MemoryFilter::agent(lenient);
+        f.peer_id = Some("user-A".into());
+        assert_eq!(
+            contents(&clone.recall("coffee", 10, Some(f)).unwrap()),
+            vec!["Alice likes dark roast coffee"]
+        );
+    }
+
+    /// #8711: the external vector-store path hydrates through `get_by_ids_batch`, which must apply the same widening, and only that widening.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn vector_store_hydration_honours_include_unowned() {
+        let mut store = setup();
+        let agent_id = AgentId::new();
+        let ids = seed_owned_and_unowned(&store, agent_id);
+        store.set_vector_store(Arc::new(LeakyVectorStore {
+            ids: ids.iter().map(|id| id.0.to_string()).collect(),
+        }));
+        let mut f = MemoryFilter::agent(agent_id);
+        f.peer_id = Some("user-A".into());
+
+        let strict = store
+            .recall_with_embedding("", 10, Some(f.clone()), Some(&[0.1, 0.2, 0.3]))
+            .unwrap();
+        assert_eq!(contents(&strict), vec!["Alice likes dark roast coffee"]);
+
+        f.include_unowned = true;
+        let lenient = store
+            .recall_with_embedding("", 10, Some(f), Some(&[0.1, 0.2, 0.3]))
+            .unwrap();
+        assert_eq!(
+            contents(&lenient),
+            vec![
+                "Alice likes dark roast coffee",
+                "Unowned note: the team coffee order is Friday",
+            ]
+        );
     }
 
     /// A VectorStore backend that ignores the MemoryFilter it is handed and

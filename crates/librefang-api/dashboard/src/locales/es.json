@@ -756,6 +756,7 @@
       "reconcile_orphans": "Activadores huérfanos",
       "proactive_memory_min_similarity": "Similitud mínima",
       "proactive_memory_allow_self_consolidation": "Permitir autoconsolidación",
+      "proactive_memory_recall_unowned_memories": "Recordar memorias sin propietario",
       "rl_export": "Exportación de RL",
       "auto_dream_min_hours": "Horas de inactividad antes del sueño",
       "auto_dream_min_sessions": "Sesiones antes del sueño",
