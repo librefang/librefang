@@ -267,7 +267,8 @@ export function formToPayload(form: ServerFormState): McpServerConfigured {
   if (headers.length > 0) {
     result.headers = headers;
   }
-  const oauth = formOauthToPayload(form);
+  // The OAuth inputs render only for `sse` / `http`, so serialize only what the form shows: for `stdio` the key is left out and the server keeps whatever block it stored ("absent = unchanged").
+  const oauth = form.transportType === "stdio" ? undefined : formOauthToPayload(form);
   if (oauth !== undefined) {
     result.oauth = oauth;
   }

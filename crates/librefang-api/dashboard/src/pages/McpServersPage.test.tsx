@@ -133,6 +133,19 @@ describe("McpServersPage helpers", () => {
       };
       expect(formToPayload(form).oauth).toBeNull();
     });
+
+    it("leaves oauth out for a stdio server, whose form shows no OAuth fields", () => {
+      // Typed while `http` was selected, then switched to `stdio` before saving.
+      const switched = {
+        ...configuredToForm(base),
+        oauthAuthUrl: "https://example.invalid/authorize",
+        transportType: "stdio" as const,
+      };
+      expect("oauth" in formToPayload(switched)).toBe(false);
+      // A stored block on a stdio server is neither re-sent nor cleared.
+      const stored = { ...configuredToForm({ ...base, oauth }), transportType: "stdio" as const };
+      expect("oauth" in formToPayload(stored)).toBe(false);
+    });
   });
 
   it("uses one server identity contract for empty ids", () => {
