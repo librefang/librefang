@@ -82,6 +82,7 @@ export { default as Library } from "lucide-react/dist/esm/icons/library.mjs";
 export { default as Link2 } from "lucide-react/dist/esm/icons/link-2.mjs";
 export { default as List } from "lucide-react/dist/esm/icons/list.mjs";
 export { default as ListChecks } from "lucide-react/dist/esm/icons/list-checks.mjs";
+export { default as ListOrdered } from "lucide-react/dist/esm/icons/list-ordered.mjs";
 export { default as Loader2 } from "lucide-react/dist/esm/icons/loader-circle.mjs";
 export { default as Lock } from "lucide-react/dist/esm/icons/lock.mjs";
 export { default as LogIn } from "lucide-react/dist/esm/icons/log-in.mjs";

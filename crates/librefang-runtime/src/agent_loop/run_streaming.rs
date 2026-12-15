@@ -145,6 +145,7 @@ async fn run_agent_loop_streaming_inner(
     if !driver.is_configured() {
         info!(agent = %manifest.name, "Skipping streaming agent loop — no LLM provider configured");
         return Ok(AgentLoopResult {
+            queued: None,
             hit_iteration_cap: false,
             truncated_by_continuation: false,
             silent: true,
@@ -596,6 +597,7 @@ async fn run_agent_loop_streaming_inner(
             );
             // Same accumulated state as the non-streaming interrupt: the kernel settles quota and records cost from `total_usage`.
             return Ok(AgentLoopResult {
+                queued: None,
                 hit_iteration_cap: false,
                 truncated_by_continuation: false,
                 silent: true,
@@ -1879,6 +1881,7 @@ async fn run_agent_loop_streaming_inner(
                     fire_hook_best_effort(hooks, &ctx);
                     signal_response_complete(&stream_tx).await;
                     return Ok(AgentLoopResult {
+                        queued: None,
                         hit_iteration_cap: false,
                         truncated_by_continuation: true,
                         response: text,
@@ -2070,6 +2073,7 @@ async fn run_agent_loop_streaming_inner(
     }
 
     Ok(AgentLoopResult {
+        queued: None,
         response: text,
         total_usage,
         iterations: max_iterations,

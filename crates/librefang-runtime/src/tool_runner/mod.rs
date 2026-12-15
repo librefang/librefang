@@ -106,10 +106,8 @@ use self::skill::{
 pub(crate) use self::spill::resolve_spill_config;
 use self::spill::spill_or_passthrough;
 use self::system::{tool_location_get, tool_system_time};
-use self::taint::{
-    check_taint_net_fetch, check_taint_outbound_header, check_taint_outbound_text,
-    check_taint_shell_exec,
-};
+use self::taint::{check_taint_net_fetch, check_taint_shell_exec, egress_fields};
+pub(crate) use self::taint::{EgressGate, EgressOutcome};
 use self::task::{
     tool_task_claim, tool_task_complete, tool_task_list, tool_task_post, tool_task_status,
 };

@@ -4,7 +4,7 @@ The proactive memory store is keyed by **agent**, not by conversation.
 One row in `memories` belongs to `agent_id`, and every turn that agent takes is a candidate reader.
 That is the right shape for a personal assistant and the wrong shape for anything serving more than one person, which is how #7605 was reported: a pre-sales agent on a public website auto-memorized one visitor's customer code and auto-retrieved it into the next visitor's turn, even though the two turns were addressed to different `session_id`s and their message histories never touched.
 
-Three filters now decide whether a memory reaches a prompt.
+Four filters now decide whether a memory reaches a prompt.
 They are independent, they are checked in different places, and none of them subsumes another.
 
 ## 1. Does the agent have the capability at all
@@ -85,3 +85,27 @@ The isolation applies from the first turn after the upgrade onwards; an operator
 `GET /api/memory/config` reports the live value under `proactive_memory.session_scoped_recall`, and `PATCH /api/memory/config` writes it into the `[proactive_memory]` table of `config.toml` and hot-reloads it like every other key on that endpoint.
 The dashboard's memory settings drawer exposes it as a switch beside Auto Memorize and Auto Retrieve.
 Both surfaces move the deployment-wide default only; the per-agent override stays in `agent.toml`, because `KernelConfig` has no `agents` table and an `[agents.<name>]` block in `config.toml` would parse and then never reach a manifest (#5476).
+
+## 4. Which sender owns it
+
+The oldest of the four, and the only one applied in SQL rather than after the fetch: every `memories` row carries a `peer_id` column, and a recall on a turn with a sender identity (`sender_user_id`, set for channel messages and for cron jobs that record their creator) adds `peer_id = ?` to the query.
+Each person talking to a shared agent therefore sees only the rows written on their behalf.
+
+A row whose `peer_id` is `NULL` has no owner.
+Writers produce one whenever the turn carries no sender: REST and dashboard calls without `sender_id`, the MCP bridge, imports, and every episodic row written before #5647 started passing the sender through.
+Under strict equality such a row is visible to a turn without a sender and invisible to every turn with one, which is how #8711 was reported: the same agent recalled a fact from the dashboard and could not find it from Telegram.
+
+That default stays, because on an agent shared by several people an unowned row may have been written on anyone's behalf.
+An agent that serves one person through several surfaces opts out in its own manifest:
+
+```toml
+# {workspace}/agent.toml — NOT config.toml (#5476)
+[proactive_memory]
+recall_unowned_memories = true
+```
+
+The recall then reads `(peer_id = ? OR peer_id IS NULL)`; rows owned by a different sender stay hidden.
+`MemoryFilter::include_unowned` carries the widening, and `SemanticStore` sets it on every peer-scoped filter for an agent whose live manifest opts in, through the `UnownedRecallPolicy` the kernel installs in `set_self_handle`.
+Applying it in the store rather than at each call site is what makes it cover every reader at once: the substrate recall and the context engine in `setup_recalled_memories`, `auto_retrieve` (whose `ProactiveMemoryStore` shares the substrate's policy slot), the dedup candidate set in `add_with_decision`, and the external vector-store hydration in `get_by_ids_batch`.
+The policy reads the registry on each recall, so a manifest update takes effect on the next turn without a respawn.
+There is no `config.toml` counterpart, for the same reason `allow_self_consolidation` has none: a deployment-wide switch would widen recall on multi-user agents nobody re-examined.

@@ -181,6 +181,7 @@ export interface ManifestFormState {
     session_scoped_recall: "" | "true" | "false";
     min_similarity: string;
     allow_self_consolidation: "" | "true" | "false";
+    recall_unowned_memories: "" | "true" | "false";
   };
   // Idle thresholds before an agent may dream. `Option<f64>` / `Option<u32>`,
   // so `""` inherits and a number overrides.
@@ -848,6 +849,7 @@ export const emptyManifestForm = (): ManifestFormState => ({
     session_scoped_recall: "",
     min_similarity: "",
     allow_self_consolidation: "",
+    recall_unowned_memories: "",
   },
   auto_dream_min_hours: "",
   auto_dream_min_sessions: "",
@@ -1256,6 +1258,7 @@ const FORM_PROACTIVE_MEMORY_KEYS = new Set([
   "session_scoped_recall",
   "min_similarity",
   "allow_self_consolidation",
+  "recall_unowned_memories",
 ]);
 
 const FORM_AUTONOMOUS_KEYS = new Set([
@@ -2095,6 +2098,7 @@ export const serializeManifestForm = (
     writeTriStateBool(body, "session_scoped_recall", pm.session_scoped_recall);
     writeNumberScalar(body, "min_similarity", parseFloatish(pm.min_similarity));
     writeTriStateBool(body, "allow_self_consolidation", pm.allow_self_consolidation);
+    writeTriStateBool(body, "recall_unowned_memories", pm.recall_unowned_memories);
     // Emitted when it says something: an all-inherit table with nothing
     // preserved would be a `[proactive_memory]` header that overrides nothing,
     // which reads as a configured section and is not one.
@@ -3327,10 +3331,10 @@ export const parseManifestToml = (toml: string): ParseResult | ParseError => {
   // underlying reason: forward compatibility. The daemon rejects an unknown
   // key anywhere inside schedule today — measured against the parse the PATCH
   // runs, `toml::from_str::<AgentManifest>`: a key inside the variant comes
-  // back as `unexpected keys in table: zz, available keys: cron` — so a
-  // preserved key is never a field it was reading — what preservation buys
-  // is a field a future
-  // manifest carries surviving an old editor's save. The `[schedule]` root is
+  // back as `unexpected keys in table: zz, available keys: cron, peer_id` —
+  // so what preservation buys is a field the daemon reads but the form does
+  // not render surviving the save: today that is `peer_id`, the owner a
+  // periodic or continuous loop runs as (#8872). The `[schedule]` root is
   // the one level with nothing to preserve: `ScheduleMode` is an
   // externally-tagged enum, so even a sibling key beside the variant is a
   // document the daemon rejects outright.
@@ -3642,6 +3646,9 @@ export const parseManifestToml = (toml: string): ParseResult | ParseError => {
     form.proactive_memory.min_similarity = asNumberString(pm.min_similarity);
     form.proactive_memory.allow_self_consolidation = asTriStateBool(
       pm.allow_self_consolidation,
+    );
+    form.proactive_memory.recall_unowned_memories = asTriStateBool(
+      pm.recall_unowned_memories,
     );
     extras.proactive_memory = stripKnown(pm, FORM_PROACTIVE_MEMORY_KEYS);
   }

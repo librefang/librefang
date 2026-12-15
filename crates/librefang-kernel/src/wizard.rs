@@ -120,7 +120,10 @@ impl SetupWizard {
         // Build schedule
         let schedule = if intent.scheduled {
             if let Some(ref cron) = intent.schedule {
-                ScheduleMode::Periodic { cron: cron.clone() }
+                ScheduleMode::Periodic {
+                    cron: cron.clone(),
+                    peer_id: None,
+                }
             } else {
                 ScheduleMode::default()
             }
@@ -358,7 +361,7 @@ mod tests {
         let plan = SetupWizard::build_plan(intent);
 
         match &plan.manifest.schedule {
-            ScheduleMode::Periodic { cron } => {
+            ScheduleMode::Periodic { cron, .. } => {
                 assert_eq!(cron, "0 */6 * * *");
             }
             _ => panic!("Expected periodic schedule mode"),

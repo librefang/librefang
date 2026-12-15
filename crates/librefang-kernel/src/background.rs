@@ -276,6 +276,7 @@ impl BackgroundExecutor {
             ScheduleMode::Reactive => {} // nothing to do
             ScheduleMode::Continuous {
                 check_interval_secs,
+                ..
             } => {
                 let check_interval = (*check_interval_secs).max(MIN_BACKGROUND_INTERVAL_SECS);
                 if check_interval != *check_interval_secs {
@@ -462,7 +463,7 @@ impl BackgroundExecutor {
                 );
                 let _ = installed_tx.send(());
             }
-            ScheduleMode::Periodic { cron } => {
+            ScheduleMode::Periodic { cron, .. } => {
                 let Some(cadence) = periodic_cadence(cron, chrono::Utc::now()) else {
                     warn!(
                         agent = %agent_name, id = %agent_id, cron = %cron,
@@ -996,6 +997,7 @@ mod tests {
 
         let schedule = ScheduleMode::Continuous {
             check_interval_secs: 1, // 1 second for fast test
+            peer_id: None,
         };
 
         executor.start_agent(agent_id, "test-agent", &schedule, move |_id, _msg| {
@@ -1055,6 +1057,7 @@ mod tests {
     async fn continuous_zero_interval_does_not_spin() {
         let ticks = ticks_in_1500ms(ScheduleMode::Continuous {
             check_interval_secs: 0,
+            peer_id: None,
         })
         .await;
         assert!(ticks <= 3, "zero interval fired {ticks} ticks in 1.5s");
@@ -1064,6 +1067,7 @@ mod tests {
     async fn periodic_zero_interval_does_not_spin() {
         let ticks = ticks_in_1500ms(ScheduleMode::Periodic {
             cron: "every 0s".into(),
+            peer_id: None,
         })
         .await;
         assert!(ticks <= 3, "zero interval fired {ticks} ticks in 1.5s");
@@ -1165,6 +1169,7 @@ mod tests {
 
         let schedule = ScheduleMode::Periodic {
             cron: "* * * * * *".to_string(),
+            peer_id: None,
         };
         executor.start_agent(agent_id, "calendar-agent", &schedule, move |_id, _msg| {
             let tc = tick_clone.clone();
@@ -1191,6 +1196,7 @@ mod tests {
         let executor = BackgroundExecutor::new(shutdown_rx);
         let schedule = ScheduleMode::Periodic {
             cron: "0 0 30 2 *".to_string(),
+            peer_id: None,
         };
         executor.start_agent(AgentId::new(), "feb-30", &schedule, |_id, _msg| {
             tokio::spawn(async { TickOutcome::Ok })
@@ -1209,6 +1215,7 @@ mod tests {
 
         let schedule = ScheduleMode::Continuous {
             check_interval_secs: 1,
+            peer_id: None,
         };
 
         // Each tick takes 3 seconds — should cause subsequent ticks to be skipped
@@ -1379,6 +1386,7 @@ mod tests {
             // Sub-second interval: without the fix this would fire dozens of
             // times in the test window; with the fix it caps out quickly.
             check_interval_secs: 1,
+            peer_id: None,
         };
 
         // Every tick reports RateLimited, exactly as the real closure does
@@ -1439,6 +1447,7 @@ mod tests {
 
         let schedule = ScheduleMode::Continuous {
             check_interval_secs: 1,
+            peer_id: None,
         };
 
         // Alternate RateLimited / Ok forever: the streak never reaches
@@ -1488,6 +1497,7 @@ mod tests {
 
         let schedule = ScheduleMode::Continuous {
             check_interval_secs: 1,
+            peer_id: None,
         };
 
         executor.start_agent(agent_id, "rl-cleanup", &schedule, |_id, _msg| {
@@ -1562,6 +1572,7 @@ mod tests {
         let agent_id = AgentId::new();
         let schedule = ScheduleMode::Continuous {
             check_interval_secs: 1,
+            peer_id: None,
         };
         let old_ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let old_ticks_for_send = old_ticks.clone();
@@ -1619,6 +1630,7 @@ mod tests {
             "closed-shutdown",
             &ScheduleMode::Continuous {
                 check_interval_secs: 1,
+                peer_id: None,
             },
             |_id, _message| tokio::spawn(async { TickOutcome::Ok }),
         );
@@ -1648,6 +1660,7 @@ mod tests {
 
         let schedule = ScheduleMode::Continuous {
             check_interval_secs: 1,
+            peer_id: None,
         };
 
         executor.start_agent(agent_id, "rl-configured", &schedule, move |_id, _msg| {

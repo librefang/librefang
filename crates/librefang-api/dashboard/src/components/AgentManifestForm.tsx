@@ -2073,6 +2073,13 @@ export function AgentManifestForm({
               updateProactiveMemory({ allow_self_consolidation: next })
             }
           />
+          <TriStateField
+            label={t("agents.form.proactive_memory_recall_unowned_memories")}
+            value={value.proactive_memory.recall_unowned_memories}
+            onChange={(next) =>
+              updateProactiveMemory({ recall_unowned_memories: next })
+            }
+          />
           <Field label={t("config.fld_extraction_model")} hint={t("config.desc_extraction_model")}>
             <input
               type="text"

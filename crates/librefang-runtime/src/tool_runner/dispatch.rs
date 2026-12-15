@@ -14,7 +14,6 @@ use crate::mcp;
 use crate::web_search::WebToolsContext;
 use librefang_kernel_handle::KernelOpError;
 use librefang_skills::registry::SkillRegistry;
-use librefang_types::taint::TaintSink;
 use librefang_types::tool::{ToolDefinition, ToolExecutionStatus, ToolResult};
 use librefang_types::tool_compat::normalize_tool_name;
 use std::path::Path;
@@ -279,6 +278,19 @@ pub async fn execute_tool_raw_with_taint(
     result
 }
 
+/// The hard-block result for a runtime egress violation.
+///
+/// Byte for byte what the per-sink checks returned before #8817 added `ask`, so a `scan` policy keeps the exact message operators and tests already know.
+fn taint_blocked(tool_use_id: &str, violation: String) -> ToolResult {
+    ToolResult {
+        tool_use_id: tool_use_id.to_string(),
+        content: format!("Taint violation: {violation}"),
+        status: ToolExecutionStatus::Denied,
+        is_error: true,
+        ..Default::default()
+    }
+}
+
 /// Route a taint-egress `ask` hit through the approval queue with a redacted
 /// summary and a one-shot marker bound to the exact argument hash.
 ///
@@ -425,15 +437,6 @@ async fn dispatch_tool_call(
 ) -> ToolResult {
     let tool_name = normalize_tool_name(tool_name);
 
-    // §A — notify_owner is dispatched before the result-string wrapper so it
-    // can carry a structured `owner_notice` side-channel back to the agent
-    // loop. The model sees only an opaque ack in `content` (so it cannot echo
-    // the private summary in a public reply); the real payload travels in
-    // `ToolResult.owner_notice` and is consumed by `agent_loop.rs`.
-    if tool_name == "notify_owner" {
-        return tool_notify_owner(tool_use_id, input);
-    }
-
     // Lazy tool loading meta-tools (issue #3044). `tool_load` carries the
     // loaded schema via `ToolResult.loaded_tool` side-channel which the agent
     // loop reads to extend the next request's tools list. Both are dispatched
@@ -501,6 +504,44 @@ async fn dispatch_tool_call(
         }
         Err(reason) => return ToolResult::error(tool_use_id.to_string(), reason),
     };
+
+    // ── #8817: single runtime egress boundary ─────────────────────────────
+    // Every runtime sink that ships text off the host (`web_fetch`, `channel_send`, `agent_send`, A2A, …) is checked here, once, by the same policy that governs MCP calls: `scan` blocks, `ask` queues a one-shot human approval bound to these exact arguments, `skip` allows.
+    //
+    // The per-site checks this replaces were removed rather than duplicated: two places deciding (and drifting) is the bug class #8817 exists to stop.
+    // The one field a table cannot see — an A2A URL resolved from `agent_name` — keeps its check in `a2a_send`, on a grant-stripped gate.
+    let taint_granted =
+        taint_egress.is_some_and(|a| a.args_sha256 == librefang_types::taint::sha256_json(input));
+    let egress_gate = EgressGate::new(*kernel, tool_name, input, taint_granted);
+    if !super::taint::exec_secret_scan_waived(tool_name, *exec_policy) {
+        let fields = egress_fields(tool_name, input);
+        if !fields.is_empty() {
+            match super::taint::check_egress(&egress_gate, &fields) {
+                EgressOutcome::Allow => {}
+                EgressOutcome::Block(violation) => return taint_blocked(tool_use_id, violation),
+                EgressOutcome::Ask(request) => {
+                    return submit_taint_egress_approval(
+                        ctx,
+                        tool_use_id,
+                        tool_name,
+                        input,
+                        &request,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    // §A — notify_owner is dispatched before the result-string wrapper (and after the #8818
+    // egress boundary above, since the notice leaves through a channel adapter) so it
+    // can carry a structured `owner_notice` side-channel back to the agent
+    // loop. The model sees only an opaque ack in `content` (so it cannot echo
+    // the private summary in a public reply); the real payload travels in
+    // `ToolResult.owner_notice` and is consumed by `agent_loop.rs`.
+    if tool_name == "notify_owner" {
+        return tool_notify_owner(tool_use_id, input);
+    }
 
     // ACL-gated, `ToolError`-native tools (memory_* + wiki_*) are dispatched
     // here, before the stringly `match` below, through the typed boundary —
@@ -828,55 +869,10 @@ async fn dispatch_tool_call(
         "web_fetch" => match input["url"].as_str() {
             None => Err(ToolError::MissingParameter("url")),
             Some(url) => {
-                // Taint check: block URLs containing secrets/PII from being exfiltrated
-                if let Some(violation) = check_taint_net_fetch(url) {
-                    return ToolResult {
-                        tool_use_id: tool_use_id.to_string(),
-                        content: format!("Taint violation: {violation}"),
-                        status: ToolExecutionStatus::Denied,
-                        is_error: true,
-                        ..Default::default()
-                    };
-                }
+                // URL / body / header taint policy runs in the egress boundary above (#8817); the arm no longer re-checks those fields.
                 let method = input["method"].as_str().unwrap_or("GET");
                 let headers = input.get("headers").and_then(|v| v.as_object());
                 let body = input["body"].as_str();
-                // Body-side taint check: the URL scan handles query
-                // strings, but POST/PUT callers can stuff credentials
-                // into the request body instead.
-                if let Some(body_text) = body {
-                    if let Some(violation) =
-                        check_taint_outbound_text(body_text, &TaintSink::net_fetch())
-                    {
-                        return ToolResult {
-                            tool_use_id: tool_use_id.to_string(),
-                            content: format!("Taint violation: {violation}"),
-                            status: ToolExecutionStatus::Denied,
-                            is_error: true,
-                            ..Default::default()
-                        };
-                    }
-                }
-                // Header values, too — an LLM that knows the filter
-                // blocks `body` might fall back to stuffing the token
-                // into `Authorization:` via `headers`.
-                if let Some(headers_map) = headers {
-                    for (name, value) in headers_map {
-                        if let Some(vs) = value.as_str() {
-                            if let Some(violation) =
-                                check_taint_outbound_header(name, vs, &TaintSink::net_fetch())
-                            {
-                                return ToolResult {
-                                    tool_use_id: tool_use_id.to_string(),
-                                    content: format!("Taint violation: {violation}"),
-                                    status: ToolExecutionStatus::Denied,
-                                    is_error: true,
-                                    ..Default::default()
-                                };
-                            }
-                        }
-                    }
-                }
                 let (threshold, max_artifact) =
                     resolve_spill_config(*spill_threshold_bytes, *max_artifact_bytes);
                 if let Some(ctx) = web_ctx {
@@ -911,45 +907,7 @@ async fn dispatch_tool_call(
                     ..Default::default()
                 };
             };
-            if let Some(violation) = check_taint_net_fetch(url) {
-                return ToolResult {
-                    tool_use_id: tool_use_id.to_string(),
-                    content: format!("Taint violation: {violation}"),
-                    status: ToolExecutionStatus::Denied,
-                    is_error: true,
-                    ..Default::default()
-                };
-            }
-            if let Some(body_text) = input["body"].as_str() {
-                if let Some(violation) =
-                    check_taint_outbound_text(body_text, &TaintSink::net_fetch())
-                {
-                    return ToolResult {
-                        tool_use_id: tool_use_id.to_string(),
-                        content: format!("Taint violation: {violation}"),
-                        status: ToolExecutionStatus::Denied,
-                        is_error: true,
-                        ..Default::default()
-                    };
-                }
-            }
-            if let Some(headers_map) = input.get("headers").and_then(|v| v.as_object()) {
-                for (name, value) in headers_map {
-                    if let Some(vs) = value.as_str() {
-                        if let Some(violation) =
-                            check_taint_outbound_header(name, vs, &TaintSink::net_fetch())
-                        {
-                            return ToolResult {
-                                tool_use_id: tool_use_id.to_string(),
-                                content: format!("Taint violation: {violation}"),
-                                status: ToolExecutionStatus::Denied,
-                                is_error: true,
-                                ..Default::default()
-                            };
-                        }
-                    }
-                }
-            }
+            // URL / body / header taint policy runs in the egress boundary above (#8817); writing to disk does not soften the outbound risk, so the same fields are covered there.
 
             // dest_path pre-flight checks mirror the `file_write` arm:
             // reject writes that land in a read-only named workspace, and
@@ -1636,7 +1594,7 @@ async fn dispatch_tool_call(
 
         // A2A outbound tools (cross-instance agent communication).
         "a2a_discover" => tool_a2a_discover(input).await,
-        "a2a_send" => tool_a2a_send(input, *kernel).await,
+        "a2a_send" => tool_a2a_send(input, *kernel, &egress_gate).await,
 
         // Goal tracking tool.
         "goal_update" => tool_goal_update(input, *kernel),
@@ -1892,6 +1850,27 @@ async fn dispatch_tool_call(
                                 is_error: true,
                                 ..Default::default()
                             };
+                        }
+                    }
+                    // #8818: a skill body does arbitrary I/O and its schema is not the runtime's, so no table row can name its outbound fields; every string the caller hands it is treated as bound for the network.
+                    let fields = super::taint::string_leaf_fields(
+                        input,
+                        &librefang_types::taint::TaintSink::net_fetch(),
+                    );
+                    match super::taint::check_egress(&egress_gate, &fields) {
+                        EgressOutcome::Allow => {}
+                        EgressOutcome::Block(violation) => {
+                            return taint_blocked(tool_use_id, violation)
+                        }
+                        EgressOutcome::Ask(request) => {
+                            return submit_taint_egress_approval(
+                                ctx,
+                                tool_use_id,
+                                tool_name,
+                                input,
+                                &request,
+                            )
+                            .await;
                         }
                     }
                     debug!(tool = other, skill = %skill.manifest.skill.name, "Dispatching to skill");

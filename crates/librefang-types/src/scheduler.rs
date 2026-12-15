@@ -483,6 +483,8 @@ pub struct CronJob {
     /// job fires. When set, memory lookups keyed by peer (e.g.
     /// `peer:{user_id}:KEY`) will resolve correctly. Defaults to `None`
     /// (empty user_id — backward-compatible behaviour).
+    ///
+    /// Meaningful only for `CronAction::AgentTurn`: a `Workflow` fire runs its steps without a sender, so creating a workflow job with this field set is refused (see [`CronJob::validate_peer_id`], #8875).
     #[serde(default)]
     pub peer_id: Option<String>,
     /// Per-job session mode override.
@@ -590,6 +592,21 @@ impl CronJob {
     pub fn validate_session_mode(&self) -> Result<(), String> {
         if self.session_mode.is_some() && matches!(self.action, CronAction::Workflow { .. }) {
             return Err("session_mode is ignored on a workflow schedule and is not accepted there; omit it and set session_mode on the workflow's steps instead (WorkflowStep.session_mode, which falls back to the target agent's manifest)".to_string());
+        }
+        Ok(())
+    }
+
+    /// Reject a `peer_id` on a workflow schedule, where no step runs under it (#8875).
+    ///
+    /// Only the `AgentTurn` branch of the cron dispatcher builds a `SenderContext` from `peer_id`.
+    /// A `Workflow` fire hands its input to the workflow engine, whose steps run with no sender at all, so the field would read as "this schedule's memory belongs to that person" while every step still wrote unowned rows.
+    /// Carrying an owner through a workflow run is a separate feature; until it exists the honest answer is to refuse the field.
+    /// `SystemEvent` is left alone for the same reason as in [`Self::validate_session_mode`].
+    ///
+    /// Kept out of [`CronJob::validate_with_home`] for the same reason as `validate_session_mode`: a job saved by an older daemon with this field set must keep loading and firing.
+    pub fn validate_peer_id(&self) -> Result<(), String> {
+        if self.peer_id.is_some() && matches!(self.action, CronAction::Workflow { .. }) {
+            return Err("peer_id is not supported on a workflow schedule: workflow steps run without a sender, so the field would not change who owns the memory they write; omit it (#8875)".to_string());
         }
         Ok(())
     }
@@ -1062,6 +1079,36 @@ mod tests {
             last_run: None,
             next_run: None,
         }
+    }
+
+    #[test]
+    fn peer_id_is_accepted_only_on_non_workflow_jobs() {
+        // #8875: the cron dispatcher builds a sender from `peer_id` only on the agent_turn branch.
+        let mut job = valid_job();
+        job.peer_id = Some("tg-42".into());
+        job.action = CronAction::AgentTurn {
+            message: "hi".into(),
+            model_override: None,
+            timeout_secs: None,
+            pre_check_script: None,
+            pre_script: None,
+            silent_marker: None,
+        };
+        assert!(job.validate_peer_id().is_ok());
+
+        job.action = CronAction::Workflow {
+            workflow_id: "wf".into(),
+            input: None,
+            timeout_secs: None,
+        };
+        let err = job.validate_peer_id().unwrap_err();
+        assert!(err.contains("peer_id") && err.contains("workflow"), "{err}");
+
+        job.peer_id = None;
+        assert!(
+            job.validate_peer_id().is_ok(),
+            "no peer_id, nothing to refuse"
+        );
     }
 
     #[test]

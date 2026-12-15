@@ -147,6 +147,7 @@ mod subsystem_forwards;
 pub mod subsystems;
 mod task_registry;
 mod tools_and_skills;
+mod turn_queue_runner;
 pub use tools_and_skills::{PendingSkillMcpDeclarations, SemanticMemoryAccess, SkillReloadOutcome};
 mod triggers_and_workflow;
 

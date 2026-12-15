@@ -1620,11 +1620,12 @@ describe("AgentManifestForm — folded section field count", () => {
   it("counts the fields behind the fold, the Advanced ones included", () => {
     render(<Harness sections={["proactive_memory"]} />);
 
-    // Three tri-state selects on the open half; the Advanced fold adds two
-    // more selects, the extraction-model text box and the similarity ladder
-    // (a button set, counted as the one field it is): seven. The fold is
-    // closed, so a count that only saw rendered state would read three.
-    expect(badgeCount("proactive_memory")).toBe(7);
+    // Three tri-state selects on the open half; the Advanced fold adds three
+    // more selects (session scoping, self-consolidation, unowned recall), the
+    // extraction-model text box and the similarity ladder (a button set,
+    // counted as the one field it is): eight. The fold is closed, so a count
+    // that only saw rendered state would read three.
+    expect(badgeCount("proactive_memory")).toBe(8);
     expect(
       document.querySelector('[data-section="proactive_memory"] [data-advanced]'),
     ).not.toHaveAttribute("open");

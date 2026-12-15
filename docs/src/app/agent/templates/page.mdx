@@ -165,6 +165,9 @@ Be specific about what the agent should and should not do."""
 periodic = { cron = "every 5m" }                                     # Periodic execution
 # continuous = { check_interval_secs = 120 }                         # Continuous loop
 # proactive = { conditions = ["event:agent_spawned"] }               # Event-triggered
+# Either loop can name the person its turns run as (#8872), so what the loop
+# memorizes is recallable by that person from their channel:
+# periodic = { cron = "every 5m", peer_id = "123456789" }           # e.g. a Telegram user id
 
 # Resource limits
 [resources]

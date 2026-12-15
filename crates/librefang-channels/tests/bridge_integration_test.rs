@@ -5021,3 +5021,235 @@ async fn model_button_callback_switches_model_for_authorized_user() {
 
     manager.stop().await;
 }
+
+// ---------------------------------------------------------------------------
+// #8704 — attachment fallback text must not carry the Telegram bot token
+// ---------------------------------------------------------------------------
+
+fn make_content_msg(
+    channel: ChannelType,
+    user_id: &str,
+    id: &str,
+    content: ChannelContent,
+) -> ChannelMessage {
+    ChannelMessage {
+        channel,
+        platform_message_id: id.to_string(),
+        sender: ChannelUser {
+            platform_id: user_id.to_string(),
+            display_name: "TestUser".to_string(),
+            librefang_user: None,
+        },
+        content,
+        target_agent: None,
+        timestamp: chrono::Utc::now(),
+        is_group: false,
+        thread_id: None,
+        metadata: HashMap::new(),
+    }
+}
+
+/// The Telegram sidecars hand the daemon `…/file/bot<id>:<secret>/<path>` URLs, because the Bot API carries the credential in the path rather than an auth header.
+///
+/// With `message_debounce_ms` at its default of `0` — the fast path in `BridgeManager::start_adapter` — the agent never sees `content_to_text`'s placeholder: it sees the fallback string built inline in `dispatch_message`, which is also what `message_journal.jsonl` records (`content: text.clone()`).
+/// That is the site the incident went through, so it needs its own test rather than the helper's unit tests.
+///
+/// The loopback URL is refused by the SSRF guard before a socket is opened, so the download fails deterministically and dispatch falls back to the text.
+#[tokio::test]
+async fn attachment_fallback_does_not_leak_the_telegram_bot_token() {
+    const SECRET: &str = "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw";
+    let url = format!("http://127.0.0.1:9/file/bot123456:{SECRET}/voice/file_7.oga");
+
+    let cases = vec![
+        ChannelContent::Image {
+            url: url.clone(),
+            caption: None,
+            mime_type: None,
+        },
+        ChannelContent::File {
+            url: url.clone(),
+            filename: "report.pdf".to_string(),
+        },
+        ChannelContent::Voice {
+            url: url.clone(),
+            duration_seconds: 4,
+            caption: None,
+        },
+        ChannelContent::Video {
+            url: url.clone(),
+            caption: None,
+            duration_seconds: 9,
+            filename: None,
+        },
+        ChannelContent::Audio {
+            url: url.clone(),
+            caption: None,
+            duration_seconds: 9,
+            title: None,
+            performer: None,
+        },
+        ChannelContent::Animation {
+            url: url.clone(),
+            caption: None,
+            duration_seconds: 3,
+        },
+        // Both branches of every `match caption` render the URL, so the same six run with a caption: a mask lost in only the `Some(_)` branch has to fail here.
+        ChannelContent::Image {
+            url: url.clone(),
+            caption: Some("a cat".to_string()),
+            mime_type: None,
+        },
+        ChannelContent::Voice {
+            url: url.clone(),
+            duration_seconds: 4,
+            caption: Some("listen".to_string()),
+        },
+        ChannelContent::Video {
+            url: url.clone(),
+            caption: Some("watch".to_string()),
+            duration_seconds: 9,
+            filename: None,
+        },
+        ChannelContent::Audio {
+            url: url.clone(),
+            caption: Some("track".to_string()),
+            duration_seconds: 9,
+            title: None,
+            performer: None,
+        },
+        ChannelContent::Animation {
+            url: url.clone(),
+            caption: Some("lol".to_string()),
+            duration_seconds: 3,
+        },
+    ];
+
+    let spy = WarnSpy::install();
+
+    for content in cases {
+        let label = format!("{content:?}");
+        let agent_id = AgentId::new();
+        let handle = Arc::new(MockHandle::new(vec![(agent_id, "coder".to_string())]));
+        let router = Arc::new(AgentRouter::new());
+        router.set_user_default("user1".to_string(), agent_id);
+
+        let (adapter, tx) = MockAdapter::new("test-adapter", ChannelType::Telegram);
+        let mut manager = BridgeManager::new(handle.clone(), router);
+        manager.start_adapter(adapter.clone()).await.unwrap();
+
+        tx.send(make_content_msg(
+            ChannelType::Telegram,
+            "user1",
+            "msg-1",
+            content,
+        ))
+        .await
+        .unwrap();
+
+        wait_until("attachment fallback dispatch", || {
+            !handle.received.lock().unwrap().is_empty()
+        })
+        .await;
+
+        let received = handle.received.lock().unwrap().clone();
+        assert_eq!(received.len(), 1, "expected one turn for {label}");
+        let prompt = &received[0].1;
+        assert!(
+            !prompt.contains(SECRET),
+            "the bot token reached the agent through the attachment fallback for {label}: {prompt}"
+        );
+        assert!(
+            prompt.contains("bot123456:<redacted>"),
+            "the fallback must keep the masked URL shape for {label}, got: {prompt}"
+        );
+
+        let warns = spy.seen().join("\n");
+        assert!(
+            !warns.contains(SECRET),
+            "a warning emitted while handling {label} leaked the token: {warns}"
+        );
+
+        manager.stop().await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `/schedule add` owner (#8711)
+// ---------------------------------------------------------------------------
+
+/// Records the `sender_id` the bridge hands to `/schedule add`.
+///
+/// The unit test in `bridge.rs` starts at `handle_command`, so it cannot see the step before it — `sender_user_id(message)`, which resolves the individual speaker out of a group message's metadata.
+/// Swapping that for `sender.platform_id` anywhere in the dispatch is exactly the drift this handle exists to catch, and both dispatch paths now share `run_command` so there is one place to get it wrong.
+struct ScheduleOwnerHandle {
+    seen: Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait]
+impl ChannelBridgeHandle for ScheduleOwnerHandle {
+    async fn send_message(&self, _agent_id: AgentId, _message: &str) -> Result<String, String> {
+        Ok(String::new())
+    }
+    async fn find_agent_by_name(&self, _name: &str) -> Result<Option<AgentId>, String> {
+        Ok(Some(AgentId::new()))
+    }
+    async fn list_agents(&self) -> Result<Vec<(AgentId, String)>, String> {
+        Ok(Vec::new())
+    }
+    async fn spawn_agent_by_name(&self, _manifest_name: &str) -> Result<AgentId, String> {
+        Err("spawn not implemented in mock".to_string())
+    }
+    async fn manage_schedule_text(
+        &self,
+        _action: &str,
+        _args: &[String],
+        sender_id: Option<&str>,
+    ) -> String {
+        self.seen
+            .lock()
+            .unwrap()
+            .push(sender_id.map(str::to_string));
+        "recorded".to_string()
+    }
+    fn record_consumer_lag(&self, _n: u64, _ctx: &'static str) {
+        // Test mock: no event bus to forward to.
+    }
+}
+
+/// `/schedule add` must own the job for the person who typed it, resolved from the message the way every other per-user decision is.
+/// In a group the `platform_id` is the room, so a command path reading it directly would attribute one member's schedule to the whole chat — and, since the job's fires write memory under that peer, to nobody in particular once strict peer recall filters on it.
+#[tokio::test]
+async fn schedule_add_through_the_inbound_path_uses_the_resolved_sender_id() {
+    use librefang_channels::bridge::SENDER_USER_ID_KEY;
+
+    let handle = Arc::new(ScheduleOwnerHandle {
+        seen: Mutex::new(Vec::new()),
+    });
+    let router = Arc::new(AgentRouter::new());
+    let (adapter, tx) = MockAdapter::new("schedule-owner-adapter", ChannelType::Slack);
+    let mut manager = BridgeManager::new(handle.clone(), router);
+    manager.start_adapter(adapter.clone()).await.unwrap();
+
+    let mut msg = make_command_msg(
+        ChannelType::Slack,
+        "C0DESIGN",
+        "schedule",
+        vec!["add", "coder", "0", "9", "*", "*", "*", "probe"],
+    );
+    msg.is_group = true;
+    msg.metadata.insert(
+        SENDER_USER_ID_KEY.to_string(),
+        serde_json::Value::String("U09ABC".to_string()),
+    );
+    tx.send(msg).await.unwrap();
+    wait_until("schedule add reached the handle", || {
+        !handle.seen.lock().unwrap().is_empty()
+    })
+    .await;
+
+    assert_eq!(
+        handle.seen.lock().unwrap().clone(),
+        vec![Some("U09ABC".to_string())],
+        "the speaker resolved out of the group metadata owns the job; the room id must never become the owner"
+    );
+}
