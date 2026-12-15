@@ -1729,6 +1729,8 @@ pub async fn hand_send_message(
                     // this body (#5199 is dashboard-chat-only). Field
                     // omitted when None via `skip_serializing_if`.
                     session_id: None,
+                    // A hand run never goes through the turn queue.
+                    queued_admission_id: None,
                 })),
             )
         }

@@ -59,6 +59,13 @@ impl LibreFangKernel {
         // auto-dream hook twice (which would make every `AgentLoopEnd`
         // fire two spawned gate-check tasks that race on the file lock).
         if self.self_handle.set(Arc::downgrade(self)).is_ok() {
+            // Turn queue (migration 68): the first point that has an `Arc`
+            // for a runner to hold. A turn that was being served when the
+            // process died is demoted to `lost` (it cannot be finished or
+            // safely repeated — the operator discards it), and every lane
+            // that still has pending turns gets a runner, because the one
+            // that would have drained it died with the queue's owner.
+            self.recover_turn_queue_after_boot();
             // First call — wire up the AgentLoopEnd hook now that the Arc
             // exists so the handler can hold a Weak<Self>. Event-driven is
             // the primary trigger; the scheduler loop is a sparse (1-day)

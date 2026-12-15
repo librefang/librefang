@@ -29,6 +29,7 @@ pub(crate) mod lifecycle;
 mod messaging;
 mod observability;
 mod sessions;
+mod turn_queue;
 mod uploads;
 
 pub use attachments::*;
@@ -129,6 +130,24 @@ pub fn router() -> axum::Router<std::sync::Arc<AppState>> {
         .route(
             "/agents/{id}/message/stream",
             axum::routing::post(send_message_stream),
+        )
+        // Per-conversation turn queue (migration 68). The gate lives in the
+        // streaming handler; these are the operator's list, discard and pause.
+        .route(
+            "/agents/{id}/queue",
+            axum::routing::get(turn_queue::get_lane),
+        )
+        .route(
+            "/agents/{id}/queue/pause",
+            axum::routing::post(turn_queue::pause),
+        )
+        .route(
+            "/agents/{id}/queue/resume",
+            axum::routing::post(turn_queue::resume),
+        )
+        .route(
+            "/agents/{id}/queue/{admission_id}",
+            axum::routing::delete(turn_queue::discard),
         )
         .route(
             "/agents/{id}/sessions/{session_id}/stream",
