@@ -54,31 +54,16 @@ async fn mirror_channel_send_to_session(
     caller_agent_id: Option<&str>,
     channel: &str,
     recipient: &str,
+    account_id: Option<&str>,
     body: &str,
 ) {
     use librefang_types::agent::SessionId;
     use librefang_types::message::{Message, MessageContent, Role};
 
-    let owner_id = kh.resolve_channel_owner(channel, recipient);
-
-    let owner = match owner_id {
-        Some(id) => id,
-        None => {
-            tracing::debug!(
-                channel,
-                recipient,
-                "channel_send mirror: no channel owner agent found, skipping"
-            );
-            return;
-        }
-    };
-
-    // `channel` is whatever the agent passed to `channel_send`, so it is external by definition and a reserved name has to be renamed before it reaches the derivation (#8243).
-    // Without this the mirror of a send to a channel called `cron` lands in the kernel's own cron session while every other path — dispatch, execution, the bridge's `/new` — resolves `ext-cron`, so the message is missing from the chat that should show it and present in one that should never carry channel traffic.
-    // Only the derivation is sanitized: `resolve_channel_owner` above looks the operator's channel up by the name they configured, which is the raw one.
-    let scope_channel = librefang_channels::types::resolve_scope_channel(channel, false);
-    let session_id = SessionId::for_sender_scope(owner, &scope_channel, Some(recipient));
-
+    // Resolved first, and quietly: a caller-less send is the out-of-band path
+    // (REST invoke, cron delivery, the MCP bridge), where the mirror is not
+    // expected to fire at all. Warning here would bury the one case that does
+    // signal a lost mirror under routine traffic (#8862 review).
     let from = match caller_agent_id {
         Some(id) => id,
         None => {
@@ -90,6 +75,47 @@ async fn mirror_channel_send_to_session(
             return;
         }
     };
+
+    let owner = match kh.resolve_channel_owner(channel, recipient, account_id) {
+        Some(id) => id,
+        None => {
+            // `warn!`, not `debug!`: this is the failure mode behind #8862 — the
+            // message reaches the human and the agent never learns it sent
+            // anything. Under the default log filter a `debug!` here was
+            // invisible for weeks.
+            tracing::warn!(
+                channel,
+                recipient,
+                "channel_send mirror: no channel owner agent found, skipping"
+            );
+            return;
+        }
+    };
+
+    // `channel` is whatever the agent passed to `channel_send`, so it is external by definition and a reserved name has to be renamed before it reaches the derivation (#8243).
+    // Without this the mirror of a send to a channel called `cron` lands in the kernel's own cron session while every other path — dispatch, execution, the bridge's `/new` — resolves `ext-cron`, so the message is missing from the chat that should show it and present in one that should never carry channel traffic.
+    // Only the derivation is sanitized: `resolve_channel_owner` resolves the raw
+    // argument through the same adapter registry for its own binding match, so
+    // it does not depend on this one.
+    // Session scope is derived from the channel *type* everywhere else — inbound
+    // dispatch, `channel_session_id`, the bridge's `/new`. `channel_send` may
+    // address a sidecar by instance name instead (and on a daemon with several
+    // instances of one type it must, #8526), so the raw argument has to be
+    // resolved back to its type before it reaches the hash. Without this the
+    // mirror lands on `<instance>:<chat>` while the chat lives in
+    // `<type>:<chat>` — the two ids are different uuid5 values and no inbound
+    // turn ever reads the mirrored message (#8862).
+    //
+    // `None` means the target is not a registered instance (a plain channel type
+    // on a multi-instance daemon, an unknown channel, a test stub): the argument
+    // is already the scope name, which preserves the pre-existing behaviour.
+    let scope_channel = match kh.channel_scope_name(channel) {
+        Some(channel_type) => {
+            librefang_channels::types::resolve_scope_channel(&channel_type, false)
+        }
+        None => librefang_channels::types::resolve_scope_channel(channel, false),
+    };
+    let session_id = SessionId::for_sender_scope(owner, &scope_channel, Some(recipient));
 
     let sent_at = chrono::Utc::now();
 
@@ -109,16 +135,77 @@ async fn mirror_channel_send_to_session(
     kh.append_to_session(session_id, owner, msg);
 }
 
+/// The name to record for a file delivered by URL.
+///
+/// `url::Url` parsing keeps a query string out of the name — it can carry a
+/// signature or a token, and a naive `rsplit('/')` would turn the last piece of
+/// it into the "file name".
+/// Share links put the file's identity in the query (`…/uc?export=download&id=…`),
+/// where every such link shares one path segment, so a short digest of the full
+/// URL is appended whenever a query is present: two deliveries stay
+/// distinguishable in the transcript, and no part of the query is quoted back.
+fn recorded_file_name(raw: &str) -> Option<String> {
+    let parsed = ::url::Url::parse(raw).ok();
+    let (leaf, has_query) = match &parsed {
+        Some(url) => (
+            url.path_segments()
+                .and_then(|mut segments| segments.next_back())
+                .unwrap_or(""),
+            url.query().is_some(),
+        ),
+        // Not a URL: take the last path-like segment of whatever was given.
+        None => (raw.rsplit('/').next().unwrap_or(raw), false),
+    };
+    let leaf = leaf.trim();
+    let leaf = if leaf.is_empty() { "file" } else { leaf };
+    if !has_query {
+        return Some(leaf.to_string());
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(raw, &mut hasher);
+    Some(format!(
+        "{leaf} {:08x}",
+        std::hash::Hasher::finish(&hasher) as u32
+    ))
+}
+
+/// What the mirror records for a delivery that has no text of its own.
+///
+/// The mirror is what the model reads back later as "what I sent to this chat",
+/// so a media/file/poll delivery carries its caption when it has one and a
+/// bracketed descriptor otherwise. The raw URL is deliberately not used: it is
+/// noise in the transcript, and a chat platform's own file URL can embed the bot
+/// token (#8705).
+fn delivery_body(kind: &str, caption: Option<&str>, name: Option<&str>) -> String {
+    if let Some(caption) = caption {
+        return caption.to_string();
+    }
+    match (kind, name) {
+        ("image", _) => "[image]".to_string(),
+        (_, Some(name)) => format!("[{kind}: {name}]"),
+        (_, None) => format!("[{kind}]"),
+    }
+}
+
 async fn mirror_on_success(
     kh: &Arc<dyn KernelHandle>,
     caller_agent_id: Option<&str>,
     channel: &str,
     recipient: &str,
+    account_id: Option<&str>,
     mirror_body: &str,
     send_result: Result<String, String>,
 ) -> Result<String, String> {
     if send_result.is_ok() {
-        mirror_channel_send_to_session(kh, caller_agent_id, channel, recipient, mirror_body).await;
+        mirror_channel_send_to_session(
+            kh,
+            caller_agent_id,
+            channel,
+            recipient,
+            account_id,
+            mirror_body,
+        )
+        .await;
     }
     send_result
 }
@@ -282,6 +369,7 @@ pub(super) async fn tool_channel_dm(
         caller_agent_id,
         channel,
         user_id,
+        sender_account_id,
         message,
         kh.send_channel_message(channel, user_id, message, None, sender_account_id)
             .await
@@ -567,12 +655,14 @@ pub(super) async fn tool_channel_send(
                 return Err(violation);
             }
         }
+        let body = delivery_body("image", caption, None);
         return mirror_on_success(
             kh,
             caller_agent_id,
             &channel,
             recipient,
-            caption.unwrap_or(url),
+            send_account_id,
+            &body,
             kh.send_channel_media(
                 &channel,
                 recipient,
@@ -591,25 +681,36 @@ pub(super) async fn tool_channel_send(
 
     if let Some(url) = file_url {
         let caption = input["message"].as_str().filter(|s| !s.is_empty());
-        let filename = input["filename"].as_str();
+        // `filename` goes to the adapter exactly as the caller wrote it — the
+        // wire payload is not this fix's business. The recorded body has its own
+        // rule: an empty string is "unset" (the sibling `file_path` branch
+        // filters it the same way), and without a name it falls back to the URL,
+        // so two files stay distinguishable in the transcript.
+        let wire_filename = input["filename"].as_str();
+        let recorded_name = wire_filename
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| recorded_file_name(url));
         if let Some(c) = caption {
             if let Some(violation) = check_taint_outbound_text(c, &TaintSink::agent_message()) {
                 return Err(violation);
             }
         }
+        let body = delivery_body("file", caption, recorded_name.as_deref());
         return mirror_on_success(
             kh,
             caller_agent_id,
             &channel,
             recipient,
-            caption.unwrap_or(url),
+            send_account_id,
+            &body,
             kh.send_channel_media(
                 &channel,
                 recipient,
                 "file",
                 url,
                 caption,
-                filename,
+                wire_filename,
                 thread_id,
                 send_account_id,
             )
@@ -680,12 +781,14 @@ pub(super) async fn tool_channel_send(
             _ => "application/octet-stream",
         };
 
+        let body = delivery_body("file", None, Some(&filename));
         return mirror_on_success(
             kh,
             caller_agent_id,
             &channel,
             recipient,
-            &filename,
+            send_account_id,
+            &body,
             kh.send_channel_file_data(
                 &channel,
                 recipient,
@@ -775,8 +878,16 @@ pub(super) async fn tool_channel_send(
         .await
         .map_err(|e| e.to_string())?;
 
-        mirror_channel_send_to_session(kh, caller_agent_id, &channel, recipient, poll_question)
-            .await;
+        let body = format!("[poll] {poll_question}");
+        mirror_channel_send_to_session(
+            kh,
+            caller_agent_id,
+            &channel,
+            recipient,
+            send_account_id,
+            &body,
+        )
+        .await;
 
         let mut result = format!("Poll sent to {recipient} on {channel}: {poll_question}");
         if is_quiz {
@@ -818,6 +929,7 @@ pub(super) async fn tool_channel_send(
         caller_agent_id,
         &channel,
         recipient,
+        send_account_id,
         &final_message,
         kh.send_channel_message(
             &channel,

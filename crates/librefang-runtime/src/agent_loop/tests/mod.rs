@@ -1,3 +1,5 @@
+mod cache_metrics;
+
 use super::history::MIN_HISTORY_MESSAGES;
 use super::message::{
     budget_interaction_halves, sanitize_for_memory, ACCUMULATED_TEXT_MAX_BYTES,
@@ -1020,6 +1022,32 @@ fn test_resolve_request_tools_falls_back_to_eager_when_tool_load_missing() {
         resolved.len() < pool.len(),
         "lazy mode should trim when tool_load is present"
     );
+}
+
+/// #8801: `GET /api/agents/{id}` reports the per-request tool footprint from `baseline_request_tools`, so it must track the loop's own resolution (trimmed in lazy mode, full in eager mode) and `manifest_lazy_tools` must default to lazy like the loop does.
+#[test]
+fn test_baseline_request_tools_tracks_the_loop_resolution_8801() {
+    use super::{baseline_request_tools, manifest_lazy_tools};
+
+    let mut pool: Vec<ToolDefinition> = (0..LAZY_TOOLS_THRESHOLD + 5)
+        .map(|i| fake_tool(&format!("tool_{i}")))
+        .collect();
+    pool.push(fake_tool("tool_load"));
+
+    let lazy = baseline_request_tools(&pool, true);
+    assert_eq!(lazy.len(), resolve_request_tools(&pool, &[], true).len());
+    assert!(
+        lazy.len() < pool.len(),
+        "lazy baseline must be the trimmed list"
+    );
+    assert_eq!(baseline_request_tools(&pool, false).len(), pool.len());
+
+    let mut manifest = AgentManifest::default();
+    assert!(manifest_lazy_tools(&manifest), "lazy_tools defaults to on");
+    manifest
+        .metadata
+        .insert("lazy_tools".to_string(), serde_json::json!(false));
+    assert!(!manifest_lazy_tools(&manifest));
 }
 
 #[test]

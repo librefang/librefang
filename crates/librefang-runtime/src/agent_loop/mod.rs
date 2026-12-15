@@ -51,20 +51,24 @@ mod run_streaming;
 mod text_recovery;
 mod tool_call;
 mod tool_resolution;
+pub use self::tool_resolution::{baseline_request_tools, manifest_lazy_tools};
 mod types;
 mod web_augment;
 
 pub use self::history::{DEFAULT_MAX_HISTORY_MESSAGES, MAX_HISTORY_MESSAGES};
 pub use self::model::{apply_session_model_override_to_manifest, strip_provider_prefix};
 pub use self::run_streaming::run_agent_loop_streaming;
-pub use self::types::{AgentLoopResult, ExperimentContext, LoopOptions, LoopPhase, PhaseCallback};
+pub use self::types::{
+    AgentLoopResult, ExperimentContext, LoopOptions, LoopPhase, PhaseCallback, ToolChannelOff,
+};
 
 use self::end_turn::{
     build_silent_agent_loop_result, classify_end_turn_retry, finalize_end_turn_text,
     finalize_iteration_cap_text, finalize_successful_end_turn, gated_proactive_memory_for_memorize,
-    gated_proactive_memory_for_retrieve, maybe_fold_stale_tool_results, prior_tool_ids,
-    remember_turn_exchange, running_turn_start, session_recall_scope, EndTurnRetry,
-    EndTurnRetryContext, FinalizeEndTurnContext, FinalizeEndTurnResultData,
+    gated_proactive_memory_for_retrieve, iteration_cap_wrap_up_request, iteration_cap_wrap_up_text,
+    maybe_fold_stale_tool_results, prior_tool_ids, remember_turn_exchange, running_turn_start,
+    session_recall_scope, wants_iteration_cap_wrap_up, EndTurnRetry, EndTurnRetryContext,
+    FinalizeEndTurnContext, FinalizeEndTurnResultData,
 };
 use self::history::resolve_max_history;
 use self::message::{
@@ -663,22 +667,39 @@ fn sanitize_agent_label(name: &str) -> String {
 /// Maps the loop result to a stable metric `reason` label; no `empty_response` branch (empty replies retry in-loop and land on `completed`).
 fn classify_exit_reason(result: &LibreFangResult<AgentLoopResult>) -> &'static str {
     match result {
-        // #8556: the loop now returns `Ok` when it exhausts its iteration
-        // budget and delivers the best-so-far text, so without this arm the
-        // `max_iterations` reason would never be counted again. The flag is
-        // the only thing that distinguishes a capped turn from an ordinary
-        // completed one.
-        Ok(r) if r.hit_iteration_cap => "max_iterations",
-        Ok(_) => "completed",
-        Err(LibreFangError::MaxIterationsExceeded(_)) => "max_iterations",
-        Err(LibreFangError::RepeatedToolFailures { .. }) => "repeated_tool_failures",
-        Err(LibreFangError::ContentFiltered { .. }) => "content_filtered",
-        Err(LibreFangError::Internal(msg))
+        Ok(r) => classify_ok_outcome(r),
+        Err(e) => classify_error_reason(e),
+    }
+}
+
+/// Stable label for a turn that ended with a result, shared by the exit counter and the cache metric so the two cannot drift.
+///
+/// `#8556`: the loop returns `Ok` when it exhausts its iteration budget and delivers the best-so-far text, so without the cap arm the `max_iterations` reason would never be counted again; the flag is the only thing that distinguishes a capped turn from an ordinary completed one.
+/// `silent` covers the exits whose reply is thrown away (no-reply, cascade-leak, progress-leak) and the session interrupt.
+pub(super) fn classify_ok_outcome(result: &AgentLoopResult) -> &'static str {
+    if result.silent {
+        "silent"
+    } else if result.hit_iteration_cap {
+        "max_iterations"
+    } else if result.truncated_by_continuation {
+        "max_continuation"
+    } else {
+        "completed"
+    }
+}
+
+/// Stable label for a failed turn, shared by the exit counter and the cache metric so the two cannot drift.
+fn classify_error_reason(e: &LibreFangError) -> &'static str {
+    match e {
+        LibreFangError::MaxIterationsExceeded(_) => "max_iterations",
+        LibreFangError::RepeatedToolFailures { .. } => "repeated_tool_failures",
+        LibreFangError::ContentFiltered { .. } => "content_filtered",
+        LibreFangError::Internal(msg)
             if msg.starts_with(crate::loop_guard::CIRCUIT_BREAKER_MSG_PREFIX) =>
         {
             "circuit_break"
         }
-        Err(_) => "error",
+        _ => "error",
     }
 }
 
@@ -1004,6 +1025,8 @@ pub async fn run_agent_loop(
         )
         .await;
     record_agent_loop_exit(&agent_label, &result);
+    // The cache line keeps the agent id the event has always carried; the counter uses the readable name.
+    end_turn::log_cache_metrics_on_exit(&session.agent_id.0.to_string(), &result);
     result
 }
 
@@ -1058,6 +1081,7 @@ async fn run_agent_loop_inner(
     if !driver.is_configured() {
         return Ok(AgentLoopResult {
             hit_iteration_cap: false,
+            truncated_by_continuation: false,
             silent: true,
             provider_not_configured: true,
             new_messages_start,
@@ -1123,11 +1147,7 @@ async fn run_agent_loop_inner(
     // "always native" toolset plus `tool_load` / `tool_search`, and pays a
     // per-turn round-trip to pull in any other schema it wants. Set
     // `lazy_tools = false` in manifest.metadata to restore eager mode.
-    let lazy_tools = manifest
-        .metadata
-        .get("lazy_tools")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+    let lazy_tools = manifest_lazy_tools(manifest);
     let mut session_loaded_tools: Vec<ToolDefinition> = Vec::new();
 
     // Extract sender context from manifest metadata (set by kernel for per-sender
@@ -1501,6 +1521,8 @@ async fn run_agent_loop_inner(
     // When set, the NEXT completion is issued with an empty tools vec so the
     // model is forced to emit prose. Reset right after the request is built.
     let mut force_tools_stripped = false;
+    // The last request the loop sent, with its vision decision, kept so a tool-only capped turn can ask for one wrap-up from the same configuration (#8703).
+    let mut last_request: Option<(CompletionRequest, bool)> = None;
     // Seed with a pre-loop estimate so that should_compress fires on the very
     // first iteration even for single-turn conversations.  Without this, the
     // check is always `0 < threshold`, which is always false.
@@ -1540,6 +1562,7 @@ async fn run_agent_loop_inner(
             // Carry everything the turn already accumulated: the kernel settles the quota reservation and records cost from `total_usage`, so a zeroed result would credit back every LLM call that ran before the interrupt.
             return Ok(AgentLoopResult {
                 hit_iteration_cap: false,
+                truncated_by_continuation: false,
                 silent: true,
                 total_usage,
                 iterations: iteration,
@@ -1804,12 +1827,14 @@ async fn run_agent_loop_inner(
             .as_ref()
             .map(|k| k.reasoning_echo_policy_for(&api_model))
             .unwrap_or_default();
-        // Catalog-driven reasoning policy (#8591). Undeclared keeps the legacy
-        // wire spellings; a declared set drives verbatim passthrough and
+        // Catalog-driven reasoning policy (#8591). Resolved for the manifest's
+        // provider so a same-id model under another provider cannot borrow a
+        // declaration it never published (#8616 review). Undeclared constrains
+        // to the legacy rungs; a declared set drives verbatim passthrough and
         // nearest-rung coercion, and is what the drivers gate on.
         let reasoning_policy = kernel
             .as_ref()
-            .map(|k| k.reasoning_policy_for(&api_model))
+            .map(|k| k.reasoning_policy_for(&manifest.model.provider, &api_model))
             .unwrap_or_default();
 
         // Catalog-driven vision-capability gate (#6010, refs #7957). Only a model the catalog
@@ -1888,6 +1913,7 @@ async fn run_agent_loop_inner(
             reasoning_echo_policy,
             reasoning_policy,
         };
+        last_request = Some((request.clone(), vision.allows_images()));
         // The stripped-tools request has been built; restore tools for any
         // subsequent iteration (the degrade is a single forced prose turn).
         // Capture this turn's value before resetting — recovery below must
@@ -1930,6 +1956,11 @@ async fn run_agent_loop_inner(
                     "provider_error",
                 )
                 .await;
+                end_turn::log_cache_metrics(
+                    agent_id_str.as_str(),
+                    &total_usage,
+                    classify_error_reason(&e),
+                );
                 return Err(e);
             }
         };
@@ -2174,7 +2205,11 @@ async fn run_agent_loop_inner(
                 // false on this arm — promoting a call switches
                 // `response.stop_reason` to `ToolUse`, which this match arm
                 // never sees — so the guard always runs.
-                let text = match replace_unrecoverable_tool_call_reply(&text) {
+                let text = match replace_unrecoverable_tool_call_reply(
+                    &text,
+                    !available_tools.is_empty(),
+                    opts.tool_channel_off,
+                ) {
                     std::borrow::Cow::Borrowed(_) => text,
                     std::borrow::Cow::Owned(replacement) => replacement,
                 };
@@ -2421,6 +2456,11 @@ async fn run_agent_loop_inner(
                                     agent_id_str.as_str(),
                                 )
                                 .await;
+                                end_turn::log_cache_metrics(
+                                    agent_id_str.as_str(),
+                                    &total_usage,
+                                    classify_error_reason(&e),
+                                );
                                 return Err(e);
                             }
                         };
@@ -2526,6 +2566,11 @@ async fn run_agent_loop_inner(
                                     agent_id_str.as_str(),
                                 )
                                 .await;
+                                end_turn::log_cache_metrics(
+                                    agent_id_str.as_str(),
+                                    &total_usage,
+                                    classify_error_reason(&e),
+                                );
                                 return Err(e);
                             }
                         };
@@ -2630,10 +2675,16 @@ async fn run_agent_loop_inner(
                         }),
                     };
                     fire_hook_best_effort(hooks, &ctx);
-                    return Err(LibreFangError::RepeatedToolFailures {
+                    let err = LibreFangError::RepeatedToolFailures {
                         iterations: consecutive_all_failed,
                         error_count: hard_error_count,
-                    });
+                    };
+                    end_turn::log_cache_metrics(
+                        agent_id_str.as_str(),
+                        &total_usage,
+                        classify_error_reason(&err),
+                    );
+                    return Err(err);
                 }
 
                 // Block-stall graceful degrade (#5979) — streaming twin in
@@ -2683,7 +2734,11 @@ async fn run_agent_loop_inner(
                     // the raw `<function=...>` syntax reaches the channel
                     // verbatim on every pure-text overflow that happened to
                     // start with one.
-                    let text = match replace_unrecoverable_tool_call_reply(&text) {
+                    let text = match replace_unrecoverable_tool_call_reply(
+                        &text,
+                        !available_tools.is_empty(),
+                        opts.tool_channel_off,
+                    ) {
                         std::borrow::Cow::Borrowed(_) => text,
                         std::borrow::Cow::Owned(replacement) => replacement,
                     };
@@ -2722,6 +2777,7 @@ async fn run_agent_loop_inner(
                     fire_hook_best_effort(hooks, &ctx);
                     return Ok(AgentLoopResult {
                         hit_iteration_cap: false,
+                        truncated_by_continuation: true,
                         response: text,
                         total_usage,
                         iterations: iteration + 1,
@@ -2776,7 +2832,13 @@ async fn run_agent_loop_inner(
                         warn!("Failed to save session on content filter: {e}");
                     }
                 }
-                return Err(LibreFangError::ContentFiltered { message: partial });
+                let err = LibreFangError::ContentFiltered { message: partial };
+                end_turn::log_cache_metrics(
+                    agent_id_str.as_str(),
+                    &total_usage,
+                    classify_error_reason(&err),
+                );
+                return Err(err);
             }
         }
     }
@@ -2784,17 +2846,56 @@ async fn run_agent_loop_inner(
     // The iteration budget is exhausted.
     // Rather than failing with `MaxIterationsExceeded` — which reaches the kernel's Err arm, alerts operators only, and leaves the user with silence — deliver the prose accumulated from intermediate tool_use iterations, marked as cut off.
     // The `hit_iteration_cap` flag lets the kernel surface an operator notification while the user still receives the partial answer (#8556).
-    let (text, cap_notice) = finalize_iteration_cap_text(&accumulated_text, max_iterations);
+    // #8703: a turn that only ran tools has no prose to deliver, so the notice alone would reach the user.
+    // The cap exit happens outside the model's turn, so a system-prompt rule like "always reply at the end" has no point at which to run; give the model exactly one tools-disabled completion to say what it did, what is left and what failed.
+    let cap_wrap_up = match last_request.take() {
+        Some((last, allows_images))
+            if wants_iteration_cap_wrap_up(
+                &accumulated_text,
+                opts.is_fork,
+                opts.interrupt.as_ref().is_some_and(|i| i.is_cancelled()),
+            ) =>
+        {
+            let request = iteration_cap_wrap_up_request(&last, &messages, allows_images);
+            match call_with_retry(
+                &*driver,
+                request,
+                Some(manifest.model.provider.as_str()),
+                Some(&*retry::PROVIDER_COOLDOWN),
+            )
+            .await
+            {
+                Ok(response) => {
+                    accumulate_token_usage(&mut total_usage, &response.usage);
+                    iteration_cap_wrap_up_text(&response.text())
+                }
+                Err(e) => {
+                    warn!(agent = %manifest.name, error = %e, "Iteration-cap wrap-up completion failed; delivering the cut-off notice alone");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    let (text, cap_notice) = finalize_iteration_cap_text(
+        cap_wrap_up.as_deref().unwrap_or(&accumulated_text),
+        max_iterations,
+    );
     warn!(
         agent = %manifest.name,
         iterations = max_iterations,
         response_len = text.len(),
+        wrap_up = cap_wrap_up.is_some(),
         "Max iterations reached — delivering best-so-far response"
     );
 
     // #8556 review P6: the accumulated prose was already committed to the session by each tool-use turn's `StagedToolUseTurn::commit`, so re-pushing it here would duplicate it on reload.
-    // Only the cut-off notice is new; persist it as the turn's closing assistant message so a reload, and the model on the next turn, both see that this turn did not finish.
-    session.push_message(Message::assistant(&cap_notice));
+    // Only the cut-off notice is new — plus, for a tool-only turn, the wrap-up the model just wrote (#8703); persist that as the turn's closing assistant message so a reload, and the model on the next turn, both see that this turn did not finish.
+    session.push_message(Message::assistant(if cap_wrap_up.is_some() {
+        &text
+    } else {
+        &cap_notice
+    }));
 
     // Persist. Fork and incognito turns skip — both are ephemeral and must
     // not pollute canonical session history.
@@ -2872,6 +2973,7 @@ async fn run_agent_loop_inner(
         actual_provider: last_actual_provider.clone(),
         actual_model: last_actual_model.clone(),
         hit_iteration_cap: true,
+        truncated_by_continuation: false,
     })
 }
 

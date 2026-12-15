@@ -409,44 +409,101 @@ fn action_priority(a: McpTaintRuleSetAction) -> u8 {
     }
 }
 
-/// Decide whether a rule fire should be downgraded from `block` and emit the
-/// matching tracing event. Returns `true` to continue blocking, `false` to
-/// allow the call through (warn / log).
-fn apply_rule_set_action(
+/// What the scanner should do when a (non-skipped) rule fires at a path.
+///
+/// Rule-set downgrades (`warn` / `log`) win first, then the tool-level
+/// [`McpTaintToolAction`] decides between a hard block (`scan`), a one-shot
+/// human approval (`ask`), and allowing the call (`skip`, which is normally
+/// handled at the scan entry point and is only `Allow` here as a defensive
+/// fallback).
+enum TaintDisposition {
+    Block,
+    Ask,
+    Allow,
+}
+
+/// Resolve the disposition for a single fired rule, emitting the matching
+/// tracing event for rule-set downgrades.
+fn resolve_taint_disposition(
     policy: Option<&McpTaintPolicy>,
     tool_name: &str,
     rule: &TaintRuleId,
     json_path: &str,
     registry: &[NamedTaintRuleSet],
-) -> bool {
-    let Some((action, set_name)) = lookup_rule_set_action(policy, tool_name, rule, registry) else {
-        return true;
-    };
-    match action {
-        McpTaintRuleSetAction::Block => true,
-        McpTaintRuleSetAction::Warn => {
-            warn!(
-                target: "librefang_runtime_mcp::taint",
-                rule = ?rule,
-                rule_set = %set_name,
-                tool = %tool_name,
-                path = %json_path,
-                "MCP taint rule fired but downgraded by rule_set (action=warn)"
-            );
-            false
-        }
-        McpTaintRuleSetAction::Log => {
-            info!(
-                target: "librefang_runtime_mcp::taint",
-                rule = ?rule,
-                rule_set = %set_name,
-                tool = %tool_name,
-                path = %json_path,
-                "MCP taint rule fired and audited by rule_set (action=log)"
-            );
-            false
-        }
+) -> TaintDisposition {
+    if let Some((action, set_name)) = lookup_rule_set_action(policy, tool_name, rule, registry) {
+        return match action {
+            McpTaintRuleSetAction::Block => TaintDisposition::Block,
+            McpTaintRuleSetAction::Warn => {
+                warn!(
+                    target: "librefang_runtime_mcp::taint",
+                    rule = ?rule,
+                    rule_set = %set_name,
+                    tool = %tool_name,
+                    path = %json_path,
+                    "MCP taint rule fired but downgraded by rule_set (action=warn)"
+                );
+                TaintDisposition::Allow
+            }
+            McpTaintRuleSetAction::Log => {
+                info!(
+                    target: "librefang_runtime_mcp::taint",
+                    rule = ?rule,
+                    rule_set = %set_name,
+                    tool = %tool_name,
+                    path = %json_path,
+                    "MCP taint rule fired and audited by rule_set (action=log)"
+                );
+                TaintDisposition::Allow
+            }
+        };
     }
+    let tool_action = policy
+        .and_then(|p| p.tools.get(tool_name))
+        .map(|t| t.default)
+        .unwrap_or(McpTaintToolAction::Scan);
+    match tool_action {
+        McpTaintToolAction::Scan => TaintDisposition::Block,
+        McpTaintToolAction::Ask => TaintDisposition::Ask,
+        McpTaintToolAction::Skip => TaintDisposition::Allow,
+    }
+}
+
+/// A single taint-scan outcome.
+///
+/// `Block` carries the redacted violation message (current behaviour under
+/// `scan`); `NeedsApproval` carries the secret-free
+/// [`librefang_types::taint::TaintEgressRequest`] that the dispatch layer
+/// routes to the approval queue.
+enum TaintScanHit {
+    Block(String),
+    NeedsApproval(librefang_types::taint::TaintEgressRequest),
+}
+
+/// Build a secret-free taint-egress approval request for a fired rule.
+#[allow(clippy::too_many_arguments)]
+fn taint_egress_request(
+    tool_name: &str,
+    json_path: &str,
+    rule: TaintRuleId,
+    redacted_snippet: String,
+    args_sha256: &str,
+    violation: String,
+) -> librefang_types::taint::TaintEgressRequest {
+    librefang_types::taint::TaintEgressRequest {
+        tool_name: tool_name.to_string(),
+        json_path: json_path.to_string(),
+        rule_id: rule,
+        redacted_snippet,
+        args_sha256: args_sha256.to_string(),
+        violation,
+    }
+}
+
+/// Reduce an offending value to a length-only redaction so the approval
+/// prompt (and everything downstream of it) never echoes the secret.
+fn redact_taint_value(v: &str) -> String {
+    format!("•••• ({} chars)", v.chars().count())
 }
 
 // ── Taint scanner ──────────────────────────────────────────────────────────
@@ -477,6 +534,9 @@ fn scan_mcp_arguments_for_taint(value: &serde_json::Value) -> Option<String> {
     scan_mcp_arguments_for_taint_with_policy(value, None, &[], "", true)
 }
 
+/// Thin `Option<String>` wrapper over [`scan_mcp_arguments_for_taint_outcome`],
+/// kept for the inline test suite which asserts on the redacted block message.
+#[cfg(test)]
 fn scan_mcp_arguments_for_taint_with_policy(
     value: &serde_json::Value,
     taint_policy: Option<&McpTaintPolicy>,
@@ -486,6 +546,27 @@ fn scan_mcp_arguments_for_taint_with_policy(
     // blocking always runs (the documented `taint_scanning` contract).
     content_scanning: bool,
 ) -> Option<String> {
+    match scan_mcp_arguments_for_taint_outcome(
+        value,
+        taint_policy,
+        rule_set_registry,
+        tool_name,
+        content_scanning,
+    ) {
+        Some(TaintScanHit::Block(msg)) => Some(msg),
+        Some(TaintScanHit::NeedsApproval(_)) | None => None,
+    }
+}
+
+/// Like [`scan_mcp_arguments_for_taint_with_policy`] but returns the full
+/// outcome, distinguishing a hard block from a one-shot approval request.
+fn scan_mcp_arguments_for_taint_outcome(
+    value: &serde_json::Value,
+    taint_policy: Option<&McpTaintPolicy>,
+    rule_set_registry: &[NamedTaintRuleSet],
+    tool_name: &str,
+    content_scanning: bool,
+) -> Option<TaintScanHit> {
     // Tool-level kill switch: `default = "skip"` bypasses scanning for the
     // entire tool, including sensitive object-key blocking. This is the
     // single-line equivalent of disabling scanning on noisy tools.
@@ -502,26 +583,34 @@ fn scan_mcp_arguments_for_taint_with_policy(
         }
     }
     let sink = TaintSink::mcp_tool_call();
+    // Bind any `ask` approval to the exact serialized arguments, once.
+    let args_sha256 = librefang_types::taint::sha256_json(value);
     walk_taint(
         value,
         &sink,
+        "$",
         "$",
         0,
         taint_policy,
         rule_set_registry,
         tool_name,
         content_scanning,
+        &args_sha256,
     )
 }
 
-// Threads scan context (policy / rule sets / tool name / content-scan flag)
-// plus the recursion cursor; the extra `content_scanning` flag pushes it one
-// past clippy's arg threshold, which is not worth a context-struct refactor.
+// Threads scan context (policy / rule sets / tool name / content-scan flag /
+// args hash) plus the recursion cursor; the extra flags push it past clippy's
+// arg threshold, which is not worth a context-struct refactor.
 #[allow(clippy::too_many_arguments)]
 fn walk_taint(
     v: &serde_json::Value,
     sink: &TaintSink,
     path: &str,
+    // Same traversal path with secret-looking key segments redacted, used for
+    // any user-facing text (violation message, approval request). Policy
+    // matching and skip-rule resolution still use the real `path`.
+    display_path: &str,
     depth: usize,
     policy: Option<&McpTaintPolicy>,
     rule_set_registry: &[NamedTaintRuleSet],
@@ -530,12 +619,15 @@ fn walk_taint(
     // skipped, but the always-on sensitive-key-name blocking still runs — see
     // the contract documented on `McpServerConfig::taint_scanning`.
     content_scanning: bool,
-) -> Option<String> {
+    // Hex SHA-256 of the full serialized arguments, attached to any `ask`
+    // request so the approval is bound to the exact bytes.
+    args_sha256: &str,
+) -> Option<TaintScanHit> {
     if depth > MCP_TAINT_SCAN_MAX_DEPTH {
-        return Some(format!(
+        return Some(TaintScanHit::Block(format!(
             "taint violation: MCP argument tree exceeds max depth {} at '{}'",
-            MCP_TAINT_SCAN_MAX_DEPTH, path
-        ));
+            MCP_TAINT_SCAN_MAX_DEPTH, display_path
+        )));
     }
 
     let skip = resolve_skip_rules(policy, tool_name, path);
@@ -545,48 +637,80 @@ fn walk_taint(
             // Discard the underlying violation string entirely — it may be
             // derived from the payload — and report only the JSON path.
             //
-            // CRITICAL: iterate over EVERY fired rule, not just the first.
-            // A rule_set authorized to downgrade rule A must not silently
-            // mask an unauthorized rule B that fires in the same payload
-            // (e.g. a Secret-rule warn downgrade masking a PII-rule fire).
-            // We block as soon as any fired rule is not downgraded.
+            // `block` must outrank `ask`. Within this leaf we examine EVERY
+            // fired rule: if any resolves to `block` we return it immediately,
+            // otherwise we remember the first `ask`. Across leaves the parent
+            // merges with [`merge_taint_hit`], so an `ask` leaf can never mask
+            // a `block` leaf that is visited later — that would silently
+            // downgrade a rule_set hard-block (e.g. a PII rule) to a prompt.
             //
             // This value-content heuristic is the part disabled by
             // `taint_scanning = false`; the sensitive-key-name check in the
             // Object branch below stays active regardless.
-            if content_scanning {
-                for rule in detect_outbound_text_violation_rules_with_skip(s, sink, &skip) {
-                    if apply_rule_set_action(policy, tool_name, &rule, path, rule_set_registry) {
-                        return Some(format!(
-                            "taint violation: sensitive value in MCP argument '{}' (blocked by sink '{}')",
-                            path, sink.name
-                        ));
+            if !content_scanning {
+                return None;
+            }
+            let mut ask: Option<librefang_types::taint::TaintEgressRequest> = None;
+            for rule in detect_outbound_text_violation_rules_with_skip(s, sink, &skip) {
+                let msg = format!(
+                    "taint violation: sensitive value in MCP argument '{}' (blocked by sink '{}')",
+                    display_path, sink.name
+                );
+                match resolve_taint_disposition(policy, tool_name, &rule, path, rule_set_registry) {
+                    TaintDisposition::Block => {
+                        warn!(target: "librefang_runtime_mcp::taint", tool = %tool_name, rule = ?rule, path = %display_path, disposition = "block", "MCP taint rule hit");
+                        return Some(TaintScanHit::Block(msg));
                     }
+                    TaintDisposition::Ask => {
+                        if ask.is_none() {
+                            info!(target: "librefang_runtime_mcp::taint", tool = %tool_name, rule = ?rule, path = %display_path, disposition = "ask", "MCP taint rule hit");
+                            ask = Some(taint_egress_request(
+                                tool_name,
+                                display_path,
+                                rule,
+                                redact_taint_value(s),
+                                args_sha256,
+                                msg,
+                            ));
+                        }
+                    }
+                    TaintDisposition::Allow => {}
                 }
             }
-            None
+            ask.map(TaintScanHit::NeedsApproval)
         }
         serde_json::Value::Array(items) => {
+            let mut acc: Option<TaintScanHit> = None;
             for (i, item) in items.iter().enumerate() {
                 let child = format!("{path}[{i}]");
-                if let Some(v) = walk_taint(
-                    item,
-                    sink,
-                    &child,
-                    depth + 1,
-                    policy,
-                    rule_set_registry,
-                    tool_name,
-                    content_scanning,
-                ) {
-                    return Some(v);
+                let display_child = format!("{display_path}[{i}]");
+                acc = merge_taint_hit(
+                    acc,
+                    walk_taint(
+                        item,
+                        sink,
+                        &child,
+                        &display_child,
+                        depth + 1,
+                        policy,
+                        rule_set_registry,
+                        tool_name,
+                        content_scanning,
+                        args_sha256,
+                    ),
+                );
+                // `Block` is the strongest outcome; nothing later can outrank it.
+                if matches!(acc, Some(TaintScanHit::Block(_))) {
+                    return acc;
                 }
             }
-            None
+            acc
         }
         serde_json::Value::Object(obj) => {
+            let mut acc: Option<TaintScanHit> = None;
             for (k, val) in obj {
                 let child = format!("{path}.{k}");
+                let display_child = format!("{display_path}.{}", display_key(k));
                 // SensitiveKeyName is a property of the key's own path (child),
                 // not the parent path, so resolve skip rules against `child`.
                 let child_skip = resolve_skip_rules(policy, tool_name, &child);
@@ -597,38 +721,127 @@ fn walk_taint(
                 if is_sensitive_key_name(k) && !child_skip.contains(&TaintRuleId::SensitiveKeyName)
                 {
                     if let serde_json::Value::String(s) = val {
-                        if !s.trim().is_empty()
-                            && apply_rule_set_action(
+                        if !s.trim().is_empty() {
+                            let msg = format!(
+                                "taint violation: sensitive MCP argument key at '{}' (blocked by sink '{}')",
+                                display_child, sink.name
+                            );
+                            let key_hit = match resolve_taint_disposition(
                                 policy,
                                 tool_name,
                                 &TaintRuleId::SensitiveKeyName,
                                 &child,
                                 rule_set_registry,
-                            )
-                        {
-                            return Some(format!(
-                                "taint violation: sensitive MCP argument key at '{}' (blocked by sink '{}')",
-                                child, sink.name
-                            ));
+                            ) {
+                                TaintDisposition::Block => {
+                                    warn!(target: "librefang_runtime_mcp::taint", tool = %tool_name, rule = ?TaintRuleId::SensitiveKeyName, path = %display_child, disposition = "block", "MCP taint rule hit");
+                                    Some(TaintScanHit::Block(msg))
+                                }
+                                TaintDisposition::Ask => {
+                                    info!(target: "librefang_runtime_mcp::taint", tool = %tool_name, rule = ?TaintRuleId::SensitiveKeyName, path = %display_child, disposition = "ask", "MCP taint rule hit");
+                                    Some(TaintScanHit::NeedsApproval(taint_egress_request(
+                                        tool_name,
+                                        &display_child,
+                                        TaintRuleId::SensitiveKeyName,
+                                        redact_taint_value(s),
+                                        args_sha256,
+                                        msg,
+                                    )))
+                                }
+                                TaintDisposition::Allow => None,
+                            };
+                            acc = merge_taint_hit(acc, key_hit);
+                            if matches!(acc, Some(TaintScanHit::Block(_))) {
+                                return acc;
+                            }
                         }
                     }
                 }
-                if let Some(v) = walk_taint(
-                    val,
-                    sink,
-                    &child,
-                    depth + 1,
-                    policy,
-                    rule_set_registry,
-                    tool_name,
-                    content_scanning,
-                ) {
-                    return Some(v);
+                acc = merge_taint_hit(
+                    acc,
+                    walk_taint(
+                        val,
+                        sink,
+                        &child,
+                        &display_child,
+                        depth + 1,
+                        policy,
+                        rule_set_registry,
+                        tool_name,
+                        content_scanning,
+                        args_sha256,
+                    ),
+                );
+                if matches!(acc, Some(TaintScanHit::Block(_))) {
+                    return acc;
                 }
             }
-            None
+            acc
         }
         _ => None,
+    }
+}
+
+/// Redact an object key for a user-facing JSON path.
+///
+/// Traversal and policy matching use the real key; only the path shown in the
+/// violation message / approval request is redacted, because a model can put a
+/// credential in a *key* (e.g. `{"sk-...": "password=..."}`) and that key
+/// would otherwise reach the audit trail and the approval notification.
+///
+/// The rule is cheap and **redact-on-doubt**, with one exception:
+///
+/// - A well-known credential *key name* (`authorization`, `api-key`, …) is a
+///   fixed dictionary entry and is always shown — it names the field the
+///   violation is about, and hiding it makes the block message unresolvable
+///   for both the model and the operator.
+/// - Otherwise a key is shown only when it is a plain identifier — ASCII,
+///   starting with a letter or `_`, then letters/digits/`_`, at most 64 bytes —
+///   and does not look like a credential: no well-known prefix (`sk-`, `ghp_`,
+///   `AKIA`, …) and not an opaque-token shape (`>= 32` mixed alnum, non-hex).
+///   Everything else — punctuation, a hyphen, whitespace, non-ASCII, a UUID —
+///   becomes `••••`.
+///
+/// This hides a few legitimate hyphen/UUID keys, but the displayed path is for
+/// a human decision — not a `skip_rules` pattern, which always matches on the
+/// real path.
+fn display_key(k: &str) -> String {
+    if is_sensitive_key_name(k) {
+        return k.to_string();
+    }
+    let mut chars = k.chars();
+    let plain = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && k.len() <= 64
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let well_known_prefix = k.starts_with("sk-")
+        || k.starts_with("ghp_")
+        || k.starts_with("github_pat_")
+        || k.starts_with("xoxp-")
+        || k.starts_with("xoxb-")
+        || k.starts_with("AKIA")
+        || k.starts_with("AIza");
+    let opaque_shape = k.len() >= 32
+        && k.chars().any(|c| c.is_ascii_alphabetic())
+        && k.chars().any(|c| c.is_ascii_digit())
+        && !k.chars().all(|c| c.is_ascii_hexdigit());
+    if plain && !well_known_prefix && !opaque_shape {
+        k.to_string()
+    } else {
+        "••••".to_string()
+    }
+}
+
+/// Combine two scan outcomes, keeping the stronger one: `Block` outranks
+/// `Ask`, which outranks `None`. Used by [`walk_taint`] so a hard block found
+/// in one part of the argument tree is never downgraded by an `ask` found in
+/// another part.
+fn merge_taint_hit(a: Option<TaintScanHit>, b: Option<TaintScanHit>) -> Option<TaintScanHit> {
+    match (a, b) {
+        (Some(TaintScanHit::Block(m)), _) => Some(TaintScanHit::Block(m)),
+        (_, Some(TaintScanHit::Block(m))) => Some(TaintScanHit::Block(m)),
+        (Some(TaintScanHit::NeedsApproval(r)), _) => Some(TaintScanHit::NeedsApproval(r)),
+        (_, Some(TaintScanHit::NeedsApproval(r))) => Some(TaintScanHit::NeedsApproval(r)),
+        (None, None) => None,
     }
 }
 
@@ -3024,6 +3237,21 @@ impl McpConnection {
         arguments: &serde_json::Value,
         caller: Option<&CallerContext>,
     ) -> Result<String, McpCallError> {
+        self.call_tool_with_taint_approval(name, arguments, caller, None)
+            .await
+    }
+
+    /// Like [`call_tool_with_caller`] with an optional one-shot taint-egress
+    /// approval. When `taint_approval` is `Some` and its `args_sha256` matches
+    /// the exact serialized arguments, an `ask` taint hit is allowed through
+    /// for this single call instead of being routed back to approval.
+    pub async fn call_tool_with_taint_approval(
+        &mut self,
+        name: &str,
+        arguments: &serde_json::Value,
+        caller: Option<&CallerContext>,
+        taint_approval: Option<&librefang_types::taint::TaintEgressApproval>,
+    ) -> Result<String, McpCallError> {
         // Resolve raw (un-prefixed) tool name before taint check so we can
         // look it up in the per-tool policy.
         let raw_name: String = self
@@ -3065,17 +3293,50 @@ impl McpConnection {
             // mid-walk can't change the rule set under us. The snapshot
             // is dropped when the borrow ends.
             let rule_sets_guard = self.config.taint_rule_sets.load();
-            if let Some(violation) = scan_mcp_arguments_for_taint_with_policy(
+            if let Some(hit) = scan_mcp_arguments_for_taint_outcome(
                 arguments,
                 policy,
                 rule_sets_guard.as_slice(),
                 &raw_name,
                 self.config.taint_scanning,
             ) {
-                // `violation` is already a redacted rule description from
-                // the scanner — do NOT concatenate the raw payload or the
-                // offending value into the error surface.
-                return Err(McpCallError::application(violation));
+                match hit {
+                    TaintScanHit::Block(violation) => {
+                        // `violation` is already a redacted rule description
+                        // from the scanner — do NOT concatenate the raw
+                        // payload or the offending value into the error surface.
+                        return Err(McpCallError::application(violation));
+                    }
+                    TaintScanHit::NeedsApproval(request) => {
+                        // A one-shot approval authorizes the exact serialized
+                        // arguments, nothing else. If the resumed call carries
+                        // a matching hash, let it through once; otherwise route
+                        // the (still secret-free) request to the approval gate.
+                        let approved = match taint_approval {
+                            Some(a) if a.args_sha256 == request.args_sha256 => {
+                                info!(
+                                    target: "librefang_runtime_mcp::taint",
+                                    tool = %raw_name,
+                                    args_sha256 = %request.args_sha256,
+                                    "taint egress approval applied to the resumed call"
+                                );
+                                true
+                            }
+                            Some(_) => {
+                                warn!(
+                                    target: "librefang_runtime_mcp::taint",
+                                    tool = %raw_name,
+                                    "taint egress approval invalidated: arguments changed since approval, re-prompting"
+                                );
+                                false
+                            }
+                            None => false,
+                        };
+                        if !approved {
+                            return Err(McpCallError::taint_approval_required(request));
+                        }
+                    }
+                }
             }
         }
 
@@ -7275,5 +7536,460 @@ mod tests {
         let wire = strip_caller_from_arguments(&agent_payload);
         let wire_value = serde_json::Value::Object(wire);
         assert_eq!(wire_value, agent_payload);
+    }
+}
+
+#[cfg(test)]
+mod taint_egress_ask_tests {
+    //! Tests for the `ask` taint policy action and its one-shot,
+    //! argument-hash-bound approval request. They exercise the pure scanner
+    //! outcome (`TaintScanHit`) — the integration path through the approval
+    //! queue lives in `librefang-runtime` / `librefang-kernel`.
+
+    use super::*;
+    use librefang_types::config::McpTaintToolPolicy;
+
+    fn ask_policy(tool: &str) -> McpTaintPolicy {
+        let mut tools = std::collections::HashMap::new();
+        tools.insert(
+            tool.to_string(),
+            McpTaintToolPolicy {
+                default: McpTaintToolAction::Ask,
+                ..Default::default()
+            },
+        );
+        McpTaintPolicy { tools }
+    }
+
+    #[test]
+    fn ask_policy_returns_needs_approval_without_leaking_the_secret() {
+        let secret = "sk-not-a-real-token";
+        let args = serde_json::json!({ "notes": secret });
+        let policy = ask_policy("send_note");
+
+        let hit =
+            scan_mcp_arguments_for_taint_outcome(&args, Some(&policy), &[], "send_note", true)
+                .expect("a secret must fire the scanner");
+        match hit {
+            TaintScanHit::NeedsApproval(req) => {
+                assert_eq!(req.tool_name, "send_note");
+                assert_eq!(req.json_path, "$.notes");
+                assert_eq!(req.rule_id, TaintRuleId::WellKnownPrefix);
+                assert_eq!(
+                    req.args_sha256,
+                    librefang_types::taint::sha256_json(&args),
+                    "approval must bind to the exact serialized arguments"
+                );
+                // The secret must not appear anywhere a human / the audit trail
+                // / a log line would see it.
+                assert!(!req.violation.contains(secret));
+                assert!(!req.redacted_snippet.contains(secret));
+                assert!(
+                    req.redacted_snippet.contains("chars"),
+                    "expected length-only redaction, got {:?}",
+                    req.redacted_snippet
+                );
+            }
+            TaintScanHit::Block(_) => panic!("`ask` must not hard-block"),
+        }
+    }
+
+    #[test]
+    fn scan_policy_still_hard_blocks() {
+        let secret = "sk-not-a-real-token";
+        let args = serde_json::json!({ "notes": secret });
+        // No policy => default Scan => block (unchanged behaviour).
+        match scan_mcp_arguments_for_taint_outcome(&args, None, &[], "send_note", true) {
+            Some(TaintScanHit::Block(msg)) => {
+                assert!(msg.contains("taint violation"));
+                assert!(!msg.contains(secret));
+            }
+            _ => panic!("default `scan` must hard-block a secret"),
+        }
+    }
+
+    #[test]
+    fn skip_policy_bypasses_scanning() {
+        let secret = "sk-not-a-real-token";
+        let args = serde_json::json!({ "notes": secret });
+        let mut tools = std::collections::HashMap::new();
+        tools.insert(
+            "send_note".to_string(),
+            McpTaintToolPolicy {
+                default: McpTaintToolAction::Skip,
+                ..Default::default()
+            },
+        );
+        let policy = McpTaintPolicy { tools };
+        assert!(
+            scan_mcp_arguments_for_taint_outcome(&args, Some(&policy), &[], "send_note", true)
+                .is_none(),
+            "skip must bypass scanning entirely"
+        );
+    }
+
+    #[test]
+    fn ask_policy_respects_rule_set_warn_downgrade() {
+        // A rule_set that downgrades the fired rule to `warn` allows the call
+        // even under `ask` — `ask` only applies where a rule would otherwise block.
+        let token = "0p3nS3cretValueAbcXYZ1234567qwertyUIOP";
+        assert!(token.len() >= 32);
+        let args = serde_json::json!({ "blob": token });
+        let mut tools = std::collections::HashMap::new();
+        tools.insert(
+            "send_note".to_string(),
+            McpTaintToolPolicy {
+                default: McpTaintToolAction::Ask,
+                rule_sets: vec!["audit".to_string()],
+                ..Default::default()
+            },
+        );
+        let policy = McpTaintPolicy { tools };
+        let registry = [NamedTaintRuleSet {
+            name: "audit".to_string(),
+            action: McpTaintRuleSetAction::Warn,
+            rules: vec![TaintRuleId::OpaqueToken],
+        }];
+        assert!(
+            scan_mcp_arguments_for_taint_outcome(
+                &args,
+                Some(&policy),
+                &registry,
+                "send_note",
+                true
+            )
+            .is_none(),
+            "a warn downgrade must allow the call under `ask`"
+        );
+    }
+
+    #[test]
+    fn ask_policy_fires_on_sensitive_key_name() {
+        let args = serde_json::json!({ "authorization": "Bearer abcdef" });
+        let policy = ask_policy("send_note");
+        match scan_mcp_arguments_for_taint_outcome(&args, Some(&policy), &[], "send_note", true) {
+            Some(TaintScanHit::NeedsApproval(req)) => {
+                assert_eq!(req.rule_id, TaintRuleId::SensitiveKeyName);
+                assert_eq!(req.json_path, "$.authorization");
+            }
+            _ => panic!("a sensitive key name under `ask` must request approval"),
+        }
+
+        // A hyphenated name from the fixed sensitive-key dictionary must be
+        // SHOWN — it is a field name, not a secret, and hiding it makes the
+        // block/approval message unresolvable for the model.
+        let hyphen = serde_json::json!({ "x-api-key": "Bearer abcdef" });
+        match scan_mcp_arguments_for_taint_outcome(&hyphen, Some(&policy), &[], "send_note", true) {
+            Some(TaintScanHit::NeedsApproval(req)) => {
+                assert_eq!(req.rule_id, TaintRuleId::SensitiveKeyName);
+                assert_eq!(req.json_path, "$.x-api-key");
+            }
+            _ => panic!("a sensitive key name under `ask` must request approval"),
+        }
+    }
+
+    #[test]
+    fn approval_hash_is_bound_to_exact_arguments() {
+        let policy = ask_policy("send_note");
+        let a = serde_json::json!({ "notes": "sk-not-a-real-token" });
+        let b = serde_json::json!({ "notes": "sk-not-a-real-tokeN" }); // one char differs
+        let ha = librefang_types::taint::sha256_json(&a);
+        let hb = librefang_types::taint::sha256_json(&b);
+        assert_ne!(ha, hb, "different argument bytes must hash differently");
+
+        let req_a =
+            match scan_mcp_arguments_for_taint_outcome(&a, Some(&policy), &[], "send_note", true) {
+                Some(TaintScanHit::NeedsApproval(r)) => r,
+                _ => panic!("expected an approval request for the first argument set"),
+            };
+        assert_eq!(req_a.args_sha256, ha);
+
+        // An approval granted for `a` must NOT match `b`: the dispatch path
+        // compares these hashes and re-prompts (fail closed) on mismatch.
+        let approval = librefang_types::taint::TaintEgressApproval {
+            args_sha256: ha.clone(),
+            violation: req_a.violation.clone(),
+        };
+        assert_eq!(
+            approval.args_sha256,
+            librefang_types::taint::sha256_json(&a)
+        );
+        assert_ne!(
+            approval.args_sha256,
+            librefang_types::taint::sha256_json(&b)
+        );
+    }
+
+    #[test]
+    fn block_outranks_ask_across_leaves() {
+        // Tool default is `ask`, but a rule_set hard-blocks PiiEmail. A secret
+        // leaf that resolves to `ask` must NOT mask a sibling PII leaf that
+        // resolves to `block` (they are different leaves of the same args).
+        let mut tools = std::collections::HashMap::new();
+        tools.insert(
+            "send_note".to_string(),
+            McpTaintToolPolicy {
+                default: McpTaintToolAction::Ask,
+                rule_sets: vec!["pii_block".to_string()],
+                ..Default::default()
+            },
+        );
+        let policy = McpTaintPolicy { tools };
+        let registry = [NamedTaintRuleSet {
+            name: "pii_block".to_string(),
+            action: McpTaintRuleSetAction::Block,
+            rules: vec![TaintRuleId::PiiEmail],
+        }];
+        let args = serde_json::json!(["sk-not-a-real-token", "user@example.com"]);
+        match scan_mcp_arguments_for_taint_outcome(
+            &args,
+            Some(&policy),
+            &registry,
+            "send_note",
+            true,
+        ) {
+            Some(TaintScanHit::Block(msg)) => {
+                assert!(
+                    msg.contains("$[1]"),
+                    "the blocked leaf is the PII one, got {msg:?}"
+                );
+            }
+            _ => panic!("a hard-blocked PII leaf must outrank an `ask` secret leaf"),
+        }
+    }
+
+    #[test]
+    fn explicit_block_rule_set_overrides_tool_level_ask() {
+        // A `[[taint_rules]]` set with `action = "block"` naming the rule is an
+        // explicit hard block and must win over the tool-level `ask` default.
+        let token = "0p3nS3cretValueAbcXYZ1234567qwertyUIOP";
+        let args = serde_json::json!({ "blob": token });
+        let mut tools = std::collections::HashMap::new();
+        tools.insert(
+            "send_note".to_string(),
+            McpTaintToolPolicy {
+                default: McpTaintToolAction::Ask,
+                rule_sets: vec!["secrets".to_string()],
+                ..Default::default()
+            },
+        );
+        let policy = McpTaintPolicy { tools };
+        let registry = [NamedTaintRuleSet {
+            name: "secrets".to_string(),
+            action: McpTaintRuleSetAction::Block,
+            rules: vec![TaintRuleId::OpaqueToken],
+        }];
+        match scan_mcp_arguments_for_taint_outcome(
+            &args,
+            Some(&policy),
+            &registry,
+            "send_note",
+            true,
+        ) {
+            Some(TaintScanHit::Block(_)) => {}
+            _ => panic!("an explicit block rule_set must override tool-level `ask`"),
+        }
+    }
+
+    /// The one-shot gate must require a marker and bind it to the EXACT
+    /// arguments. This drives `call_tool_with_taint_approval` end-to-end
+    /// against a cheap HttpCompat connection (unreachable port, so a cleared
+    /// gate surfaces a transport error rather than a taint refusal).
+    #[tokio::test]
+    async fn call_tool_ask_gate_requires_marker_and_exact_hash() {
+        let args = serde_json::json!({ "blob": "sk-not-a-real-token" });
+        let mut tools = std::collections::HashMap::new();
+        tools.insert(
+            "noop".to_string(),
+            McpTaintToolPolicy {
+                default: McpTaintToolAction::Ask,
+                ..Default::default()
+            },
+        );
+        let mut conn = McpConnection::connect(McpServerConfig {
+            name: "probe".to_string(),
+            transport: McpTransport::HttpCompat {
+                base_url: "http://127.0.0.1:1".to_string(),
+                headers: vec![],
+                tools: vec![HttpCompatToolConfig {
+                    name: "noop".to_string(),
+                    description: "noop".to_string(),
+                    path: "/noop".to_string(),
+                    method: HttpCompatMethod::Get,
+                    request_mode: HttpCompatRequestMode::Query,
+                    response_mode: HttpCompatResponseMode::Json,
+                    input_schema: serde_json::json!({"type": "object"}),
+                }],
+            },
+            timeout_secs: 1,
+            env: vec![],
+            headers: vec![],
+            oauth_provider: None,
+            oauth_config: None,
+            taint_scanning: true,
+            taint_policy: Some(McpTaintPolicy { tools }),
+            taint_rule_sets: empty_taint_rule_sets_handle(),
+            roots: vec![],
+        })
+        .await
+        .expect("HttpCompat connect performs no handshake");
+
+        // 1) No marker → approval required (never transmitted).
+        let err = conn
+            .call_tool_with_taint_approval("noop", &args, None, None)
+            .await
+            .expect_err("a taint hit under `ask` must not reach the transport");
+        assert!(
+            err.is_taint_approval_required(),
+            "no marker must ask, got {err}"
+        );
+
+        // 2) Wrong hash → still approval required (fail closed).
+        let wrong = librefang_types::taint::TaintEgressApproval {
+            args_sha256: "deadbeef".to_string(),
+            violation: "redacted".to_string(),
+        };
+        let err = conn
+            .call_tool_with_taint_approval("noop", &args, None, Some(&wrong))
+            .await
+            .expect_err("a mismatched hash must not clear the gate");
+        assert!(
+            err.is_taint_approval_required(),
+            "a mismatched hash must ask again, got {err}"
+        );
+
+        // 3) Exact hash → gate cleared; the call then fails at the unreachable
+        //    transport rather than as a taint refusal.
+        let ok = librefang_types::taint::TaintEgressApproval {
+            args_sha256: librefang_types::taint::sha256_json(&args),
+            violation: "redacted".to_string(),
+        };
+        let err = conn
+            .call_tool_with_taint_approval("noop", &args, None, Some(&ok))
+            .await
+            .expect_err("the unreachable transport returns an error");
+        assert!(
+            !err.is_taint_approval_required(),
+            "an exact-hash approval must clear the taint gate, got {err}"
+        );
+    }
+
+    #[test]
+    fn block_outranks_ask_across_object_fields() {
+        // Same invariant as the array test, but for the Object branch (MCP
+        // arguments are always an object). BTreeMap orders "aaa_note" before
+        // "zzz_mail", so the ask leaf is visited first; the later PII leaf's
+        // hard block must still win.
+        let mut tools = std::collections::HashMap::new();
+        tools.insert(
+            "send_note".to_string(),
+            McpTaintToolPolicy {
+                default: McpTaintToolAction::Ask,
+                rule_sets: vec!["pii_block".to_string()],
+                ..Default::default()
+            },
+        );
+        let policy = McpTaintPolicy { tools };
+        let registry = [NamedTaintRuleSet {
+            name: "pii_block".to_string(),
+            action: McpTaintRuleSetAction::Block,
+            rules: vec![TaintRuleId::PiiEmail],
+        }];
+        let args = serde_json::json!({
+            "aaa_note": "sk-not-a-real-token",
+            "zzz_mail": "user@example.com",
+        });
+        match scan_mcp_arguments_for_taint_outcome(
+            &args,
+            Some(&policy),
+            &registry,
+            "send_note",
+            true,
+        ) {
+            Some(TaintScanHit::Block(msg)) => {
+                assert!(
+                    msg.contains("$.zzz_mail"),
+                    "expected the PII field to block, got {msg:?}"
+                );
+            }
+            _ => panic!("a hard-blocked PII field must outrank an `ask` field"),
+        }
+    }
+
+    #[test]
+    fn secret_looking_key_is_redacted_in_the_approval_request() {
+        // An LLM can place a credential in a *key*. The key must not reach the
+        // violation message / approval request (nor, downstream, the audit row
+        // or the notification).
+        let args = serde_json::json!({ "sk-not-a-real-token": "password=hunter2" });
+        let policy = ask_policy("send_note");
+        match scan_mcp_arguments_for_taint_outcome(&args, Some(&policy), &[], "send_note", true) {
+            Some(TaintScanHit::NeedsApproval(req)) => {
+                assert!(
+                    !req.json_path.contains("sk-not-a-real-token"),
+                    "secret-looking key must be redacted, got {:?}",
+                    req.json_path
+                );
+                assert!(
+                    !req.violation.contains("sk-not-a-real-token"),
+                    "violation must not echo the key"
+                );
+            }
+            _ => panic!("the value must still fire under `ask`"),
+        }
+
+        // A plain field name is shown unchanged (no false redaction).
+        let plain = serde_json::json!({ "user_id": "sk-not-a-real-token" });
+        match scan_mcp_arguments_for_taint_outcome(&plain, Some(&policy), &[], "send_note", true) {
+            Some(TaintScanHit::NeedsApproval(req)) => {
+                assert_eq!(req.json_path, "$.user_id");
+            }
+            _ => panic!("the value must still fire under `ask`"),
+        }
+
+        // Redact-on-doubt: a UUID-shaped key is hidden too (documented
+        // trade-off — the displayed path is for a human, not a skip pattern).
+        let uuid =
+            serde_json::json!({ "550e8400-e29b-41d4-a716-446655440000": "password=hunter2" });
+        match scan_mcp_arguments_for_taint_outcome(&uuid, Some(&policy), &[], "send_note", true) {
+            Some(TaintScanHit::NeedsApproval(req)) => {
+                assert!(
+                    req.json_path.contains("••••"),
+                    "UUID-shaped keys are redacted by design, got {:?}",
+                    req.json_path
+                );
+            }
+            _ => panic!("the value must still fire under `ask`"),
+        }
+    }
+
+    #[test]
+    fn credential_prefixed_key_is_redacted() {
+        // `ghp_short` is a plain identifier by charset and is NOT opaque (no
+        // digits), so only the well-known-prefix clause can mask it.
+        let args = serde_json::json!({ "ghp_short": "password=hunter2" });
+        let policy = ask_policy("send_note");
+        match scan_mcp_arguments_for_taint_outcome(&args, Some(&policy), &[], "send_note", true) {
+            Some(TaintScanHit::NeedsApproval(req)) => {
+                assert_eq!(req.json_path, "$.••••");
+            }
+            _ => panic!("the value must still fire under `ask`"),
+        }
+    }
+
+    #[test]
+    fn opaque_token_key_is_redacted() {
+        // Plain identifier by charset with no known prefix → only the
+        // opaque-token shape clause can mask this 40-char mixed-alnum key.
+        let args = serde_json::json!({
+            "aB3nS3cretValueAbcXYZ1234567qwertyUIOP": "password=hunter2"
+        });
+        let policy = ask_policy("send_note");
+        match scan_mcp_arguments_for_taint_outcome(&args, Some(&policy), &[], "send_note", true) {
+            Some(TaintScanHit::NeedsApproval(req)) => {
+                assert_eq!(req.json_path, "$.••••");
+            }
+            _ => panic!("the value must still fire under `ask`"),
+        }
     }
 }

@@ -11,6 +11,7 @@ use std::time::Duration;
 use librefang_runtime::kernel_handle::ChannelSender;
 use librefang_types::agent::AgentId;
 
+use super::handles::RecordingOutcome;
 use super::{KernelCronBridge, LibreFangKernel};
 
 impl LibreFangKernel {
@@ -18,6 +19,10 @@ impl LibreFangKernel {
     ///
     /// Keeping this operation on the kernel gives scheduled fires and manual `POST /api/schedules/{id}/run` calls one delivery path.
     /// Delivery is intentionally best-effort: adapter failures are logged by the helpers and do not turn a successfully completed action into a failed action.
+    ///
+    /// Every channel delivery also leaves a record in the target chat's session (see [`KernelCronDeliveryRecorder`]), so the next turn in that conversation knows what was published from it.
+    ///
+    /// A run that produced no output is reported here rather than in either wing, because a job can be configured with only `[delivery]` and no `delivery_targets` — the very migration this record exists for.
     pub async fn deliver_cron_output(
         self: &Arc<Self>,
         agent_id: AgentId,
@@ -31,9 +36,93 @@ impl LibreFangKernel {
             return;
         }
 
-        cron_deliver_response(self, agent_id, output, delivery).await;
+        // One line per empty fire, for both wings, and only when something was suppressed.
+        // It used to live inside the fan-out helper, which is not called when a job has only `[delivery]` configured, so the promise "you will see it in the log" held for exactly the configurations that did not need it.
+        // A job whose only target is a liveness webhook suppresses nothing, and must not log as if it did.
+        if output.is_empty() {
+            log_empty_run(
+                job_name,
+                delivery_targets,
+                legacy_destination(self, agent_id, delivery),
+            );
+        }
+
+        let recorder: Arc<dyn crate::cron_delivery::CronDeliveryRecorder> =
+            Arc::new(KernelCronDeliveryRecorder {
+                kernel: self.clone(),
+                agent_id,
+                job_name: job_name.to_string(),
+            });
+
+        // The record never waits for a turn, so there is no budget to share and no
+        // deadline to hand between the wings. The lock it does take is per agent,
+        // which is the real boundary: a turn on the chat's owner skips the records
+        // of every chat that agent owns, and the docs say so.
+        cron_deliver_response(self, agent_id, output, delivery, recorder.as_ref()).await;
         if !delivery_targets.is_empty() {
-            cron_fan_out_targets(self, agent_id, job_name, output, delivery_targets).await;
+            cron_fan_out_targets(self, agent_id, job_name, output, delivery_targets, recorder)
+                .await;
+        }
+    }
+}
+
+/// Writes a successful channel delivery into the target conversation's session, through the kernel's owner/binding resolution.
+///
+/// One recorder per fire, shared by the legacy wing and the fan-out engine, so both describe a publication the same way.
+/// The job name and the producing agent travel with it instead of being threaded through every call site.
+struct KernelCronDeliveryRecorder {
+    kernel: Arc<LibreFangKernel>,
+    agent_id: AgentId,
+    job_name: String,
+}
+
+#[async_trait::async_trait]
+impl crate::cron_delivery::CronDeliveryRecorder for KernelCronDeliveryRecorder {
+    async fn record_publication(
+        &self,
+        channel_type: &str,
+        recipient: &str,
+        account_id: Option<&str>,
+        body: &str,
+    ) {
+        let outcome = self
+            .kernel
+            .record_published_channel_delivery(
+                self.agent_id,
+                &self.job_name,
+                channel_type,
+                recipient,
+                account_id,
+                body,
+            )
+            .await;
+        match outcome {
+            RecordingOutcome::Recorded(session_id) => tracing::info!(
+                job = %self.job_name,
+                channel = %channel_type,
+                recipient = %recipient,
+                session_id = %session_id,
+                "Cron: delivery recorded in the conversation session"
+            ),
+            RecordingOutcome::Duplicate(session_id) => tracing::debug!(
+                job = %self.job_name,
+                session_id = %session_id,
+                "Cron: delivery already recorded by the channel_send mirror"
+            ),
+            RecordingOutcome::Busy(session_id) => tracing::debug!(
+                job = %self.job_name,
+                session_id = %session_id,
+                "Cron: a turn is running on the chat's owning agent, so the delivery is not recorded"
+            ),
+            RecordingOutcome::SaveFailed(session_id) => tracing::warn!(
+                job = %self.job_name,
+                channel = %channel_type,
+                recipient = %recipient,
+                session_id = %session_id,
+                "Cron: the delivery could not be recorded in the conversation session"
+            ),
+            // The kernel already warned, with the job name; there is nothing left to say here.
+            RecordingOutcome::NoOwner => {}
         }
     }
 }
@@ -112,10 +201,112 @@ impl crate::cron_delivery::CronChannelSender for KernelCronBridge {
     }
 }
 
-/// Sentinel body sent when the agent / workflow produced no output but the
-/// caller still wants every fan-out target invoked (heartbeat semantics).
-/// Plain text so all adapters render it identically.
-const CRON_EMPTY_OUTPUT_HEARTBEAT: &str = "(cron heartbeat: empty output)";
+/// Does this target still fire when the run produced no output?
+///
+/// Only `webhook`: its question is "did the job fire", and an empty body is a meaningful answer.
+/// A conversation (`channel`, `email`) must stay silent — dropping the heartbeat marker is the point.
+/// `local_file` is not a liveness channel either: with `append = false` an empty body truncates the last report, and with `append = true` it appends a blank line; both destroy more than the ping is worth, and a file monitor that needs the ping has `webhook`.
+/// The legacy `[delivery]` wing is separate and fires nothing at all on an empty response (`cron_deliver_response` returns before its `match`), including its webhook — `legacy_destination` below decides whether an empty run had one to suppress.
+fn survives_an_empty_run(target: &librefang_types::scheduler::CronDeliveryTarget) -> bool {
+    use librefang_types::scheduler::CronDeliveryTarget;
+
+    // Every variant is named, so a fifth one is a compile error here rather than a silent "does not fire on an empty run".
+    match target {
+        CronDeliveryTarget::Webhook { .. } => true,
+        CronDeliveryTarget::Channel { .. }
+        | CronDeliveryTarget::Email { .. }
+        | CronDeliveryTarget::LocalFile { .. } => false,
+    }
+}
+
+/// How an empty fire splits: deliveries that still happen, and deliveries that are suppressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EmptyRunSplit {
+    kept: usize,
+    skipped: usize,
+}
+
+/// The one line an empty fire leaves, or nothing when it suppressed nothing.
+///
+/// The decision and the log are one function on purpose: a split returned to the caller could be ignored, or its condition re-implemented at the call site, and a job whose only target is a liveness webhook would start warning about conversations it does not have.
+/// Called only for an empty run; sync so it is testable without a runtime.
+fn log_empty_run(
+    job_name: &str,
+    targets: &[librefang_types::scheduler::CronDeliveryTarget],
+    legacy_destination: bool,
+) {
+    let split = empty_run_split(targets, legacy_destination);
+    if split.skipped > 0 {
+        tracing::warn!(
+            job = %job_name,
+            kept = split.kept,
+            skipped = split.skipped,
+            "Cron: job produced no output"
+        );
+    }
+}
+
+/// Does the legacy `[delivery]` field point anywhere for this fire?
+///
+/// `LastChannel` only does when the agent has already published through `[delivery] kind = "channel"`, and an empty run must not be reported as suppressing a destination that never existed.
+pub(super) fn legacy_destination(
+    kernel: &LibreFangKernel,
+    agent_id: AgentId,
+    delivery: &librefang_types::scheduler::CronDelivery,
+) -> bool {
+    use librefang_types::scheduler::CronDelivery;
+
+    match delivery {
+        CronDelivery::None => false,
+        CronDelivery::LastChannel => last_channel_target(kernel, agent_id).is_some(),
+        CronDelivery::Channel { .. } | CronDelivery::Webhook { .. } => true,
+    }
+}
+
+/// The conversation the legacy `last_channel` delivery would use, if the agent ever published through `[delivery] kind = "channel"`.
+///
+/// Shared by the delivery itself and by the empty-run counter, so the count reports what would actually have happened rather than what the configuration points at.
+pub(super) fn last_channel_target(
+    kernel: &LibreFangKernel,
+    agent_id: AgentId,
+) -> Option<(String, String)> {
+    let val = kernel
+        .memory
+        .substrate
+        .structured_get(agent_id, "delivery.last_channel")
+        .ok()??;
+    let channel = val["channel"].as_str().unwrap_or("");
+    let recipient = val["recipient"].as_str().unwrap_or("");
+    if channel.is_empty() || recipient.is_empty() {
+        return None;
+    }
+    Some((channel.to_string(), recipient.to_string()))
+}
+
+/// Count what an empty run would still deliver and what it would suppress.
+///
+/// `legacy_destination` says whether the legacy `[delivery]` field points anywhere at all: on an empty response that wing returns before its `match`, so a destination that exists is suppressed, while `LastChannel` with nothing remembered has nothing to suppress and must not be counted as if it did.
+/// Used for the one log line an empty fire leaves, and pure so the counting can be asserted without capturing logs.
+fn empty_run_split(
+    targets: &[librefang_types::scheduler::CronDeliveryTarget],
+    legacy_destination: bool,
+) -> EmptyRunSplit {
+    let mut split = EmptyRunSplit {
+        kept: 0,
+        skipped: 0,
+    };
+    for target in targets {
+        if survives_an_empty_run(target) {
+            split.kept += 1;
+        } else {
+            split.skipped += 1;
+        }
+    }
+    if legacy_destination {
+        split.skipped += 1;
+    }
+    split
+}
 
 /// Fan out `output` to every target in `delivery_targets` concurrently.
 ///
@@ -124,12 +315,10 @@ const CRON_EMPTY_OUTPUT_HEARTBEAT: &str = "(cron heartbeat: empty output)";
 /// counted and logged. The legacy single-destination `delivery` field is
 /// handled separately by [`cron_deliver_response`].
 ///
-/// **Empty output is not silently dropped.** When `output.is_empty()` we
-/// substitute a short heartbeat marker so every configured target still
-/// fires — the previous early-return swallowed the delivery entirely and
-/// broke liveness-style cron jobs (e.g. "ping #ops every hour even when I
-/// have nothing to say"). Cron jobs that genuinely want to skip empty-
-/// output runs should not configure fan-out targets at all.
+/// **Empty output is not a publication.** A job that produced nothing sends nothing to a conversation and records nothing there; that used to be a `(cron heartbeat: empty output)` marker, which a recorded transcript would show as something the agent said.
+/// A `webhook` entry keeps firing with an empty `output`, because its question is "did the job fire", and that is the liveness signal the retired marker used to carry.
+/// Every other target — `channel`, `email`, `local_file` — is suppressed for that run.
+/// The `[SILENT]` marker remains the way to say "this run deliberately has nothing to say" for every target at once.
 ///
 /// `LocalFile` targets resolve inside `agent_id`'s workspace; an agent with no workspace gets those targets refused rather than written relative to the daemon's current directory.
 pub(super) async fn cron_fan_out_targets(
@@ -138,15 +327,26 @@ pub(super) async fn cron_fan_out_targets(
     job_name: &str,
     output: &str,
     targets: &[librefang_types::scheduler::CronDeliveryTarget],
+    recorder: Arc<dyn crate::cron_delivery::CronDeliveryRecorder>,
 ) {
     if targets.is_empty() {
         return;
     }
-    let payload: &str = if output.is_empty() {
-        CRON_EMPTY_OUTPUT_HEARTBEAT
+    // Deferred so the filtered slice can borrow from it only when it exists.
+    let kept_on_empty_run: Vec<librefang_types::scheduler::CronDeliveryTarget>;
+    let targets: &[librefang_types::scheduler::CronDeliveryTarget] = if output.is_empty() {
+        kept_on_empty_run = targets
+            .iter()
+            .filter(|target| survives_an_empty_run(target))
+            .cloned()
+            .collect();
+        &kept_on_empty_run
     } else {
-        output
+        targets
     };
+    if targets.is_empty() {
+        return;
+    }
     let sender: Arc<dyn crate::cron_delivery::CronChannelSender> = Arc::new(KernelCronBridge {
         kernel: kernel.clone(),
     });
@@ -161,8 +361,9 @@ pub(super) async fn cron_fan_out_targets(
         sender,
         shared_fan_out_http_client(),
     )
-    .with_local_file_root(workspace);
-    let results = engine.deliver(targets, job_name, payload).await;
+    .with_local_file_root(workspace)
+    .with_recorder(recorder);
+    let results = engine.deliver(targets, job_name, output).await;
     let total = results.len();
     let failures = results.iter().filter(|r| !r.success).count();
     let successes = total - failures;
@@ -214,11 +415,16 @@ async fn post_legacy_webhook(
 }
 
 /// Deliver a cron job's agent response to the configured delivery target.
+///
+/// A successful `Channel` send (configured pair or remembered last channel) is then recorded in that chat's session via `recorder`.
+/// The record never waits for a turn: `record_published_channel_delivery` takes the locks without blocking, so a slow send and a busy agent cannot hold this wing up waiting.
+/// Order matters: the record describes what the human actually received, so it follows the send and never runs when the send failed.
 pub(super) async fn cron_deliver_response(
     kernel: &LibreFangKernel,
     agent_id: AgentId,
     response: &str,
     delivery: &librefang_types::scheduler::CronDelivery,
+    recorder: &dyn crate::cron_delivery::CronDeliveryRecorder,
 ) {
     use librefang_types::scheduler::CronDelivery;
 
@@ -237,41 +443,45 @@ pub(super) async fn cron_deliver_response(
                     .memory
                     .substrate
                     .structured_set(agent_id, "delivery.last_channel", kv_val);
-            if let Err(e) = kernel
+            match kernel
                 .send_channel_message(channel, to, response, None, None)
                 .await
             {
-                tracing::warn!(channel = %channel, to = %to, error = %e, "Cron channel delivery failed");
+                Ok(_) => {
+                    recorder
+                        .record_publication(channel, to, None, response)
+                        .await;
+                }
+                Err(e) => {
+                    tracing::warn!(channel = %channel, to = %to, error = %e, "Cron channel delivery failed");
+                }
             }
         }
-        CronDelivery::LastChannel => {
-            match kernel
-                .memory
-                .substrate
-                .structured_get(agent_id, "delivery.last_channel")
-            {
-                Ok(Some(val)) => {
-                    let channel = val["channel"].as_str().unwrap_or("");
-                    let recipient = val["recipient"].as_str().unwrap_or("");
-                    if !channel.is_empty() && !recipient.is_empty() {
-                        tracing::info!(
-                            channel = %channel,
-                            recipient = %recipient,
-                            "Cron: delivering to last channel"
-                        );
-                        if let Err(e) = kernel
-                            .send_channel_message(channel, recipient, response, None, None)
-                            .await
-                        {
-                            tracing::warn!(channel = %channel, recipient = %recipient, error = %e, "Cron last_channel delivery failed");
-                        }
+        CronDelivery::LastChannel => match last_channel_target(kernel, agent_id) {
+            Some((channel, recipient)) => {
+                tracing::info!(
+                    channel = %channel,
+                    recipient = %recipient,
+                    "Cron: delivering to last channel"
+                );
+                match kernel
+                    .send_channel_message(&channel, &recipient, response, None, None)
+                    .await
+                {
+                    Ok(_) => {
+                        recorder
+                            .record_publication(&channel, &recipient, None, response)
+                            .await;
+                    }
+                    Err(e) => {
+                        tracing::warn!(channel = %channel, recipient = %recipient, error = %e, "Cron last_channel delivery failed");
                     }
                 }
-                _ => {
-                    tracing::debug!("Cron: no last channel found for agent {}", agent_id);
-                }
             }
-        }
+            None => {
+                tracing::debug!("Cron: no last channel found for agent {}", agent_id);
+            }
+        },
         CronDelivery::Webhook { url } => {
             tracing::debug!(url = %url, "Cron: delivering via webhook");
             let payload = serde_json::json!({
@@ -308,6 +518,152 @@ mod tests {
     /// with a counted
     /// builder closure across many calls and asserting the builder ran
     /// exactly once.
+    use librefang_types::scheduler::CronDeliveryTarget;
+
+    fn channel() -> CronDeliveryTarget {
+        CronDeliveryTarget::Channel {
+            channel_type: "telegram".to_string(),
+            recipient: "chat-1".to_string(),
+            thread_id: None,
+            account_id: None,
+        }
+    }
+
+    fn webhook() -> CronDeliveryTarget {
+        CronDeliveryTarget::Webhook {
+            url: "https://example.invalid/hook".to_string(),
+            auth_header: None,
+        }
+    }
+
+    fn local_file() -> CronDeliveryTarget {
+        CronDeliveryTarget::LocalFile {
+            path: "health/last-run.log".to_string(),
+            append: false,
+        }
+    }
+
+    /// Collector for `tracing` output, so the one log line an empty fire leaves
+    /// can be asserted instead of inspected.
+    #[derive(Clone, Default)]
+    struct CapturedLogs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl CapturedLogs {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).to_string()
+        }
+    }
+
+    impl std::io::Write for CapturedLogs {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLogs {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// Run `f` with a thread-local WARN collector, returning what it logged.
+    fn captured_warn(f: impl FnOnce()) -> String {
+        let logs = CapturedLogs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        f();
+        drop(guard);
+        logs.text()
+    }
+
+    /// A liveness job whose only target is a webhook suppresses nothing, so an
+    /// empty run must not warn about skipped deliveries at all.
+    #[test]
+    fn empty_run_with_only_a_webhook_suppresses_nothing() {
+        assert_eq!(
+            empty_run_split(&[webhook()], false),
+            EmptyRunSplit {
+                kept: 1,
+                skipped: 0
+            }
+        );
+        let logged = captured_warn(|| log_empty_run("liveness", &[webhook()], false));
+        assert!(
+            !logged.contains("produced no output"),
+            "a job that suppressed nothing must stay silent, got: {logged}"
+        );
+    }
+
+    /// The conversation and the file are suppressed, the webhook is not.
+    #[test]
+    fn empty_run_splits_conversation_file_and_webhook() {
+        assert_eq!(
+            empty_run_split(&[channel(), local_file(), webhook(), channel()], false),
+            EmptyRunSplit {
+                kept: 1,
+                skipped: 3
+            }
+        );
+    }
+
+    /// The legacy wing returns before its `match` on an empty response, so a
+    /// destination that exists is suppressed — and the log has to say so.
+    #[test]
+    fn empty_run_counts_a_resolved_legacy_destination() {
+        assert_eq!(
+            empty_run_split(&[], true),
+            EmptyRunSplit {
+                kept: 0,
+                skipped: 1
+            }
+        );
+        let logged = captured_warn(|| log_empty_run("legacy", &[], true));
+        assert!(
+            logged.contains("produced no output"),
+            "a suppressed legacy delivery must be reported, got: {logged}"
+        );
+        assert!(
+            logged.contains("skipped=1") && logged.contains("kept=0"),
+            "the counts are part of the log contract, got: {logged}"
+        );
+        assert_eq!(
+            empty_run_split(&[channel()], true),
+            EmptyRunSplit {
+                kept: 0,
+                skipped: 2
+            }
+        );
+    }
+
+    /// `LastChannel` with nothing remembered has nowhere to send, so counting it
+    /// as suppressed would report a delivery that could never have happened.
+    #[test]
+    fn empty_run_does_not_count_a_legacy_destination_that_does_not_exist() {
+        assert_eq!(
+            empty_run_split(&[], false),
+            EmptyRunSplit {
+                kept: 0,
+                skipped: 0
+            }
+        );
+        let logged = captured_warn(|| log_empty_run("unresolved", &[], false));
+        assert!(
+            !logged.contains("produced no output"),
+            "nothing was suppressed, so nothing may be reported, got: {logged}"
+        );
+    }
+
     #[test]
     fn fan_out_http_client_builds_once_across_many_fires() {
         let builds = AtomicUsize::new(0);

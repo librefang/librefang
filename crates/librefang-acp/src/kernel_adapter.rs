@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::sync::RwLock;
 
-use agent_client_protocol::schema::v1::SessionId as AcpSessionId;
+use agent_client_protocol::v1::schema::SessionId as AcpSessionId;
 use async_trait::async_trait;
 use librefang_kernel::kernel_handle::{AcpFsBridge, AcpTerminalBridge, KernelHandle};
 use librefang_kernel::AgentSubsystemApi;

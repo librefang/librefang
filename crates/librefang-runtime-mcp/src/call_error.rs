@@ -22,7 +22,9 @@
 
 use std::sync::Arc;
 
-/// Which of the two failure modes an MCP tool call hit — see the module docs for the rule that separates them.
+use librefang_types::taint::TaintEgressRequest;
+
+/// Which of the failure modes an MCP tool call hit — see the module docs for the rule that separates them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpErrorKind {
     /// The server answered with an error. The connection is fine.
@@ -30,6 +32,9 @@ pub enum McpErrorKind {
     /// No usable answer arrived: timeout, closed transport, dead pipe, undecodable response.
     /// The connection may need rebuilding.
     Transport,
+    /// A taint rule fired under a `ask` policy action: the call is not
+    /// refused, but must be routed to human approval before transmit.
+    TaintApprovalRequired,
 }
 
 /// A classified MCP tool-call failure.
@@ -39,6 +44,9 @@ pub enum McpErrorKind {
 pub struct McpCallError {
     kind: McpErrorKind,
     message: String,
+    /// Populated only for [`McpErrorKind::TaintApprovalRequired`]. Carries
+    /// the secret-free approval request (no argument content).
+    taint_request: Option<TaintEgressRequest>,
 }
 
 impl McpCallError {
@@ -48,6 +56,7 @@ impl McpCallError {
         Self {
             kind: McpErrorKind::Application,
             message: message.into(),
+            taint_request: None,
         }
     }
 
@@ -56,6 +65,7 @@ impl McpCallError {
         Self {
             kind: McpErrorKind::Transport,
             message: message.into(),
+            taint_request: None,
         }
     }
 
@@ -64,6 +74,17 @@ impl McpCallError {
         Self {
             kind,
             message: message.into(),
+            taint_request: None,
+        }
+    }
+
+    /// A taint rule fired under a `ask` policy action. The `message` is the
+    /// redacted violation (no argument content) so it is safe to display.
+    pub fn taint_approval_required(request: TaintEgressRequest) -> Self {
+        Self {
+            message: request.violation.clone(),
+            kind: McpErrorKind::TaintApprovalRequired,
+            taint_request: Some(request),
         }
     }
 
@@ -76,6 +97,17 @@ impl McpCallError {
     /// The tool-call dispatch path reports health only when this is `true`.
     pub fn is_transport(&self) -> bool {
         self.kind == McpErrorKind::Transport
+    }
+
+    /// Whether this failure is a taint-egress approval request (not a refusal).
+    pub fn is_taint_approval_required(&self) -> bool {
+        self.kind == McpErrorKind::TaintApprovalRequired
+    }
+
+    /// The secret-free taint approval request, if this is a
+    /// [`McpErrorKind::TaintApprovalRequired`] error.
+    pub fn taint_request(&self) -> Option<&TaintEgressRequest> {
+        self.taint_request.as_ref()
     }
 
     /// The human-readable message.

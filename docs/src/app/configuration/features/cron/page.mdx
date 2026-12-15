@@ -116,7 +116,7 @@ Each entry uses a tagged-union shape with `type` selecting the variant.
 |---|---|---|---|
 | `channel` | `channel_type`, `recipient` | `thread_id`, `account_id` | `channel_type` matches the adapter key in `[channels]` (`"telegram"`, `"slack"`, `"discord"`, …). `account_id` resolves to `<channel>:<account_id>` for multi-account setups. |
 | `webhook` | `url` | `auth_header` | URL must start with `http://` or `https://`. URL length capped at 2048. SSRF-blocked hosts are rejected at validation time (see below). |
-| `local_file` | `path` | `append` (default `false`) | Path must be **workspace-relative** — absolute paths and `..` traversal are rejected. With `append = true` the file is opened for append; with `false` (default) each fire overwrites it. |
+| `local_file` | `path` | `append` (default `false`) | Path must be **workspace-relative** — absolute paths and `..` traversal are rejected. With `append = true` the file is opened for append; with `false` (default) each fire overwrites it. A run that produced no output leaves the file untouched. |
 | `email` | `to` | `subject_template` | Routes through the `"email"` channel adapter — that adapter must be registered under `[channels]`. `{job}` placeholder in `subject_template` is replaced with the job name at send time. |
 
 ### Failure isolation
@@ -133,6 +133,45 @@ This isolation is also why `[delivery]` was kept as a separate field instead
 of being merged into `delivery_targets`: legacy single-destination jobs keep
 their existing semantics (the dispatcher's `cron_deliver_response` path) and
 new fan-out targets are layered on top without any migration required.
+
+### Conversation history
+
+A successful `channel` delivery also leaves a record in the target conversation's own session — the session the next inbound message in that chat is dispatched into.
+The next agent turn therefore knows what the job published from that conversation, instead of seeing a transcript that stops at the last human message.
+
+- The record is written **after** the send succeeded.
+  A failed send, a timed-out target, an `email` / `webhook` / `local_file` target, and a `[SILENT]` run record nothing.
+- It carries the same `{"mirror_from": …, "body": …}` envelope that the `channel_send` tool writes for an outbound message, with the same attribution (`mirror_from` is the agent that produced the text, not the chat's owner), so both writers describe one publication the same way.
+- If the job already published the identical text through `channel_send` just before, it is not recorded twice — the transcript keeps one entry for one message the human saw.
+  A real turn in that chat in between makes an identical text a new publication again.
+- Two `channel` targets that address the same chat record once.
+  The sends themselves are unchanged: a duplicated target still delivers twice.
+- A target addressed by sidecar instance name resolves to the channel type, so the record lands in the same session as the conversation itself.
+
+Recording is best-effort: it runs after the send, and a failure to record is logged while the message still counts as delivered.
+It takes the same locks a turn holds, so that turn's final save can never overwrite the record — but it takes them without waiting.
+What that costs depends on which turn is running, because a turn holds one of two locks.
+A **canonical** turn — a scheduled fire on that agent, an agent-to-agent send, an API call — holds the agent lock, so the publication is not recorded in any chat that agent owns.
+A **channel** turn in one conversation holds only that conversation's lock, so the other conversations still get their record and only the busy one is skipped.
+Either way the record is lost rather than delayed, and what it costs the fire is one session read and one write — never a wait for the turn.
+
+### Empty output
+
+A fire that produces no output publishes nothing to a conversation: no `[delivery]` channel, no `channel` or `email` entry of `delivery_targets`, and no record in any chat.
+Earlier releases substituted a `(cron heartbeat: empty output)` marker so liveness-style jobs kept firing; that marker is gone, because once deliveries are part of a chat's history it reads as something the agent said.
+
+A `webhook` entry of `delivery_targets` still fires on an empty run, with an empty `output`, so a receiver whose question is "did the job run" keeps its signal — that is the liveness role the retired marker used to fill.
+Every other target is suppressed for that run, `local_file` included: an empty body would truncate the last report (or append a blank line), which destroys more than the ping is worth.
+Note that the legacy `[delivery] kind = "webhook"` does **not** fire on an empty response — that wing has always returned early — so a liveness ping belongs on `delivery_targets`.
+For a job that deliberately has nothing to say to anybody, use `[SILENT]`.
+
+An empty fire that suppresses something is logged once, for both `[delivery]` and `delivery_targets` (`Cron: job produced no output`, with `kept` and `skipped` counts).
+That log line is the only trace of it: the fire itself still counts as a success, so the job's run history looks exactly like a run that delivered.
+A job whose only target is a liveness webhook suppresses nothing and logs nothing.
+
+If the ping has to stay on the same machine, neither target covers it: `local_file` writes nothing on an empty run, and a `webhook` aimed at a loopback or private address is refused when the job is created.
+For an `agent_turn` job that signal belongs in `pre_check_script` (the script has to live under `<home_dir>/scripts/`), which runs on every *scheduled* fire before the agent is woken and does not depend on what the run produced; it does not run for a manual `POST /api/schedules/{id}/run`.
+A `workflow` job has no such hook, so its liveness signal has to leave the machine: an external webhook endpoint or a channel adapter.
 
 ---
 

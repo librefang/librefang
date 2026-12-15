@@ -108,6 +108,13 @@ export {
   // plugins
   listPlugins,
   listPluginRegistries,
+  // context engine (all read-only)
+  getContextEngineHealth,
+  getContextEngineChain,
+  getContextEngineMetrics,
+  getContextEngineTraces,
+  getContextEngineConfig,
+  getContextEngineSandboxPolicy,
   // schedules & triggers
   listSchedules,
   listTriggers,
@@ -121,6 +128,8 @@ export {
   listSkills,
   getSkillDetail,
   getSupportingFile,
+  // skill version history (#8021)
+  getSkillHistory,
   // skill workshop pending review (#3328)
   listPendingCandidates,
   getPendingCandidate,
@@ -376,6 +385,8 @@ export {
   evolveDeleteSkill,
   evolveWriteFile,
   evolveRemoveFile,
+  // skill version history (#8021)
+  restoreSkillVersion,
   proposeSkillToRegistry,
   installSkill,
   uninstallSkill,
