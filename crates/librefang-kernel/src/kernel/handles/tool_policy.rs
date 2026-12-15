@@ -36,8 +36,7 @@ impl kernel_handle::ToolPolicy for LibreFangKernel {
     }
 
     fn taint_tool_action(&self, tool_name: &str) -> librefang_types::config::TaintToolAction {
-        // Live config: a `[taint_policy]` edit takes effect on reload, like
-        // every other runtime tool check read from `self.config`.
+        // Live config: a `[taint_policy]` edit takes effect on reload, like every other runtime tool check read from `self.config`.
         self.config.load().taint_policy.action_for(tool_name)
     }
 

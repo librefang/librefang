@@ -22,13 +22,10 @@ pub trait ToolPolicy: Send + Sync {
         self.tool_timeout_secs()
     }
 
-    /// Per-tool taint action for a **runtime** egress sink (`web_fetch`,
-    /// `channel_send`, `agent_send`, A2A, …), from `[taint_policy.tools]`.
+    /// Per-tool taint action for a **runtime** egress sink (`web_fetch`, `channel_send`, `agent_send`, A2A, …), from `[taint_policy.tools]`.
     ///
-    /// `scan` is the historical hard block (and the default), `ask` routes a
-    /// would-be-blocked call to the human approval queue, `skip` bypasses the
-    /// check. Default impl returns `scan`, so a mock or a kernel without the
-    /// table behaves exactly as before #8817.
+    /// `scan` is the historical hard block (and the default), `ask` routes a would-be-blocked call to the human approval queue, `skip` bypasses the check.
+    /// Default impl returns `scan`, so a mock or a kernel without the table behaves exactly as before #8817.
     fn taint_tool_action(&self, _tool_name: &str) -> librefang_types::config::TaintToolAction {
         librefang_types::config::TaintToolAction::Scan
     }

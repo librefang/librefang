@@ -4547,13 +4547,10 @@ pub struct KernelConfig {
     /// single tool call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub taint_rules: Vec<NamedTaintRuleSet>,
-    /// Per-tool taint actions for **runtime** (non-MCP) egress sinks —
-    /// `[taint_policy.tools.<tool>] default = "scan" | "ask" | "skip"`.
+    /// Per-tool taint actions for **runtime** (non-MCP) egress sinks — `[taint_policy.tools.<tool>] default = "scan" | "ask" | "skip"`.
     ///
-    /// Kept separate from `taint_rules` on purpose: rule sets only exist for the
-    /// MCP scanner, which walks a JSON argument tree; runtime sinks have named
-    /// egress fields and consult this table directly. An absent entry means
-    /// `scan`, so an empty table preserves the historical hard block.
+    /// Kept separate from `taint_rules` on purpose: rule sets only exist for the MCP scanner, which walks a JSON argument tree; runtime sinks have named egress fields and consult this table directly.
+    /// An absent entry means `scan`, so an empty table preserves the historical hard block.
     #[serde(default, skip_serializing_if = "RuntimeTaintPolicy::is_empty")]
     pub taint_policy: RuntimeTaintPolicy,
     /// A2A (Agent-to-Agent) protocol configuration.
@@ -7358,22 +7355,17 @@ pub struct NamedTaintRuleSet {
 
 /// Action for a single tool under a taint policy.
 ///
-/// Reuses the MCP enum so `scan` / `ask` / `skip` mean exactly the same thing
-/// on both surfaces: `scan` is the historical hard block, `ask` routes a
-/// would-be-blocked call to the human approval queue with a one-shot,
-/// argument-hash-bound grant, `skip` bypasses the check.
+/// Reuses the MCP enum so `scan` / `ask` / `skip` mean exactly the same thing on both surfaces: `scan` is the historical hard block, `ask` routes a would-be-blocked call to the human approval queue with a one-shot, argument-hash-bound grant, `skip` bypasses the check.
 pub type TaintToolAction = McpTaintToolAction;
 
 /// Per-tool policy for a **runtime** egress sink.
 ///
-/// Unlike [`McpTaintToolPolicy`] there are no argument paths or rule sets to
-/// configure: a runtime tool's egress fields are named in code (`$.body`,
-/// `$.message`, `$.headers.<name>`), not discovered by walking a JSON tree.
+/// Unlike [`McpTaintToolPolicy`] there are no argument paths or rule sets to configure: a runtime tool's egress fields are named in code (`$.body`, `$.message`, `$.headers.<name>`), not discovered by walking a JSON tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeTaintToolPolicy {
-    /// What to do when a taint rule fires for this tool. Defaults to `scan`
-    /// (hard block), so an empty policy changes nothing.
+    /// What to do when a taint rule fires for this tool.
+    /// Defaults to `scan` (hard block), so an empty policy changes nothing.
     #[serde(default)]
     pub default: TaintToolAction,
 }
@@ -7388,21 +7380,17 @@ impl Default for RuntimeTaintToolPolicy {
 
 /// Runtime egress taint policy — the `[taint_policy]` table.
 ///
-/// Runtime built-in tools (`web_fetch`, `channel_send`, `agent_send`, …) have
-/// no MCP server to hang a `taint_policy` on, so they get their own top-level
-/// table:
+/// Runtime built-in tools (`web_fetch`, `channel_send`, `agent_send`, …) have no MCP server to hang a `taint_policy` on, so they get their own top-level table:
 ///
 /// ```toml
 /// [taint_policy.tools.web_fetch]
 /// default = "ask"
 /// ```
 ///
-/// Tool names match exactly first, then by the longest matching glob (the same
-/// precedence `[tool_timeouts]` uses). No entry means `scan`.
+/// Tool names match exactly first, then by the longest matching glob (the same precedence `[tool_timeouts]` uses).
+/// No entry means `scan`.
 ///
-/// `[[taint_rules]]` (rule sets with `warn` / `log` downgrades) apply to the MCP
-/// scanner only: runtime sinks have no rule-set registry, and this table
-/// deliberately exposes just `scan` / `ask` / `skip`.
+/// `[[taint_rules]]` (rule sets with `warn` / `log` downgrades) apply to the MCP scanner only: runtime sinks have no rule-set registry, and this table deliberately exposes just `scan` / `ask` / `skip`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeTaintPolicy {
@@ -7417,16 +7405,13 @@ impl RuntimeTaintPolicy {
         self.tools.is_empty()
     }
 
-    /// Resolve the action for `tool`: exact match first, then the longest
-    /// matching glob, then `scan`.
+    /// Resolve the action for `tool`: exact match first, then the longest matching glob, then `scan`.
     pub fn action_for(&self, tool: &str) -> TaintToolAction {
         if let Some(policy) = self.tools.get(tool) {
             return policy.default;
         }
-        // Longest pattern wins (most specific). Equal lengths are broken by the
-        // pattern string — lexicographically smallest wins — so two matching
-        // globs of the same width cannot resolve differently between runs
-        // (`HashMap` iteration order is not stable).
+        // Longest pattern wins (most specific).
+        // Equal lengths are broken by the pattern string — lexicographically smallest wins — so two matching globs of the same width cannot resolve differently between runs (`HashMap` iteration order is not stable).
         self.tools
             .iter()
             .filter(|(pattern, _)| crate::capability::glob_matches(pattern, tool))

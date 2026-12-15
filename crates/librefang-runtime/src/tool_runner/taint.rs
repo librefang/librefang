@@ -231,10 +231,8 @@ pub(super) fn check_taint_outbound_text(payload: &str, sink: &TaintSink) -> Opti
 
 // ── Single egress boundary (#8817) ────────────────────────────────────────
 //
-// Before this, every runtime egress call site turned `Some(violation)` into an
-// error directly: no policy, no `ask`, no visibility. The MCP scanner grew a
-// disposition (`scan` / `ask` / `skip`) in #8816; this is the same decision for
-// the runtime sinks, in one place, so the two surfaces cannot drift.
+// Before this, every runtime egress call site turned `Some(violation)` into an error directly: no policy, no `ask`, no visibility.
+// The MCP scanner grew a disposition (`scan` / `ask` / `skip`) in #8816; this is the same decision for the runtime sinks, in one place, so the two surfaces cannot drift.
 
 /// What an egress check decided about a single outbound field.
 pub(crate) enum EgressOutcome {
@@ -242,19 +240,15 @@ pub(crate) enum EgressOutcome {
     Allow,
     /// Hard block: the redacted violation message, unchanged from before `ask`.
     Block(String),
-    /// A rule fired and the tool's policy says `ask`: hand this to the approval
-    /// queue. Boxed because [`librefang_types::taint::TaintEgressRequest`] is
-    /// much larger than the other variants.
+    /// A rule fired and the tool's policy says `ask`: hand this to the approval queue.
+    /// Boxed because [`librefang_types::taint::TaintEgressRequest`] is much larger than the other variants.
     Ask(Box<TaintEgressRequest>),
 }
 
-/// Policy lookup plus the one-shot grant, threaded to every egress check of a
-/// single tool call.
+/// Policy lookup plus the one-shot grant, threaded to every egress check of a single tool call.
 ///
-/// `granted` is computed once by the dispatcher from the resumed approval
-/// (`sha256_json(args) == approval.args_sha256`); it authorizes *every* field of
-/// this one call, which is what "the operator approved these exact arguments"
-/// means. A changed argument invalidates the hash and re-prompts.
+/// `granted` is computed once by the dispatcher from the resumed approval (`sha256_json(args) == approval.args_sha256`); it authorizes *every* field of this one call, which is what "the operator approved these exact arguments" means.
+/// A changed argument invalidates the hash and re-prompts.
 pub(crate) struct EgressGate<'a> {
     action: librefang_types::config::TaintToolAction,
     tool: &'a str,
@@ -263,9 +257,8 @@ pub(crate) struct EgressGate<'a> {
 }
 
 impl<'a> EgressGate<'a> {
-    /// Resolve the tool's `[taint_policy]` action. No kernel (the MCP HTTP
-    /// bridge, most tests) means no policy to consult, so the historical hard
-    /// block stands.
+    /// Resolve the tool's `[taint_policy]` action.
+    /// No kernel (the MCP HTTP bridge, most tests) means no policy to consult, so the historical hard block stands.
     pub(super) fn new(
         kernel: Option<&'a Arc<dyn librefang_kernel_handle::KernelHandle>>,
         tool: &'a str,
@@ -285,10 +278,7 @@ impl<'a> EgressGate<'a> {
 
     /// Same gate, one-shot grant removed.
     ///
-    /// For a field the operator could not have seen when approving: a grant is
-    /// bound to the arguments, so it must not silently authorize a value the
-    /// boundary derived from something else (e.g. an A2A URL resolved from
-    /// `agent_name`).
+    /// For a field the operator could not have seen when approving: a grant is bound to the arguments, so it must not silently authorize a value the boundary derived from something else (e.g. an A2A URL resolved from `agent_name`).
     pub(super) fn without_grant(&self) -> Self {
         Self {
             action: self.action,
@@ -298,8 +288,7 @@ impl<'a> EgressGate<'a> {
         }
     }
 
-    /// Gate with an explicit action — for tests and for callers that already
-    /// resolved the policy.
+    /// Gate with an explicit action — for tests and for callers that already resolved the policy.
     #[cfg(test)]
     pub(super) fn with_action(
         action: librefang_types::config::TaintToolAction,
@@ -330,17 +319,14 @@ impl<'a> EgressGate<'a> {
             TaintToolAction::Skip => EgressOutcome::Allow,
             TaintToolAction::Scan => EgressOutcome::Block(violation),
             TaintToolAction::Ask => match rule {
-                // A shape only the legacy heuristic recognises has no rule id we
-                // could honestly show an operator, so it stays a hard block
-                // instead of inventing one.
+                // A shape only the legacy heuristic recognises has no rule id we could honestly show an operator, so it stays a hard block instead of inventing one.
                 None => EgressOutcome::Block(violation),
                 Some(rule) => {
                     let request = TaintEgressRequest {
                         tool_name: self.tool.to_string(),
                         json_path: display_egress_field(field),
                         rule_id: rule.clone(),
-                        // Length only: the approval prompt, audit row and
-                        // notification must never echo the value.
+                        // Length only: the approval prompt, audit row and notification must never echo the value.
                         redacted_snippet: format!("•••• ({} chars)", payload.chars().count()),
                         args_sha256: sha256_json(self.args),
                         violation,
@@ -361,9 +347,7 @@ impl<'a> EgressGate<'a> {
 
     /// Free-form text field (channel message, agent prompt, request body).
     ///
-    /// The legacy heuristic stays the decision source — it is what every
-    /// existing test and incident was tuned against — and the rule engine is
-    /// consulted only to name the rule for the approval prompt.
+    /// The legacy heuristic stays the decision source — it is what every existing test and incident was tuned against — and the rule engine is consulted only to name the rule for the approval prompt.
     pub(super) fn text(&self, field: &str, payload: &str, sink: &TaintSink) -> EgressOutcome {
         if self.granted {
             return EgressOutcome::Allow;
@@ -385,9 +369,7 @@ impl<'a> EgressGate<'a> {
         let Some(violation) = check_taint_net_fetch(url) else {
             return EgressOutcome::Allow;
         };
-        // `check_taint_net_fetch` fires on `authorization:` or a `secret_key=`
-        // query parameter, so one of these two rules is what a human is being
-        // asked about.
+        // `check_taint_net_fetch` fires on `authorization:` or a `secret_key=` query parameter, so one of these two rules is what a human is being asked about.
         let rule = if url.to_lowercase().contains("authorization:") {
             TaintRuleId::AuthorizationLiteral
         } else {
@@ -396,8 +378,8 @@ impl<'a> EgressGate<'a> {
         self.decide(field, url, Some(rule), violation)
     }
 
-    /// HTTP header (name + value). Credential *names* are the unambiguous case;
-    /// everything else falls through to the text scanner.
+    /// HTTP header (name + value).
+    /// Credential *names* are the unambiguous case; everything else falls through to the text scanner.
     pub(super) fn header(&self, name: &str, value: &str, sink: &TaintSink) -> EgressOutcome {
         if self.granted {
             return EgressOutcome::Allow;
@@ -411,8 +393,7 @@ impl<'a> EgressGate<'a> {
         {
             Some(TaintRuleId::SensitiveKeyName)
         } else {
-            // A non-credential header carrying a credential-shaped value: name
-            // the rule the text scanner found, if it found one.
+            // A non-credential header carrying a credential-shaped value: name the rule the text scanner found, if it found one.
             detect_outbound_text_violation_rules_with_skip(value, sink, &HashSet::new())
                 .into_iter()
                 .next()
@@ -421,9 +402,8 @@ impl<'a> EgressGate<'a> {
     }
 }
 
-/// Human-facing label for an egress field. Plain field names are kept; a
-/// credential-shaped header name is masked so the prompt does not print it
-/// (redact-on-doubt: a few legitimate hyphenated names are hidden too).
+/// Human-facing label for an egress field.
+/// Plain field names are kept; a credential-shaped header name is masked so the prompt does not print it (redact-on-doubt: a few legitimate hyphenated names are hidden too).
 fn display_egress_field(field: &str) -> String {
     let Some(name) = field.strip_prefix("$.headers.") else {
         return field.to_string();
@@ -472,11 +452,9 @@ fn push_text(out: &mut Vec<EgressField>, field: &str, value: &serde_json::Value,
 
 /// Enumerate the outbound fields of `tool` from its arguments.
 ///
-/// This table is the *policy point* for runtime egress. The per-site checks it
-/// replaces were removed on purpose: two places deciding (and drifting) is the
-/// bug class #8817 exists to stop. The one field a table cannot see is an A2A
-/// URL resolved from `agent_name`, so that check stays in `a2a_send`, where it
-/// runs on a grant-stripped gate and blocks instead of asking.
+/// This table is the *policy point* for runtime egress.
+/// The per-site checks it replaces were removed on purpose: two places deciding (and drifting) is the bug class #8817 exists to stop.
+/// The one field a table cannot see is an A2A URL resolved from `agent_name`, so that check stays in `a2a_send`, where it runs on a grant-stripped gate and blocks instead of asking.
 pub(super) fn egress_fields(tool: &str, input: &serde_json::Value) -> Vec<EgressField> {
     let mut out = Vec::new();
     match tool {
@@ -503,10 +481,7 @@ pub(super) fn egress_fields(tool: &str, input: &serde_json::Value) -> Vec<Egress
         }
         "channel_send" => {
             let sink = TaintSink::agent_message();
-            // Media branches in `channel.rs` run *above* the poll branch and use
-            // `message` as the caption, so a secret in `message` must be scanned
-            // whenever media is attached — even if a poll was also requested
-            // (the poll is then rejected, but the media send still happens).
+            // Media branches in `channel.rs` run *above* the poll branch and use `message` as the caption, so a secret in `message` must be scanned whenever media is attached — even if a poll was also requested (the poll is then rejected, but the media send still happens).
             let has_media = ["image_url", "image_path", "file_url", "file_path"]
                 .iter()
                 .any(|k| {
@@ -530,15 +505,11 @@ pub(super) fn egress_fields(tool: &str, input: &serde_json::Value) -> Vec<Egress
                     &sink,
                 );
             }
-            // With a poll and no media the tool returns before reading `message`;
-            // everywhere else it is the body or the caption (R3 review of #8878).
+            // With a poll and no media the tool returns before reading `message`; everywhere else it is the body or the caption (R3 review of #8878).
             if !has_poll || has_media {
                 push_text(&mut out, "$.message", &input["message"], &sink);
-                // Only email sends a subject, and it trims the channel name
-                // before comparing, so `" email"` composes too. Email joins the
-                // subject into the body and the scanner normalises whitespace
-                // around `=`/`:`, so a key name in the subject with its value in
-                // the body only matches once joined (R1/R2 review of #8878).
+                // Only email sends a subject, and it trims the channel name before comparing, so `" email"` composes too.
+                // Email joins the subject into the body and the scanner normalises whitespace around `=`/`:`, so a key name in the subject with its value in the body only matches once joined (R1/R2 review of #8878).
                 if input["channel"].as_str().map(str::trim) == Some("email") {
                     push_text(&mut out, "$.subject", &input["subject"], &sink);
                     if let Some(body) = input["message"].as_str().filter(|s| !s.is_empty()) {
@@ -588,25 +559,44 @@ pub(super) fn egress_fields(tool: &str, input: &serde_json::Value) -> Vec<Egress
                 });
             }
         }
-        // `shell_exec` is deliberately absent: its sink blocks injection labels
-        // (`ExternalNetwork` / `UserInput` / `UntrustedAgent`), and a human
-        // "approve" there is the attacker's success condition. #8817 scoping.
+        // `shell_exec` is deliberately absent: its sink blocks injection labels (`ExternalNetwork` / `UserInput` / `UntrustedAgent`), and a human "approve" there is the attacker's success condition. #8817 scoping.
         _ => {}
     }
     out
 }
 
-/// Run the boundary over every field, returning the first non-`Allow` outcome.
+/// Run the boundary over every field of the call.
+///
+/// Every field is scanned, not just the first that fails, because a grant waives the whole call on resume: an approval must cover exactly the fields the operator was shown.
+/// A `Block` anywhere wins, so a field that `ask` may never release (a rule-less legacy shape) cannot ride along on an approval earned by an earlier field.
+/// Several askable fields fold into one request that names every one of them, so the prompt lists each path and length the grant would waive.
 pub(super) fn check_egress(gate: &EgressGate<'_>, fields: &[EgressField]) -> EgressOutcome {
-    for field in fields {
-        let outcome = match field {
-            EgressField::Text { field, value, sink } => gate.text(field, value, sink),
-            EgressField::Url { field, value } => gate.url(field, value),
-            EgressField::Header { name, value, sink } => gate.header(name, value, sink),
-        };
-        if !matches!(outcome, EgressOutcome::Allow) {
-            return outcome;
+    combine_egress_outcomes(fields.iter().map(|field| match field {
+        EgressField::Text { field, value, sink } => gate.text(field, value, sink),
+        EgressField::Url { field, value } => gate.url(field, value),
+        EgressField::Header { name, value, sink } => gate.header(name, value, sink),
+    }))
+}
+
+/// Fold per-field outcomes into the outcome of the whole call: the first `Block` wins, otherwise every `Ask` merges into one request.
+pub(super) fn combine_egress_outcomes(
+    outcomes: impl IntoIterator<Item = EgressOutcome>,
+) -> EgressOutcome {
+    let mut merged: Option<Box<TaintEgressRequest>> = None;
+    for outcome in outcomes {
+        match outcome {
+            EgressOutcome::Allow => {}
+            EgressOutcome::Block(_) => return outcome,
+            EgressOutcome::Ask(request) => match merged.as_mut() {
+                None => merged = Some(request),
+                Some(first) => {
+                    first.json_path.push_str(", ");
+                    first.json_path.push_str(&request.json_path);
+                    first.redacted_snippet.push_str(", ");
+                    first.redacted_snippet.push_str(&request.redacted_snippet);
+                }
+            },
         }
     }
-    EgressOutcome::Allow
+    merged.map_or(EgressOutcome::Allow, EgressOutcome::Ask)
 }

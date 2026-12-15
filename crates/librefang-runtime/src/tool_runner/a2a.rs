@@ -39,12 +39,9 @@ pub(super) async fn tool_a2a_discover(input: &serde_json::Value) -> ToolResult {
 pub(super) async fn tool_a2a_send(
     input: &serde_json::Value,
     kernel: Option<&Arc<dyn KernelHandle>>,
-    // #8817: the egress boundary already applied the tool's `[taint_policy]` to
-    // every argument field. The gate is here for the one field it cannot see —
-    // the URL resolved from `agent_name` — so that URL gets the same
-    // `scan` / `skip` treatment instead of a hard block. `ask` cannot apply
-    // here: the operator never sees a derived URL in the arguments, and the
-    // resume path re-derives it ungranted, so an approval would loop.
+    // #8817: the egress boundary already applied the tool's `[taint_policy]` to every argument field.
+    // The gate is here for the one field it cannot see — the URL resolved from `agent_name` — so that URL gets the same `scan` / `skip` treatment instead of a hard block.
+    // `ask` cannot apply here: the operator never sees a derived URL in the arguments, and the resume path re-derives it ungranted, so an approval would loop.
     gate: &crate::tool_runner::EgressGate<'_>,
 ) -> ToolResult {
     let kh = require_kernel_typed(kernel)?;
@@ -82,11 +79,8 @@ pub(super) async fn tool_a2a_send(
         });
     };
 
-    // Taint: `message` and `session_id` are argument fields, so the egress
-    // boundary already applied `[taint_policy]` to them (#8817). What it cannot
-    // see is the URL resolved from `agent_name` — route that through the same
-    // gate, with the one-shot grant removed: the operator approved these
-    // arguments, not a URL the kernel derived from a name.
+    // Taint: `message` and `session_id` are argument fields, so the egress boundary already applied `[taint_policy]` to them (#8817).
+    // What it cannot see is the URL resolved from `agent_name` — route that through the same gate, with the one-shot grant removed: the operator approved these arguments, not a URL the kernel derived from a name.
     let ungranted;
     let url_gate: &super::taint::EgressGate<'_> = if input["agent_url"].as_str().is_some() {
         gate
@@ -100,9 +94,8 @@ pub(super) async fn tool_a2a_send(
             // Pre-PR behaviour for this sink, and the contract the tests assert.
             return Err(ToolError::PermissionDenied(violation));
         }
-        // A derived value cannot be approved: the operator never sees the URL in
-        // the arguments, and the resume path re-derives it ungranted — so an
-        // `ask` here would re-prompt forever (R2 review of #8878). Block instead.
+        // A derived value cannot be approved: the operator never sees the URL in the arguments, and the resume path re-derives it ungranted — so an `ask` here would re-prompt forever (R2 review of #8878).
+        // Block instead.
         super::taint::EgressOutcome::Ask(request) => {
             return Err(ToolError::PermissionDenied(request.violation));
         }

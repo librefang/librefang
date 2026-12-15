@@ -280,8 +280,7 @@ pub async fn execute_tool_raw_with_taint(
 
 /// The hard-block result for a runtime egress violation.
 ///
-/// Byte for byte what the per-sink checks returned before #8817 added `ask`,
-/// so a `scan` policy keeps the exact message operators and tests already know.
+/// Byte for byte what the per-sink checks returned before #8817 added `ask`, so a `scan` policy keeps the exact message operators and tests already know.
 fn taint_blocked(tool_use_id: &str, violation: String) -> ToolResult {
     ToolResult {
         tool_use_id: tool_use_id.to_string(),
@@ -516,15 +515,10 @@ async fn dispatch_tool_call(
     };
 
     // ── #8817: single runtime egress boundary ─────────────────────────────
-    // Every runtime sink that ships text off the host (`web_fetch`,
-    // `channel_send`, `agent_send`, A2A, …) is checked here, once, by the same
-    // policy that governs MCP calls: `scan` blocks, `ask` queues a one-shot
-    // human approval bound to these exact arguments, `skip` allows.
+    // Every runtime sink that ships text off the host (`web_fetch`, `channel_send`, `agent_send`, A2A, …) is checked here, once, by the same policy that governs MCP calls: `scan` blocks, `ask` queues a one-shot human approval bound to these exact arguments, `skip` allows.
     //
-    // The per-site checks this replaces were removed rather than duplicated:
-    // two places deciding (and drifting) is the bug class #8817 exists to
-    // stop. The one field a table cannot see — an A2A URL resolved from
-    // `agent_name` — keeps its check in `a2a_send`, on a grant-stripped gate.
+    // The per-site checks this replaces were removed rather than duplicated: two places deciding (and drifting) is the bug class #8817 exists to stop.
+    // The one field a table cannot see — an A2A URL resolved from `agent_name` — keeps its check in `a2a_send`, on a grant-stripped gate.
     let taint_granted =
         taint_egress.is_some_and(|a| a.args_sha256 == librefang_types::taint::sha256_json(input));
     let egress_gate = EgressGate::new(*kernel, tool_name, input, taint_granted);
@@ -874,8 +868,7 @@ async fn dispatch_tool_call(
         "web_fetch" => match input["url"].as_str() {
             None => Err(ToolError::MissingParameter("url")),
             Some(url) => {
-                // URL / body / header taint policy runs in the egress boundary
-                // above (#8817); the arm no longer re-checks those fields.
+                // URL / body / header taint policy runs in the egress boundary above (#8817); the arm no longer re-checks those fields.
                 let method = input["method"].as_str().unwrap_or("GET");
                 let headers = input.get("headers").and_then(|v| v.as_object());
                 let body = input["body"].as_str();
@@ -913,9 +906,7 @@ async fn dispatch_tool_call(
                     ..Default::default()
                 };
             };
-            // URL / body / header taint policy runs in the egress boundary
-            // above (#8817); writing to disk does not soften the outbound
-            // risk, so the same fields are covered there.
+            // URL / body / header taint policy runs in the egress boundary above (#8817); writing to disk does not soften the outbound risk, so the same fields are covered there.
 
             // dest_path pre-flight checks mirror the `file_write` arm:
             // reject writes that land in a read-only named workspace, and

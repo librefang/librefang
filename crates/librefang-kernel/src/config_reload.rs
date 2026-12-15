@@ -1003,10 +1003,7 @@ pub fn build_reload_plan_with_caps(
             field_changed(&old.tool_timeouts, &new.tool_timeouts),
             "tool_timeouts",
         );
-        // `[taint_policy]` is read live on every tool call (`ToolPolicy::
-        // taint_tool_action`), so the config swap is the whole reload — no
-        // action to apply, but the change still has to be reported as applied
-        // rather than silently ignored.
+        // `[taint_policy]` is read live on every tool call (`ToolPolicy::taint_tool_action`), so the config swap is the whole reload — no action to apply, but the change still has to be reported as applied rather than silently ignored.
         noop_if_changed(
             field_changed(&old.taint_policy, &new.taint_policy),
             "taint_policy",
