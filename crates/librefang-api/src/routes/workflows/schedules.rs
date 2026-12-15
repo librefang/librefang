@@ -637,11 +637,12 @@ pub async fn run_schedule(
                 }
             }
         }
-        librefang_types::scheduler::CronAction::AgentTurn { message, .. } => {
-            let kernel_handle: Arc<dyn KernelHandle> = state.kernel.clone();
+        librefang_types::scheduler::CronAction::AgentTurn { .. } => {
+            // Same fire as the tick and as the chat command: the kernel resolves the job's owner and its `session_mode`, so "Run now" cannot write unowned rows or drop a `New` job into the shared cron session (#8711).
+            // The operator who pressed the button is authorised by this route's authentication, not by a peer identity, so the fire is an `Operator` replay and may run any job.
             match state
                 .kernel
-                .send_message_with_handle(agent_id, message, Some(kernel_handle))
+                .run_cron_job_message(job_id, librefang_kernel::cron::ReplayCaller::Operator)
                 .await
             {
                 Ok(result) => {

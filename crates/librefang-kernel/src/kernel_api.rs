@@ -885,6 +885,18 @@ pub trait KernelApi: KernelHandle + Send + Sync {
         sender: librefang_channels::types::SenderContext,
         thinking_override: Option<bool>,
     ) -> KernelResult<librefang_runtime::agent_loop::AgentLoopResult>;
+    /// Fire a stored cron job's message now, under the same sender context and session a scheduled fire would use.
+    ///
+    /// A manual replay is a fire, so it must not be a different kind of turn: resolving the job's owner and its `session_mode` here, rather than in each caller, is what keeps one job from having two memory owners or — for `session_mode = "new"` — a replay that reads and pollutes the shared `(agent, "cron")` history the schedule depends on.
+    /// `caller` says who is asking: a job that declares an owner may only be fired by that peer, because the fire attributes its memory rows to the owner and a stranger's replay would author them in someone else's name.
+    /// [`crate::cron::ReplayCaller::Operator`] is an authenticated operator surface (the dashboard's "Run now", a CLI) and may fire any job; [`crate::cron::ReplayCaller::Unknown`] is a channel message whose adapter resolved no identity and is refused an owned job, because "we do not know who this is" is not the same claim as "this is an operator".
+    /// The job's own `timeout_secs` is applied when it sets one; the pre-fire session prune the tick performs is not, so a replay can grow the shared cron session until the next tick trims it.
+    /// A `CronAction::Workflow` job is rejected: it runs through the workflow engine, not as an agent turn.
+    async fn run_cron_job_message(
+        &self,
+        job_id: librefang_types::scheduler::CronJobId,
+        caller: crate::cron::ReplayCaller<'_>,
+    ) -> KernelResult<librefang_runtime::agent_loop::AgentLoopResult>;
     /// Multimodal counterpart of [`KernelApi::send_message_with_sender_context`]; `thinking_override` has the same per-conversation meaning.
     async fn send_message_with_blocks_and_sender(
         &self,
@@ -1986,6 +1998,79 @@ impl KernelApi for LibreFangKernel {
             thinking_override,
         )
         .await
+    }
+    async fn run_cron_job_message(
+        &self,
+        job_id: librefang_types::scheduler::CronJobId,
+        caller: crate::cron::ReplayCaller<'_>,
+    ) -> KernelResult<librefang_runtime::agent_loop::AgentLoopResult> {
+        use crate::cron::ReplayCaller;
+        use librefang_types::error::LibreFangError;
+        use librefang_types::scheduler::CronAction;
+
+        let job = self.cron().get_job(job_id).ok_or_else(|| {
+            KernelError::LibreFang(LibreFangError::ResourceNotFound {
+                kind: "cron job".to_string(),
+                id: job_id.to_string(),
+            })
+        })?;
+        // The fire writes its rows under `peer_id`, so only the owner — or an authenticated operator — may replay an owned job.
+        // A channel caller whose identity did not resolve is refused rather than trusted: the alternative lets "we do not know who this is" author rows in the owner's name.
+        let permitted = match (job.peer_id.as_deref(), caller) {
+            (None, _) | (Some(_), ReplayCaller::Operator) => true,
+            (Some(owner), ReplayCaller::Peer(peer)) => owner == peer,
+            (Some(_), ReplayCaller::Unknown) => false,
+        };
+        if !permitted {
+            return Err(KernelError::LibreFang(LibreFangError::CapabilityDenied(
+                format!("cron job {job_id} belongs to another sender"),
+            )));
+        }
+        // Only the chat command has ever fired a `SystemEvent` job as an agent turn; the tick and the dashboard route both publish it to the event bus instead. This keeps each path's existing behaviour rather than silently changing one of them.
+        let (message, timeout_secs) = match &job.action {
+            CronAction::AgentTurn {
+                message,
+                timeout_secs,
+                ..
+            } => (message.clone(), *timeout_secs),
+            CronAction::SystemEvent { text } => (text.clone(), None),
+            CronAction::Workflow { .. } => {
+                return Err(KernelError::LibreFang(LibreFangError::InvalidInput(
+                    "a workflow schedule runs through the workflow engine, not as an agent turn"
+                        .to_string(),
+                )))
+            }
+        };
+        let manifest_session_mode = self
+            .agents
+            .registry
+            .get(job.agent_id)
+            .map(|entry| entry.manifest.session_mode);
+        let fire_session =
+            crate::cron::cron_fire_session(&job, manifest_session_mode, chrono::Utc::now());
+        let sender = crate::cron::cron_sender_context(&job);
+        let fire = self.send_message_full(
+            job.agent_id,
+            &message,
+            self.kernel_handle(),
+            None,
+            Some(&sender),
+            fire_session.session_mode_override,
+            None,
+            fire_session.session_id_override,
+        );
+        // Only a job that set `timeout_secs` is bounded: an unset value has always meant "no limit" here, and inventing the tick's 120 s default would newly abort long operator-triggered runs.
+        match timeout_secs {
+            Some(secs) => {
+                match tokio::time::timeout(std::time::Duration::from_secs(secs), fire).await {
+                    Ok(result) => result,
+                    Err(_) => Err(KernelError::LibreFang(LibreFangError::Internal(format!(
+                        "cron job {job_id} timed out after {secs}s"
+                    )))),
+                }
+            }
+            None => fire.await,
+        }
     }
     async fn send_message_with_blocks_and_sender(
         &self,
