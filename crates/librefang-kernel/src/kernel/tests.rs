@@ -7738,6 +7738,8 @@ async fn concurrent_mcp_connect_paths_register_one_connection_per_server() {
 ///
 /// A child that ignores its stdin is exactly the #8864 shape: the wrapper process stays alive, `initialize` never comes back, and the dial sits there until `MCP_INITIALIZE_TIMEOUT` expires.
 /// `sleep` rather than a shell one-liner because the transport rejects shell interpreters outright, and it exits long before the init timeout so a leaked child cannot outlive the test run.
+/// Unix-only like its one caller: on Windows it would be dead code, which `-D warnings` turns into a build failure (#8893).
+#[cfg(unix)]
 fn stalled_stdio_entry(name: &str) -> librefang_types::config::McpServerConfigEntry {
     librefang_types::config::McpServerConfigEntry {
         name: name.to_string(),
