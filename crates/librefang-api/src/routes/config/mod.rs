@@ -462,6 +462,8 @@ pub fn ui_sections_overlay() -> serde_json::Value {
         {"key": "tool_exec", "struct_field": "tool_exec"},
         // ── Newly exposed collection-typed sections (#4678) ──
         {"key": "taint_rules", "struct_field": "taint_rules"},
+        // Runtime egress taint actions (#8817) — the non-MCP half of the table.
+        {"key": "taint_policy", "struct_field": "taint_policy"},
         {"key": "fallback_providers", "struct_field": "fallback_providers"},
         {"key": "credential_pools", "struct_field": "credential_pools"},
         {"key": "sidecar_channels", "struct_field": "sidecar_channels"},
