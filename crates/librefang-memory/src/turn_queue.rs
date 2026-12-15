@@ -290,6 +290,29 @@ impl TurnQueueStore {
         Ok(changed > 0)
     }
 
+    /// Whether the lane still holds work ahead of a new message: a `pending` row, or one a runner has claimed but not finished.
+    ///
+    /// The gate queues behind such a lane even when no turn holds the conversation lock, because a runner claims its row before it takes that lock: a direct dispatch in that window would overtake the queued turns and break FIFO order.
+    /// `lost` rows are excluded, since nothing will ever run them.
+    pub fn has_pending_or_in_flight(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+    ) -> LibreFangResult<bool> {
+        let conn = self.pool.get().map_err(LibreFangError::memory)?;
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM turn_queue
+                 WHERE agent_id = ?1 AND session_id = ?2 AND state IN ('pending', 'in_flight')
+                 LIMIT 1",
+                rusqlite::params![agent_id, session_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(LibreFangError::memory)?;
+        Ok(found.is_some())
+    }
+
     /// Every lane that still has pending turns, for the boot sweep.
     pub fn lanes_with_pending(&self) -> LibreFangResult<Vec<(String, String)>> {
         let conn = self.pool.get().map_err(LibreFangError::memory)?;
@@ -406,6 +429,27 @@ mod tests {
 
     fn store() -> TurnQueueStore {
         TurnQueueStore::new(test_pool())
+    }
+
+    #[test]
+    fn pending_or_in_flight_tracks_the_lane_until_it_drains() {
+        let store = store();
+        assert!(!store.has_pending_or_in_flight("a1", "s1").unwrap());
+        let entry = store
+            .enqueue("a1", "s1", "user", "dashboard", "one")
+            .unwrap();
+        assert!(store.has_pending_or_in_flight("a1", "s1").unwrap());
+        assert!(!store.has_pending_or_in_flight("a1", "s2").unwrap());
+        store.claim_next("a1", "s1").unwrap().expect("head row");
+        assert!(
+            store.has_pending_or_in_flight("a1", "s1").unwrap(),
+            "a claimed row is still ahead of a new message"
+        );
+        store.mark_lost("a1", &entry.admission_id).unwrap();
+        assert!(
+            !store.has_pending_or_in_flight("a1", "s1").unwrap(),
+            "a lost row never runs, so it must not hold the lane"
+        );
     }
 
     #[test]

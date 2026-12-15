@@ -1,27 +1,15 @@
 // Pending turns for the open conversation.
 //
-// A message sent while the agent is working waits in the daemon's durable
-// queue instead of blocking the request; this strip is where that wait is
-// visible and editable. It sits directly above the composer so the operator
-// sees the same list every attached window sees, can drop an entry, or hold
-// the whole lane.
-//
-// It polls instead of subscribing because the queue is written by the kernel
-// (any surface) and has no event of its own; three seconds is cheap for a lane
-// read and keeps the strip honest when another window enqueues.
+// A message sent while the agent is working waits in the daemon's durable queue instead of blocking the request; this strip is where that wait is visible and editable.
+// It sits directly above the composer so the operator sees the same list every attached window sees, can drop an entry, or hold the whole lane.
+// The lane is read and changed through the `turnQueue` query and mutation hooks, which own the polling and the invalidation.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { ListOrdered, Pause, Play, Trash2 } from "lucide-react";
-import {
-  discardQueuedTurn,
-  getTurnQueue,
-  setTurnQueuePaused,
-  type TurnQueueEntry,
-  type TurnQueueLane,
-} from "../lib/http/client";
-
-const POLL_MS = 3_000;
+import type { TurnQueueEntry } from "../lib/http/client";
+import { useTurnQueueLane } from "../lib/queries/turnQueue";
+import { useDiscardQueuedTurn, useSetTurnQueuePaused } from "../lib/mutations/turnQueue";
 
 interface Props {
   agentId: string;
@@ -37,54 +25,32 @@ function preview(body: string): string {
 
 export function TurnQueueStrip({ agentId, sessionId, refreshKey = 0 }: Props) {
   const { t } = useTranslation();
-  const [lane, setLane] = useState<TurnQueueLane | null>(null);
-  const [busy, setBusy] = useState(false);
-  const alive = useRef(true);
+  const laneQuery = useTurnQueueLane(agentId, sessionId);
+  const discardMutation = useDiscardQueuedTurn();
+  const pauseMutation = useSetTurnQueuePaused();
+  const busy = discardMutation.isPending || pauseMutation.isPending;
 
-  const load = useCallback(async () => {
-    if (!agentId || !sessionId) return;
-    try {
-      const next = await getTurnQueue(agentId, sessionId);
-      if (alive.current) setLane(next);
-    } catch {
-      // A failed read must not nag: the strip simply does not render.
-      if (alive.current) setLane(null);
-    }
-  }, [agentId, sessionId]);
-
+  // A `queued` frame from this window bumps the key; refetch at once instead of waiting for the poll.
+  // The first render already fetches, so only a change after mount triggers this.
+  const { refetch } = laneQuery;
+  const lastRefreshKey = useRef(refreshKey);
   useEffect(() => {
-    alive.current = true;
-    void load();
-    const timer = window.setInterval(() => void load(), POLL_MS);
-    return () => {
-      alive.current = false;
-      window.clearInterval(timer);
-    };
-  }, [load, refreshKey]);
+    if (lastRefreshKey.current === refreshKey) return;
+    lastRefreshKey.current = refreshKey;
+    void refetch();
+  }, [refreshKey, refetch]);
 
-  const togglePaused = useCallback(async () => {
+  // A failed read must not nag: the strip simply does not render.
+  const lane = laneQuery.isError ? undefined : laneQuery.data;
+
+  const togglePaused = () => {
     if (!lane) return;
-    setBusy(true);
-    try {
-      await setTurnQueuePaused(agentId, sessionId, !lane.paused);
-      await load();
-    } finally {
-      if (alive.current) setBusy(false);
-    }
-  }, [agentId, lane, load, sessionId]);
+    pauseMutation.mutate({ agentId, sessionId, paused: !lane.paused });
+  };
 
-  const discard = useCallback(
-    async (entry: TurnQueueEntry) => {
-      setBusy(true);
-      try {
-        await discardQueuedTurn(agentId, entry.admission_id);
-        await load();
-      } finally {
-        if (alive.current) setBusy(false);
-      }
-    },
-    [agentId, load]
-  );
+  const discard = (entry: TurnQueueEntry) => {
+    discardMutation.mutate({ agentId, sessionId, admissionId: entry.admission_id });
+  };
 
   if (!lane) return null;
   const empty = lane.pending.length === 0 && lane.lost.length === 0;
@@ -111,7 +77,7 @@ export function TurnQueueStrip({ agentId, sessionId, refreshKey = 0 }: Props) {
         <div className="ml-auto flex items-center gap-1">
           <button
             type="button"
-            onClick={() => void togglePaused()}
+            onClick={togglePaused}
             disabled={busy}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-surface text-text-dim hover:text-text transition-colors disabled:opacity-50"
           >
@@ -134,7 +100,7 @@ export function TurnQueueStrip({ agentId, sessionId, refreshKey = 0 }: Props) {
               </span>
               <button
                 type="button"
-                onClick={() => void discard(entry)}
+                onClick={() => discard(entry)}
                 disabled={busy}
                 aria-label={t("chat.queue_discard_entry", { position: index + 1 })}
                 className="ml-auto p-1 rounded hover:bg-danger/10 text-text-dim hover:text-danger transition-colors disabled:opacity-50"
@@ -156,7 +122,7 @@ export function TurnQueueStrip({ agentId, sessionId, refreshKey = 0 }: Props) {
                 </span>
                 <button
                   type="button"
-                  onClick={() => void discard(entry)}
+                  onClick={() => discard(entry)}
                   disabled={busy}
                   className="ml-auto text-warning underline-offset-2 hover:underline disabled:opacity-50"
                 >

@@ -25877,7 +25877,7 @@ async fn a_send_to_a_busy_conversation_queues_instead_of_parking() {
     let _held = lock.lock().await;
 
     assert!(
-        kernel.turn_in_flight(agent_id, session_id),
+        kernel.turn_in_flight(agent_id, session_id, false),
         "a held conversation lock must read as busy"
     );
 
@@ -25904,6 +25904,125 @@ async fn a_send_to_a_busy_conversation_queues_instead_of_parking() {
     assert_eq!(lane.len(), 1, "exactly the queued message");
     assert_eq!(lane[0].admission_id, admission);
     assert_eq!(lane[0].body, "second message while busy");
+}
+
+/// The probe must read only the lock the send would take: a side session holding its own session lock does not make the canonical session (per-agent lock) busy, and vice versa.
+#[tokio::test(flavor = "multi_thread")]
+async fn turn_in_flight_probes_only_the_lock_the_send_takes() {
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().to_path_buf();
+    std::fs::create_dir_all(home_dir.join("data")).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        mode: librefang_types::config::KernelMode::Stable,
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel should boot"));
+    let agent_id = kernel
+        .spawn_agent(test_manifest(
+            "queue-locks",
+            "Turn queue lock probe",
+            vec![],
+        ))
+        .expect("spawn should succeed");
+    let canonical = kernel
+        .agents
+        .registry
+        .get(agent_id)
+        .expect("agent entry")
+        .session_id;
+    let side = SessionId::new();
+    assert!(!kernel.takes_session_lock(agent_id, None));
+    assert!(!kernel.takes_session_lock(agent_id, Some(canonical)));
+    assert!(kernel.takes_session_lock(agent_id, Some(side)));
+
+    let side_lock = kernel
+        .agents
+        .session_msg_locks
+        .entry(side)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let held_side = side_lock.lock().await;
+    assert!(kernel.turn_in_flight(agent_id, side, true));
+    assert!(
+        !kernel.turn_in_flight(agent_id, canonical, false),
+        "a scoped side-session turn must not mark the canonical session busy"
+    );
+    drop(held_side);
+
+    let agent_lock = kernel
+        .agents
+        .agent_msg_locks
+        .entry(agent_id)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let _held_agent = agent_lock.lock().await;
+    assert!(kernel.turn_in_flight(agent_id, canonical, false));
+    assert!(
+        !kernel.turn_in_flight(agent_id, side, true),
+        "a canonical turn must not mark a scoped side session busy"
+    );
+}
+
+/// A lane with queued work keeps new dashboard sends in the queue even when no turn holds the lock, so a send cannot overtake the queued turns in the window between a runner's claim and its lock.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_queues_behind_a_lane_that_still_has_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().to_path_buf();
+    std::fs::create_dir_all(home_dir.join("data")).unwrap();
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        default_model: DefaultModelConfig::driverless(),
+        mode: librefang_types::config::KernelMode::Stable,
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("kernel should boot"));
+    kernel.set_self_handle();
+    let agent_id = kernel
+        .spawn_agent(test_manifest("queue-fifo", "Turn queue FIFO", vec![]))
+        .expect("spawn should succeed");
+    let session_id = kernel
+        .agents
+        .registry
+        .get(agent_id)
+        .expect("agent entry")
+        .session_id;
+    let (agent, session) = (agent_id.to_string(), session_id.to_string());
+
+    // Pause the lane so no runner drains it while the test looks at it.
+    let store = librefang_memory::TurnQueueStore::new(kernel.memory.substrate.pool());
+    store.pause(&agent, &session).expect("pause");
+    let ahead = store
+        .enqueue(
+            &agent,
+            &session,
+            "operator",
+            crate::SYSTEM_CHANNEL_WEBUI,
+            "first",
+        )
+        .expect("enqueue");
+    assert!(!kernel.turn_in_flight(agent_id, session_id, false));
+
+    let dashboard = SenderContext {
+        channel: crate::SYSTEM_CHANNEL_WEBUI.to_string(),
+        user_id: "operator".to_string(),
+        use_canonical_session: true,
+        ..SenderContext::default()
+    };
+    let result = kernel
+        .send_message_with_sender_context(agent_id, "second", &dashboard)
+        .await
+        .expect("a queued send must not fail");
+    let admission = result
+        .queued
+        .expect("a lane with queued work must queue the new message behind it");
+    let lane = store.lane(&agent, &session).expect("lane read");
+    assert_eq!(lane.len(), 2);
+    assert_eq!(lane[0].admission_id, ahead.admission_id);
+    assert_eq!(lane[1].admission_id, admission);
 }
 
 /// A turn that was being served when the process died must come back as

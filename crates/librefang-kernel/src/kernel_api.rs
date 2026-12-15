@@ -127,11 +127,12 @@ pub trait KernelApi: KernelHandle + Send + Sync {
         session_id_override: Option<librefang_types::agent::SessionId>,
     ) -> Option<librefang_types::agent::SessionId>;
 
-    /// Whether a turn is running right now for this `(agent, session)`.
+    /// Whether a turn is running right now for this `(agent, session)`, probing the lock a send with `session_scoped` would take.
     fn turn_in_flight(
         &self,
         agent_id: librefang_types::agent::AgentId,
         session_id: librefang_types::agent::SessionId,
+        session_scoped: bool,
     ) -> bool;
 
     /// Start draining a lane that was paused (or whose runner exited).
@@ -1084,8 +1085,9 @@ impl KernelApi for LibreFangKernel {
         &self,
         agent_id: librefang_types::agent::AgentId,
         session_id: librefang_types::agent::SessionId,
+        session_scoped: bool,
     ) -> bool {
-        LibreFangKernel::turn_in_flight(self, agent_id, session_id)
+        LibreFangKernel::turn_in_flight(self, agent_id, session_id, session_scoped)
     }
     fn nudge_turn_queue(
         &self,

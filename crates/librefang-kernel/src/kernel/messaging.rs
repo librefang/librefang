@@ -1225,35 +1225,46 @@ impl LibreFangKernel {
 
     /// Whether a turn is currently running for this lane.
     ///
-    /// Reads the same serialization locks `send_message_full_inner` holds for
-    /// the whole agent loop: the per-session lock when the caller scoped to an
-    /// explicit session, the per-agent lock otherwise. The turn queue probes
-    /// this before dispatching, so a second message waits in the queue instead
-    /// of parking on the mutex for the length of the running turn.
-    pub fn turn_in_flight(&self, agent_id: AgentId, session_id: SessionId) -> bool {
-        // A lock this task already holds means the call is re-entrant (an
-        // `agent_send` inside a running turn, or the pre-loop compactor): it
-        // must proceed on the same task, not queue behind itself.
+    /// Probes the one serialization lock a send for this lane would take, never both: `session_scoped` is the same predicate the dispatch paths use to choose the lock (an explicit session override that is not the agent's canonical session takes the per-session lock, everything else takes the per-agent lock).
+    /// Probing both would read an unrelated turn as busy, e.g. a scoped side session holding its session lock would queue a canonical send whose per-agent lock is free.
+    /// The turn queue probes this before dispatching, so a second message waits in the queue instead of parking on the mutex for the length of the running turn.
+    pub fn turn_in_flight(
+        &self,
+        agent_id: AgentId,
+        session_id: SessionId,
+        session_scoped: bool,
+    ) -> bool {
+        // A lock this task already holds means the call is re-entrant (an `agent_send` inside a running turn, or the pre-loop compactor): it must proceed on the same task, not queue behind itself.
         if librefang_runtime::held_agent_locks::is_session_held(session_id)
             || librefang_runtime::held_agent_locks::is_held(agent_id)
         {
             return false;
         }
-        // Otherwise a taken mutex means some *other* task is running a turn
-        // for this lane. `try_lock` is the only probe that answers that
-        // without parking the caller.
-        let session_busy = self
-            .agents
-            .session_msg_locks
-            .get(&session_id)
-            .is_some_and(|lock| lock.try_lock().is_err());
-        if session_busy {
-            return true;
+        // Otherwise a taken mutex means some *other* task is running a turn for this lane.
+        // `try_lock` is the only probe that answers that without parking the caller.
+        if session_scoped {
+            self.agents
+                .session_msg_locks
+                .get(&session_id)
+                .is_some_and(|lock| lock.try_lock().is_err())
+        } else {
+            self.agents
+                .agent_msg_locks
+                .get(&agent_id)
+                .is_some_and(|lock| lock.try_lock().is_err())
         }
-        self.agents
-            .agent_msg_locks
-            .get(&agent_id)
-            .is_some_and(|lock| lock.try_lock().is_err())
+    }
+
+    /// Whether a send with this session override takes the per-session lock rather than the per-agent one.
+    ///
+    /// The single source of the predicate both dispatch paths and the turn queue use, so the gate probes exactly the lock the send would take.
+    pub(crate) fn takes_session_lock(
+        &self,
+        agent_id: AgentId,
+        session_id_override: Option<SessionId>,
+    ) -> bool {
+        let canonical_session_id = self.agents.registry.get(agent_id).map(|e| e.session_id);
+        matches!(session_id_override, Some(sid) if Some(sid) != canonical_session_id)
     }
 
     /// Same as [`Self::send_message_full`] but threads an optional upstream
@@ -1445,9 +1456,13 @@ impl LibreFangKernel {
             .as_ref()
             .is_some_and(|blocks| !blocks.is_empty());
         if let Some(session_id) = resolved_session_id.filter(|_| !carries_blocks) {
-            if let Some(admission_id) =
-                self.enqueue_if_conversation_busy(agent_id, session_id, sender_context, message)
-            {
+            if let Some(admission_id) = self.enqueue_if_conversation_busy(
+                agent_id,
+                session_id,
+                session_lock_key.is_some(),
+                sender_context,
+                message,
+            ) {
                 return Ok(AgentLoopResult {
                     queued: Some(admission_id),
                     ..AgentLoopResult::default()
@@ -2793,6 +2808,7 @@ impl LibreFangKernel {
             if let Some(admission_id) = self.enqueue_if_conversation_busy(
                 agent_id,
                 effective_session_id,
+                self.takes_session_lock(agent_id, session_id_override),
                 sender_context,
                 message,
             ) {
@@ -3402,9 +3418,7 @@ impl LibreFangKernel {
         //
         // Re-read the canonical id FRESH here rather than reusing the `entry` snapshot captured ~760 lines above (line ~2065): `entry.session_id` is mutable via `switch_agent_session` (#4291), and this non-async fn does substantial preemptible synchronous work (catalog/budget/quota, session-mode resolution) between that fetch and this decision, so a concurrent rotation could leave the snapshot stale and mis-select the lock namespace — reintroducing the very race this fix closes.
         // Mirrors the non-streaming `send_message_full_inner` site, and the fork branch above which reads the parent session id from `loop_opts`, not `entry`.
-        let canonical_session_id = self.agents.registry.get(agent_id).map(|e| e.session_id);
-        let session_scoped_lock =
-            matches!(session_id_override, Some(sid) if Some(sid) != canonical_session_id);
+        let session_scoped_lock = self.takes_session_lock(agent_id, session_id_override);
         let (session_lock, agent_scoped) = if session_scoped_lock {
             (
                 self.agents

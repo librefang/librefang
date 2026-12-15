@@ -57,6 +57,7 @@ impl LibreFangKernel {
         &self,
         agent_id: AgentId,
         session_id: SessionId,
+        session_scoped: bool,
         sender_context: Option<&SenderContext>,
         message: &str,
     ) -> Option<String> {
@@ -73,10 +74,17 @@ impl LibreFangKernel {
         if sender_context.is_none_or(|ctx| ctx.channel != crate::SYSTEM_CHANNEL_WEBUI) {
             return None;
         }
-        if !self.turn_in_flight(agent_id, session_id) {
+        let store = TurnQueueStore::new(self.memory.substrate.pool());
+        // Queue when a turn holds the lock, and also when the lane still has queued work: a runner claims its row before it takes the lock, so a direct dispatch in that window would overtake the queue.
+        let lane_has_work = store
+            .has_pending_or_in_flight(&agent_id.to_string(), &session_id.to_string())
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "could not read the turn queue lane; probing the lock only");
+                false
+            });
+        if !lane_has_work && !self.turn_in_flight(agent_id, session_id, session_scoped) {
             return None;
         }
-        let store = TurnQueueStore::new(self.memory.substrate.pool());
         let (sender_id, channel) = match sender_context {
             Some(ctx) => (ctx.user_id.as_str(), ctx.channel.as_str()),
             None => ("", ""),
@@ -157,7 +165,9 @@ impl LibreFangKernel {
             let started = Instant::now();
             let mut attempts = 0u32;
             loop {
-                if kernel.turn_in_flight(agent_id, session_id) {
+                // The runner replays with `session_id` as an explicit override, so it takes whichever lock that override selects.
+                let session_scoped = kernel.takes_session_lock(agent_id, Some(session_id));
+                if kernel.turn_in_flight(agent_id, session_id, session_scoped) {
                     if started.elapsed() > BUSY_WAIT_LIMIT {
                         tracing::warn!(
                             agent = %agent_id,
