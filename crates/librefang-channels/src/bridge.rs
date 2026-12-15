@@ -1240,10 +1240,9 @@ fn warn_download_status_failure(status: impl std::fmt::Display, url: &str, body:
     let masked_body = redact_credentials_in_text(body);
     let preview: String = masked_body.chars().take(200).collect();
     let logged_url = redact_media_url_for_text(url).into_owned();
-    let logged_preview = preview;
     warn!(
         status = %status,
-        body_preview = %logged_preview,
+        body_preview = %preview,
         url = %logged_url,
         "File download returned non-success status"
     );
