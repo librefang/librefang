@@ -3189,6 +3189,7 @@ fn assert_continuous_schedule(manifest: &AgentManifest, expected_interval_secs: 
     match manifest.schedule {
         ScheduleMode::Continuous {
             check_interval_secs,
+            ..
         } => assert_eq!(check_interval_secs, expected_interval_secs, "{why}"),
         ref other => panic!("expected a continuous schedule ({why}); got {other:?}"),
     }

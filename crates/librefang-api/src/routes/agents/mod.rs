@@ -1003,10 +1003,11 @@ fn format_schedule_mode(schedule: &librefang_types::agent::ScheduleMode) -> Stri
     use librefang_types::agent::ScheduleMode;
     match schedule {
         ScheduleMode::Reactive => "manual".to_string(),
-        ScheduleMode::Periodic { cron } => cron.clone(),
+        ScheduleMode::Periodic { cron, .. } => cron.clone(),
         ScheduleMode::Proactive { .. } => "proactive".to_string(),
         ScheduleMode::Continuous {
             check_interval_secs,
+            ..
         } => format!("continuous · {check_interval_secs}s"),
     }
 }
