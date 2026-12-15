@@ -25814,3 +25814,800 @@ fn taint_egress_deny_and_timeout_carry_reason_codes() {
         "plain deny"
     );
 }
+
+// ─── Cron delivery publication record ───────────────────────────────────────
+
+use super::handles::RecordingOutcome;
+
+/// Boot a kernel with exactly one `[[sidecar_channels]]` entry.
+///
+/// The `default_agent` fallback only resolves to a *registered* agent
+/// (`registry.find_by_name`), so every test below registers the names it
+/// declares here.
+fn boot_with_sidecar(
+    name: &str,
+    channel_type: &str,
+    default_agent: Option<&str>,
+) -> (Arc<LibreFangKernel>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().to_path_buf();
+    std::fs::create_dir_all(home_dir.join("data")).unwrap();
+
+    let mut entry = serde_json::json!({
+        "name": name,
+        "command": "python3",
+        "channel_type": channel_type,
+    });
+    if let Some(agent) = default_agent {
+        entry["default_agent"] = serde_json::json!(agent);
+    }
+    let sidecar: librefang_types::config::SidecarChannelConfig =
+        serde_json::from_value(entry).expect("valid SidecarChannelConfig");
+
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        sidecar_channels: vec![sidecar],
+        ..KernelConfig::default()
+    };
+    let kernel = LibreFangKernel::boot_with_config(config).expect("Kernel should boot");
+    (Arc::new(kernel), dir)
+}
+
+/// Register an adapter the way `channel_bridge` does: under the instance
+/// `name`, and under the `<name>:<account_id>` key an account-scoped send
+/// resolves.
+fn register_adapter(kernel: &LibreFangKernel, name: &str, adapter: Arc<RecordingChannelAdapter>) {
+    let adapter: Arc<dyn ChannelAdapter> = adapter;
+    kernel
+        .mesh
+        .channel_adapters
+        .insert(name.to_string(), Arc::clone(&adapter));
+    kernel
+        .mesh
+        .channel_adapters
+        .insert(format!("{name}:{name}"), adapter);
+}
+
+/// Serialise a message into a session the way the `channel_send` mirror does.
+fn seed_message(
+    kernel: &LibreFangKernel,
+    session_id: SessionId,
+    agent_id: AgentId,
+    role: librefang_types::message::Role,
+    text: &str,
+) {
+    use librefang_runtime::kernel_handle::SessionWriter;
+    kernel.append_to_session(
+        session_id,
+        agent_id,
+        librefang_types::message::Message {
+            role,
+            content: librefang_types::message::MessageContent::Text(text.to_string()),
+            pinned: false,
+            timestamp: Some(chrono::Utc::now()),
+        },
+    );
+}
+
+/// The `channel_send` envelope, byte for byte.
+fn mirror_envelope(from: AgentId, body: &str) -> String {
+    format!(
+        "{{\"mirror_from\":{},\"body\":{}}}",
+        serde_json::to_string(&from.to_string()).unwrap(),
+        serde_json::to_string(body).unwrap(),
+    )
+}
+
+fn session_texts(kernel: &LibreFangKernel, session_id: SessionId) -> Vec<String> {
+    kernel
+        .memory
+        .substrate
+        .get_session(session_id)
+        .expect("get_session")
+        .map(|session| {
+            session
+                .messages
+                .iter()
+                .map(|m| m.content.text_content().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn envelope_count(texts: &[String]) -> usize {
+    texts
+        .iter()
+        .filter(|t| t.starts_with("{\"mirror_from\""))
+        .count()
+}
+
+/// The record must land in the *chat's* session — the id `channel_session_id`
+/// derives for `(owner, channel type, chat)`, which is the session the next
+/// inbound message in that conversation is dispatched into.
+#[tokio::test(flavor = "multi_thread")]
+async fn cron_publication_lands_in_the_chat_session() {
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+    register_adapter(
+        &kernel,
+        "telegram",
+        Arc::new(RecordingChannelAdapter::new("telegram")),
+    );
+
+    let outcome = kernel
+        .record_published_channel_delivery(
+            job_agent,
+            "hourly-digest",
+            "telegram",
+            "chat-42",
+            None,
+            "the digest",
+        )
+        .await;
+
+    let expected = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-42"), false);
+    assert_eq!(outcome, RecordingOutcome::Recorded(expected));
+
+    let session = kernel
+        .memory
+        .substrate
+        .get_session(expected)
+        .expect("get_session")
+        .expect("the record must create the chat session");
+    assert_eq!(session.agent_id, owner, "the session belongs to the owner");
+    assert_eq!(session.messages.len(), 1);
+    let message = &session.messages[0];
+    assert_eq!(
+        message.role,
+        librefang_types::message::Role::User,
+        "the text was published into the conversation, not generated in it"
+    );
+    assert_eq!(
+        message.content.text_content(),
+        mirror_envelope(job_agent, "the digest"),
+        "the envelope must be the channel_send envelope, attributed to the producing agent"
+    );
+    assert!(
+        message.timestamp.is_some(),
+        "publication time must be stamped"
+    );
+    assert!(!message.pinned);
+}
+
+/// A sidecar instance name is not a session scope anywhere else in the daemon,
+/// so it must not become one here either (#8862).
+#[tokio::test(flavor = "multi_thread")]
+async fn cron_publication_resolves_an_instance_name_to_channel_type() {
+    let (kernel, _tmp) = boot_with_sidecar("bot-a", "telegram", Some("chat-owner"));
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+    register_adapter(
+        &kernel,
+        "bot-a",
+        Arc::new(RecordingChannelAdapter::named_instance("bot-a", "telegram")),
+    );
+
+    let outcome = kernel
+        .record_published_channel_delivery(job_agent, "job", "bot-a", "chat-1", None, "hi")
+        .await;
+
+    let expected = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-1"), false);
+    assert_eq!(outcome, RecordingOutcome::Recorded(expected));
+
+    let instance_scoped = SessionId::for_sender_scope(owner, "bot-a", Some("chat-1"));
+    assert_ne!(expected, instance_scoped);
+    assert!(
+        kernel
+            .memory
+            .substrate
+            .get_session(instance_scoped)
+            .expect("get_session")
+            .is_none(),
+        "nothing may be written to the <instance>:<chat> id no inbound turn reads"
+    );
+}
+
+/// A channel named after a kernel-internal one must be renamed before the id is
+/// derived (#8243), or the record lands in the kernel's own cron history.
+#[tokio::test(flavor = "multi_thread")]
+async fn cron_publication_renames_a_reserved_channel() {
+    let (kernel, _tmp) = boot_with_sidecar("cron", "cron", Some("chat-owner"));
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+
+    let outcome = kernel
+        .record_published_channel_delivery(job_agent, "job", "cron", "chat-1", None, "hi")
+        .await;
+
+    let expected = LibreFangKernel::channel_session_id(owner, "cron", Some("chat-1"), false);
+    assert_eq!(outcome, RecordingOutcome::Recorded(expected));
+    assert_eq!(
+        expected,
+        SessionId::for_sender_scope(owner, "ext-cron", Some("chat-1"))
+    );
+    assert_ne!(
+        expected,
+        SessionId::for_sender_scope(owner, "cron", Some("chat-1")),
+        "a reserved name must never share the kernel's internal cron session"
+    );
+}
+
+/// The owner is the agent inbound dispatch would pick, not the channel default:
+/// a `peer_id` binding wins, exactly as it does for the `channel_send` mirror.
+#[tokio::test(flavor = "multi_thread")]
+async fn cron_publication_uses_the_bound_owner() {
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+    let _default = register_named_agent(&kernel, "chat-owner");
+    let bound = register_named_agent(&kernel, "bound-agent");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+    kernel.add_binding(librefang_types::config::AgentBinding {
+        agent: "bound-agent".to_string(),
+        match_rule: librefang_types::config::BindingMatchRule {
+            channel: Some("telegram".to_string()),
+            peer_id: Some("chat-bound".to_string()),
+            ..Default::default()
+        },
+    });
+
+    let outcome = kernel
+        .record_published_channel_delivery(job_agent, "job", "telegram", "chat-bound", None, "hi")
+        .await;
+
+    assert_eq!(
+        outcome,
+        RecordingOutcome::Recorded(LibreFangKernel::channel_session_id(
+            bound,
+            "telegram",
+            Some("chat-bound"),
+            false
+        ))
+    );
+}
+
+/// No channel owner means no session to write to — and the message still went
+/// out. Falling back to the job's agent would put the record where no inbound
+/// turn ever looks.
+#[tokio::test(flavor = "multi_thread")]
+async fn cron_publication_without_owner_creates_no_session() {
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", None);
+    let job_agent = register_named_agent(&kernel, "job-agent");
+
+    let outcome = kernel
+        .record_published_channel_delivery(job_agent, "job", "telegram", "chat-1", None, "hi")
+        .await;
+
+    assert_eq!(outcome, RecordingOutcome::NoOwner);
+    assert!(
+        kernel
+            .memory
+            .substrate
+            .get_session(SessionId::for_sender_scope(
+                job_agent,
+                "telegram",
+                Some("chat-1")
+            ))
+            .expect("get_session")
+            .is_none(),
+        "the job's own session must not receive the record"
+    );
+}
+
+/// A job that also called `channel_send` with the same text already left the
+/// publication in the transcript; an inbound message arriving in between must
+/// not defeat that.
+#[tokio::test(flavor = "multi_thread")]
+async fn cron_publication_skips_an_identical_recent_mirror() {
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+    let sid = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-1"), false);
+
+    seed_message(
+        &kernel,
+        sid,
+        owner,
+        librefang_types::message::Role::User,
+        &mirror_envelope(job_agent, "same text"),
+    );
+    // The inbound router can slip a message in between the mirror and the
+    // delivery: it takes the agent lock the turn just released.
+    seed_message(
+        &kernel,
+        sid,
+        owner,
+        librefang_types::message::Role::User,
+        "unrelated inbound chatter",
+    );
+
+    let outcome = kernel
+        .record_published_channel_delivery(
+            job_agent,
+            "job",
+            "telegram",
+            "chat-1",
+            None,
+            "same text",
+        )
+        .await;
+
+    assert_eq!(outcome, RecordingOutcome::Duplicate(sid));
+    let texts = session_texts(&kernel, sid);
+    assert_eq!(envelope_count(&texts), 1, "got: {texts:?}");
+    assert_eq!(texts.len(), 2);
+}
+
+/// An `Assistant` message between them means a real turn happened in this
+/// conversation, so the same text afterwards is a new publication.
+#[tokio::test(flavor = "multi_thread")]
+async fn cron_publication_records_after_a_turn_boundary() {
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+    let sid = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-1"), false);
+
+    seed_message(
+        &kernel,
+        sid,
+        owner,
+        librefang_types::message::Role::User,
+        &mirror_envelope(job_agent, "hourly ping"),
+    );
+    seed_message(
+        &kernel,
+        sid,
+        owner,
+        librefang_types::message::Role::Assistant,
+        "a real turn",
+    );
+
+    let outcome = kernel
+        .record_published_channel_delivery(
+            job_agent,
+            "job",
+            "telegram",
+            "chat-1",
+            None,
+            "hourly ping",
+        )
+        .await;
+
+    assert_eq!(outcome, RecordingOutcome::Recorded(sid));
+    assert_eq!(envelope_count(&session_texts(&kernel, sid)), 2);
+}
+
+/// A different body is a different publication even with no turn in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn cron_publication_records_a_different_body() {
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+    let sid = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-1"), false);
+
+    seed_message(
+        &kernel,
+        sid,
+        owner,
+        librefang_types::message::Role::User,
+        &mirror_envelope(job_agent, "alpha"),
+    );
+
+    let outcome = kernel
+        .record_published_channel_delivery(job_agent, "job", "telegram", "chat-1", None, "beta")
+        .await;
+
+    assert_eq!(outcome, RecordingOutcome::Recorded(sid));
+    assert_eq!(envelope_count(&session_texts(&kernel, sid)), 2);
+}
+
+/// A turn running with `session_id_override` holds `session_msg_locks[sid]`,
+/// and its final `save_session` is a last-writer-wins upsert — so the record
+/// must never land underneath it.
+///
+/// It does that by taking the same lock, not by waiting for it: a record is an
+/// annotation on a message that was already delivered, and waiting for a turn
+/// means the annotation can hold a scheduler lane for minutes.
+#[tokio::test(flavor = "multi_thread")]
+async fn cron_publication_does_not_wait_for_an_override_turn() {
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+    let sid = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-1"), false);
+
+    // What an override turn holds for the duration of its work.
+    let session_lock = kernel
+        .agents
+        .session_msg_locks
+        .entry(sid)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let guard = session_lock.lock_owned().await;
+
+    let started = std::time::Instant::now();
+    let outcome = kernel
+        .record_published_channel_delivery(job_agent, "job", "telegram", "chat-1", None, "hi")
+        .await;
+    let elapsed = started.elapsed();
+    drop(guard);
+
+    assert_eq!(outcome, RecordingOutcome::Busy(sid));
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "the record must not wait for the turn, took {elapsed:?}"
+    );
+    assert!(
+        session_texts(&kernel, sid).is_empty(),
+        "nothing may be written while that turn can still overwrite the session"
+    );
+}
+
+/// `last_channel` is only a destination once the agent has published through
+/// `[delivery] kind = "channel"`; counting it as suppressed before that would
+/// report a delivery that could never have happened.
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_run_counts_last_channel_only_when_it_resolves() {
+    use super::cron_bridge::legacy_destination;
+    use librefang_types::scheduler::CronDelivery;
+
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+    let agent = register_named_agent(&kernel, "job-agent");
+
+    assert!(
+        !legacy_destination(&kernel, agent, &CronDelivery::LastChannel),
+        "nothing was ever published through the legacy wing"
+    );
+
+    kernel
+        .memory
+        .substrate
+        .structured_set(
+            agent,
+            "delivery.last_channel",
+            serde_json::json!({"channel": "telegram", "recipient": "chat-1"}),
+        )
+        .expect("store last channel");
+
+    assert!(
+        legacy_destination(&kernel, agent, &CronDelivery::LastChannel),
+        "a remembered channel is a destination the empty run suppresses"
+    );
+    assert!(legacy_destination(
+        &kernel,
+        agent,
+        &CronDelivery::Channel {
+            channel: "telegram".to_string(),
+            to: "chat-1".to_string(),
+        }
+    ));
+    assert!(!legacy_destination(&kernel, agent, &CronDelivery::None));
+}
+
+/// A turn on the chat's owning agent is skipped, not waited for: the record
+/// never parks the fire on an agent that is busy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_on_the_owning_agent_is_skipped_without_waiting() {
+    use librefang_types::scheduler::CronDelivery;
+
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+    register_adapter(
+        &kernel,
+        "telegram",
+        Arc::new(RecordingChannelAdapter::new("telegram")),
+    );
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+
+    let turn_lock = kernel
+        .agents
+        .agent_msg_locks
+        .entry(owner)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let turn_guard = turn_lock.lock_owned().await;
+
+    let started = std::time::Instant::now();
+    kernel
+        .clone()
+        .deliver_cron_output(
+            job_agent,
+            "hourly",
+            "text",
+            false,
+            &CronDelivery::Channel {
+                channel: "telegram".to_string(),
+                to: "chat-1".to_string(),
+            },
+            &[],
+        )
+        .await;
+    let elapsed = started.elapsed();
+    drop(turn_guard);
+
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "a busy chat must not be waited for, took {elapsed:?}"
+    );
+    let session_id = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-1"), false);
+    assert!(session_texts(&kernel, session_id).is_empty());
+}
+
+/// One agent's turn must not cost another agent's chat its record — the
+/// regression a budget shared across targets used to create.
+///
+/// The lock is per agent, so this holds only across *different* owners; see
+/// [`a_turn_on_the_owner_skips_every_chat_it_owns`] for the same-owner case.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_agent_does_not_deny_another_agents_chat_its_record() {
+    use librefang_types::scheduler::{CronDelivery, CronDeliveryTarget};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().to_path_buf();
+    std::fs::create_dir_all(home_dir.join("data")).unwrap();
+    let sidecar = |name: &str, agent: &str| {
+        serde_json::from_value::<librefang_types::config::SidecarChannelConfig>(serde_json::json!({
+            "name": name,
+            "command": "python3",
+            "channel_type": name,
+            "default_agent": agent,
+        }))
+        .expect("valid SidecarChannelConfig")
+    };
+    let config = KernelConfig {
+        home_dir: home_dir.clone(),
+        data_dir: home_dir.join("data"),
+        sidecar_channels: vec![
+            sidecar("telegram", "busy-owner"),
+            sidecar("slack", "idle-owner"),
+        ],
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(LibreFangKernel::boot_with_config(config).expect("Kernel should boot"));
+
+    register_adapter(
+        &kernel,
+        "telegram",
+        Arc::new(RecordingChannelAdapter::new("telegram")),
+    );
+    register_adapter(
+        &kernel,
+        "slack",
+        Arc::new(RecordingChannelAdapter::new("slack")),
+    );
+    let busy_owner = register_named_agent(&kernel, "busy-owner");
+    let idle_owner = register_named_agent(&kernel, "idle-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+
+    let turn_lock = kernel
+        .agents
+        .agent_msg_locks
+        .entry(busy_owner)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let turn_guard = turn_lock.lock_owned().await;
+
+    kernel
+        .clone()
+        .deliver_cron_output(
+            job_agent,
+            "hourly",
+            "digest",
+            false,
+            &CronDelivery::Channel {
+                channel: "telegram".to_string(),
+                to: "chat-busy".to_string(),
+            },
+            &[CronDeliveryTarget::Channel {
+                channel_type: "slack".to_string(),
+                recipient: "chat-idle".to_string(),
+                thread_id: None,
+                account_id: None,
+            }],
+        )
+        .await;
+    drop(turn_guard);
+
+    let idle_session =
+        LibreFangKernel::channel_session_id(idle_owner, "slack", Some("chat-idle"), false);
+    assert_eq!(
+        session_texts(&kernel, idle_session).len(),
+        1,
+        "an idle chat must be recorded even though a different chat was busy"
+    );
+    let busy_session =
+        LibreFangKernel::channel_session_id(busy_owner, "telegram", Some("chat-busy"), false);
+    assert!(
+        session_texts(&kernel, busy_session).is_empty(),
+        "the busy chat is skipped, not waited for"
+    );
+}
+
+/// A caller that records from inside its own turn already holds the owner's
+/// lock, and a non-blocking acquisition would fail against itself: that is not a
+/// busy chat, and the record must be written.
+///
+/// This is the shape the follow-up `agent_send` forward will have, so the branch
+/// exists before the second consumer does.
+#[tokio::test(flavor = "multi_thread")]
+async fn cron_publication_records_from_inside_its_own_turn() {
+    use librefang_runtime::held_agent_locks;
+
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+    let sid = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-1"), false);
+
+    let agent_lock = kernel
+        .agents
+        .agent_msg_locks
+        .entry(owner)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+
+    let outcome = held_agent_locks::scope(async {
+        let _guard = agent_lock.lock_owned().await;
+        let _held = held_agent_locks::HeldLockGuard::register(owner);
+        kernel
+            .record_published_channel_delivery(job_agent, "job", "telegram", "chat-1", None, "hi")
+            .await
+    })
+    .await;
+
+    assert_eq!(
+        outcome,
+        RecordingOutcome::Recorded(sid),
+        "a caller that already holds the lock must record, not report a busy chat"
+    );
+    assert_eq!(session_texts(&kernel, sid).len(), 1);
+}
+
+/// Two agents can publish the same text into one chat. The dedupe has to keep
+/// looking past the newest envelope in that case: stopping at it would compare
+/// against the other agent's copy, find no match, and record the text twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn cron_publication_skips_an_identical_mirror_from_another_agent() {
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+    let other_agent = register_named_agent(&kernel, "other-agent");
+    let sid = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-1"), false);
+
+    seed_message(
+        &kernel,
+        sid,
+        owner,
+        librefang_types::message::Role::User,
+        &mirror_envelope(job_agent, "same text"),
+    );
+    // Newer, from a different agent: the naive "compare with the newest
+    // envelope only" rule misses the job agent's copy behind it.
+    seed_message(
+        &kernel,
+        sid,
+        owner,
+        librefang_types::message::Role::User,
+        &mirror_envelope(other_agent, "same text"),
+    );
+
+    let outcome = kernel
+        .record_published_channel_delivery(
+            job_agent,
+            "job",
+            "telegram",
+            "chat-1",
+            None,
+            "same text",
+        )
+        .await;
+
+    assert_eq!(outcome, RecordingOutcome::Duplicate(sid));
+    assert_eq!(envelope_count(&session_texts(&kernel, sid)), 2);
+}
+
+/// The boundary the record actually has: the lock is per agent, so a turn on the
+/// owner keeps every chat that owner owns from being recorded — including the
+/// ones nobody is using.
+///
+/// Pinned as behaviour rather than left to the docs, because the tempting
+/// "improvement" (use a per-chat lock instead) races the `channel_send` mirror,
+/// which writes channel sessions under the agent lock.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_on_the_owner_skips_every_chat_it_owns() {
+    use librefang_types::scheduler::{CronDelivery, CronDeliveryTarget};
+
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+    register_adapter(
+        &kernel,
+        "telegram",
+        Arc::new(RecordingChannelAdapter::new("telegram")),
+    );
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+
+    let turn_lock = kernel
+        .agents
+        .agent_msg_locks
+        .entry(owner)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let turn_guard = turn_lock.lock_owned().await;
+
+    kernel
+        .clone()
+        .deliver_cron_output(
+            job_agent,
+            "hourly",
+            "digest",
+            false,
+            &CronDelivery::None,
+            &[
+                CronDeliveryTarget::Channel {
+                    channel_type: "telegram".to_string(),
+                    recipient: "chat-1".to_string(),
+                    thread_id: None,
+                    account_id: None,
+                },
+                CronDeliveryTarget::Channel {
+                    channel_type: "telegram".to_string(),
+                    recipient: "chat-2".to_string(),
+                    thread_id: None,
+                    account_id: None,
+                },
+            ],
+        )
+        .await;
+    drop(turn_guard);
+
+    for chat in ["chat-1", "chat-2"] {
+        let sid = LibreFangKernel::channel_session_id(owner, "telegram", Some(chat), false);
+        assert!(
+            session_texts(&kernel, sid).is_empty(),
+            "{chat} belongs to the busy owner, so its record is skipped"
+        );
+    }
+}
+
+/// A channel turn in one chat holds only that chat's session lock, so the other
+/// chats of the same owner still get their record.
+///
+/// The "every chat that agent owns" boundary belongs to a *canonical* turn,
+/// which holds the agent lock; a channel turn is dispatched with a session
+/// override and holds `session_msg_locks[sid]` alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_turn_in_one_chat_does_not_block_another_chats_record() {
+    use librefang_runtime::held_agent_locks::{self, HeldSessionLockGuard};
+
+    let (kernel, _tmp) = boot_with_sidecar("telegram", "telegram", Some("chat-owner"));
+    let owner = register_named_agent(&kernel, "chat-owner");
+    let job_agent = register_named_agent(&kernel, "job-agent");
+    let busy_chat = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-1"), false);
+    let idle_chat = LibreFangKernel::channel_session_id(owner, "telegram", Some("chat-2"), false);
+
+    let session_lock = kernel
+        .agents
+        .session_msg_locks
+        .entry(busy_chat)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+
+    let outcome = held_agent_locks::scope(async {
+        // What an override turn holds: the session lock of *its* chat only.
+        let _guard = session_lock.lock_owned().await;
+        let _held = HeldSessionLockGuard::register(busy_chat);
+        kernel
+            .record_published_channel_delivery(job_agent, "job", "telegram", "chat-2", None, "hi")
+            .await
+    })
+    .await;
+
+    assert_eq!(
+        outcome,
+        RecordingOutcome::Recorded(idle_chat),
+        "a turn in one chat must not cost another chat its record"
+    );
+    assert_eq!(session_texts(&kernel, idle_chat).len(), 1);
+    assert!(
+        session_texts(&kernel, busy_chat).is_empty(),
+        "nothing may be written into the chat whose turn is in flight"
+    );
+}
