@@ -470,11 +470,15 @@ cdp_auth_token_env = "LIBREFANG_CDP_TOKEN"   # optional bearer token env var
 
 Choose the endpoint for the tab you want LibreFang to use:
 
-- **HTTP(S) discovery base URL** creates a tab with `PUT /json/new`, retrying with `GET` if the server returns HTTP 405. LibreFang connects to the page WebSocket returned by that request.
-- **Browser-level WebSocket URL** creates and attaches to a new tab over CDP. This works without HTTP discovery routes.
+- **HTTP(S) discovery base URL** creates a tab with `PUT /json/new`, retrying with `GET` if the server returns HTTP 405.
+  LibreFang connects to the page WebSocket returned by that request.
+- **Browser-level WebSocket URL** creates and attaches to a new tab over CDP.
+  This works without HTTP discovery routes.
 - **Page-level WebSocket URL** attaches to the existing tab identified by that URL.
 
-`browser_close` closes a tab LibreFang created for the session. It leaves an existing tab and the external browser running. The browser manages its own profile and saved state independently of these tab operations.
+`browser_close` closes a tab LibreFang created for the session.
+It leaves an existing tab and the external browser running.
+The browser manages its own profile and saved state independently of these tab operations.
 
 ---
 
