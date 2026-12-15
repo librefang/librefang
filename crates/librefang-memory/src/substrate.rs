@@ -464,6 +464,18 @@ impl MemorySubstrate {
         self.semantic.set_active_embedding_model(model);
     }
 
+    /// Install the per-agent policy that lets a peer-scoped recall also return unowned rows (#8711).
+    ///
+    /// See [`SemanticStore::set_unowned_recall_policy`]; stores built over this substrate, such as `ProactiveMemoryStore`, consult the same policy.
+    pub fn set_unowned_recall_policy(&self, policy: Option<crate::semantic::UnownedRecallPolicy>) {
+        self.semantic.set_unowned_recall_policy(policy);
+    }
+
+    /// The semantic store's shared policy slot, for stores built separately over this substrate.
+    pub(crate) fn unowned_recall_policy_slot(&self) -> crate::semantic::UnownedRecallPolicySlot {
+        self.semantic.unowned_recall_policy_slot()
+    }
+
     /// The embedding model new vectors are stamped with, if any.
     pub fn embedding_model(&self) -> Option<std::sync::Arc<str>> {
         self.semantic.active_embedding_model()

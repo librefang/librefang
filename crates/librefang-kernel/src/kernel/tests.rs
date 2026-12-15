@@ -25091,3 +25091,75 @@ fn taint_egress_deny_and_timeout_carry_reason_codes() {
         "plain deny"
     );
 }
+
+// ---------------------------------------------------------------------------
+// #8711 — peer-scoped recall of unowned rows is an agent.toml opt-in.
+// ---------------------------------------------------------------------------
+
+/// The kernel installs the substrate's unowned-recall policy and answers it from the live manifest: an agent that sets `[proactive_memory] recall_unowned_memories = true` sees its unowned rows from a sender-scoped recall, an agent that does not stays strict, and a manifest update flips the answer without a respawn.
+#[test]
+fn unowned_recall_follows_the_agents_live_manifest() {
+    let (kernel, _tmp) = boot_gate_kernel("unowned-recall");
+    let kernel = Arc::new(kernel);
+    kernel.set_self_handle();
+
+    let mut lenient_manifest = gate_manifest("unowned-lenient", ManifestCapabilities::default());
+    lenient_manifest.proactive_memory.recall_unowned_memories = Some(true);
+    let lenient = kernel.spawn_agent(lenient_manifest).expect("spawn");
+    let strict = kernel
+        .spawn_agent(gate_manifest(
+            "unowned-strict",
+            ManifestCapabilities::default(),
+        ))
+        .expect("spawn");
+
+    let substrate = &kernel.memory.substrate;
+    for agent in [lenient, strict] {
+        for (content, peer) in [
+            ("Unowned: the release train leaves on Thursday", None),
+            (
+                "Bob: the release train is his favourite meeting",
+                Some("user-B"),
+            ),
+        ] {
+            substrate
+                .remember_with_embedding(
+                    agent,
+                    content,
+                    librefang_types::memory::MemorySource::Conversation,
+                    "episodic",
+                    HashMap::new(),
+                    None,
+                    peer,
+                )
+                .unwrap();
+        }
+    }
+    let recall_as_a = |agent| {
+        let mut f = librefang_types::memory::MemoryFilter::agent(agent);
+        f.peer_id = Some("user-A".into());
+        substrate
+            .recall_with_embedding("release train", 10, Some(f), None)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.content)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        recall_as_a(lenient),
+        vec!["Unowned: the release train leaves on Thursday".to_string()],
+        "opted-in agent sees its unowned row and never another sender's"
+    );
+    assert!(recall_as_a(strict).is_empty(), "default stays strict");
+
+    // Opting the strict agent in through a manifest update takes effect on the next recall.
+    let mut updated = kernel.agents.registry.get(strict).unwrap().manifest;
+    updated.proactive_memory.recall_unowned_memories = Some(true);
+    kernel.update_manifest(strict, updated, "test").unwrap();
+    assert_eq!(
+        recall_as_a(strict),
+        vec!["Unowned: the release train leaves on Thursday".to_string()]
+    );
+    kernel.shutdown();
+}

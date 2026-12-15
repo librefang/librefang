@@ -181,6 +181,7 @@ export interface ManifestFormState {
     session_scoped_recall: "" | "true" | "false";
     min_similarity: string;
     allow_self_consolidation: "" | "true" | "false";
+    recall_unowned_memories: "" | "true" | "false";
   };
   // Idle thresholds before an agent may dream. `Option<f64>` / `Option<u32>`,
   // so `""` inherits and a number overrides.
@@ -848,6 +849,7 @@ export const emptyManifestForm = (): ManifestFormState => ({
     session_scoped_recall: "",
     min_similarity: "",
     allow_self_consolidation: "",
+    recall_unowned_memories: "",
   },
   auto_dream_min_hours: "",
   auto_dream_min_sessions: "",
@@ -1256,6 +1258,7 @@ const FORM_PROACTIVE_MEMORY_KEYS = new Set([
   "session_scoped_recall",
   "min_similarity",
   "allow_self_consolidation",
+  "recall_unowned_memories",
 ]);
 
 const FORM_AUTONOMOUS_KEYS = new Set([
@@ -2095,6 +2098,7 @@ export const serializeManifestForm = (
     writeTriStateBool(body, "session_scoped_recall", pm.session_scoped_recall);
     writeNumberScalar(body, "min_similarity", parseFloatish(pm.min_similarity));
     writeTriStateBool(body, "allow_self_consolidation", pm.allow_self_consolidation);
+    writeTriStateBool(body, "recall_unowned_memories", pm.recall_unowned_memories);
     // Emitted when it says something: an all-inherit table with nothing
     // preserved would be a `[proactive_memory]` header that overrides nothing,
     // which reads as a configured section and is not one.
@@ -3642,6 +3646,9 @@ export const parseManifestToml = (toml: string): ParseResult | ParseError => {
     form.proactive_memory.min_similarity = asNumberString(pm.min_similarity);
     form.proactive_memory.allow_self_consolidation = asTriStateBool(
       pm.allow_self_consolidation,
+    );
+    form.proactive_memory.recall_unowned_memories = asTriStateBool(
+      pm.recall_unowned_memories,
     );
     extras.proactive_memory = stripKnown(pm, FORM_PROACTIVE_MEMORY_KEYS);
   }

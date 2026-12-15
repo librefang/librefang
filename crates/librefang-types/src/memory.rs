@@ -568,6 +568,24 @@ pub struct ProactiveMemoryOverrides {
     /// blast radius is, in the manifest of the one agent it applies to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_self_consolidation: Option<bool>,
+    /// Whether a recall addressed by a known sender also returns this agent's memories that have no owner (`peer_id` unset) (#8711).
+    ///
+    /// Memory recall is per-peer on a turn that carries a sender identity (a channel message): it returns that sender's rows and nothing else.
+    /// Rows written by turns without a sender — REST and dashboard calls, the MCP bridge, imports, and every episodic row written before #5647 — have no owner, so by default a channel turn never sees them even though a dashboard turn of the same agent does.
+    /// Setting this to `true` makes those unowned rows visible to every sender of this agent; rows that belong to a *different* sender stay hidden either way.
+    ///
+    /// Turn it on for an agent that serves one person through several surfaces.
+    /// Leave it off for an agent shared by several people: an unowned row may have been written on anyone's behalf, and this would show it to all of them.
+    ///
+    /// ```toml
+    /// # {workspace}/agent.toml — NOT config.toml (#5476)
+    /// [proactive_memory]
+    /// recall_unowned_memories = true
+    /// ```
+    ///
+    /// Like `allow_self_consolidation` there is deliberately no kernel-global counterpart: a deployment-wide switch would widen recall on multi-user agents nobody re-examined, so the decision stays in the manifest of the agent it applies to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recall_unowned_memories: Option<bool>,
 }
 
 impl ProactiveMemoryOverrides {
@@ -643,6 +661,13 @@ impl ProactiveMemoryOverrides {
         self.allow_self_consolidation.unwrap_or(false)
     }
 
+    /// Whether peer-scoped recall for this agent also admits unowned rows (#8711).
+    ///
+    /// No global fallback (see [`Self::recall_unowned_memories`]): an unset override is `false`, which keeps the strict per-peer behaviour.
+    pub fn resolve_recall_unowned_memories(&self) -> bool {
+        self.recall_unowned_memories.unwrap_or(false)
+    }
+
     /// True when *no* field is set — equivalent to `Default::default()`.
     /// Used by call sites that want to skip the resolve dance entirely
     /// for the common "no override" case.
@@ -654,6 +679,7 @@ impl ProactiveMemoryOverrides {
             && self.session_scoped_recall.is_none()
             && self.min_similarity.is_none()
             && self.allow_self_consolidation.is_none()
+            && self.recall_unowned_memories.is_none()
     }
 }
 
@@ -1436,6 +1462,16 @@ pub struct MemoryFilter {
     /// nothing about whether the memory answers *this* query.
     #[serde(default)]
     pub min_similarity: Option<f32>,
+    /// When `peer_id` is set, also admit rows that have no owner at all (`peer_id IS NULL`) (#8711).
+    ///
+    /// A peer-scoped recall is strict equality by default, so a row written by a turn that carried no sender identity (REST, dashboard, MCP bridge, imports, anything written before #5647) is invisible to every turn that does carry one.
+    /// That is the right default for a shared multi-user agent, where an unowned row may have come from anyone, and the wrong one for a single-user agent whose own history is split across both kinds of turn.
+    /// Rows owned by a *different* peer stay excluded either way; this only widens `peer_id = ?` to `(peer_id = ? OR peer_id IS NULL)`.
+    ///
+    /// Has no effect without `peer_id`, because an unscoped recall already sees every row.
+    /// Automatic recall does not set this per call: `SemanticStore` turns it on for agents whose `agent.toml` sets `[proactive_memory] recall_unowned_memories = true`.
+    #[serde(default)]
+    pub include_unowned: bool,
 }
 
 impl MemoryFilter {
@@ -2097,6 +2133,7 @@ mod tests {
             session_scoped_recall: None,
             min_similarity: None,
             allow_self_consolidation: None,
+            recall_unowned_memories: None,
         };
         assert!(
             !overrides.resolve_auto_memorize(&global),
@@ -2223,6 +2260,18 @@ mod tests {
         .resolve_allow_self_consolidation());
     }
 
+    /// #8711: unowned rows stay out of peer-scoped recall unless the agent's own manifest opts in, and the key parses from `agent.toml`.
+    #[test]
+    fn recall_unowned_memories_is_off_unless_the_manifest_says_so() {
+        assert!(!ProactiveMemoryOverrides::default().resolve_recall_unowned_memories());
+        let parsed: ProactiveMemoryOverrides =
+            toml::from_str("recall_unowned_memories = true").unwrap();
+        assert!(parsed.resolve_recall_unowned_memories());
+        let parsed: ProactiveMemoryOverrides =
+            toml::from_str("recall_unowned_memories = false").unwrap();
+        assert!(!parsed.resolve_recall_unowned_memories());
+    }
+
     /// `is_empty` short-circuits the resolve dance for the common "no override"
     /// case, so a field it forgets is a field that stops being honoured.
     #[test]
@@ -2235,6 +2284,10 @@ mod tests {
             },
             ProactiveMemoryOverrides {
                 allow_self_consolidation: Some(true),
+                ..Default::default()
+            },
+            ProactiveMemoryOverrides {
+                recall_unowned_memories: Some(true),
                 ..Default::default()
             },
         ] {
@@ -2255,6 +2308,7 @@ mod tests {
             session_scoped_recall: None,
             min_similarity: None,
             allow_self_consolidation: None,
+            recall_unowned_memories: None,
         };
         let toml = toml::to_string(&overrides).expect("serialize");
         // Only the set fields are emitted (skip_serializing_if on None).
