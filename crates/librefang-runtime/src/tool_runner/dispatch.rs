@@ -437,15 +437,6 @@ async fn dispatch_tool_call(
 ) -> ToolResult {
     let tool_name = normalize_tool_name(tool_name);
 
-    // §A — notify_owner is dispatched before the result-string wrapper so it
-    // can carry a structured `owner_notice` side-channel back to the agent
-    // loop. The model sees only an opaque ack in `content` (so it cannot echo
-    // the private summary in a public reply); the real payload travels in
-    // `ToolResult.owner_notice` and is consumed by `agent_loop.rs`.
-    if tool_name == "notify_owner" {
-        return tool_notify_owner(tool_use_id, input);
-    }
-
     // Lazy tool loading meta-tools (issue #3044). `tool_load` carries the
     // loaded schema via `ToolResult.loaded_tool` side-channel which the agent
     // loop reads to extend the next request's tools list. Both are dispatched
@@ -522,7 +513,7 @@ async fn dispatch_tool_call(
     let taint_granted =
         taint_egress.is_some_and(|a| a.args_sha256 == librefang_types::taint::sha256_json(input));
     let egress_gate = EgressGate::new(*kernel, tool_name, input, taint_granted);
-    {
+    if !super::taint::exec_secret_scan_waived(tool_name, *exec_policy) {
         let fields = egress_fields(tool_name, input);
         if !fields.is_empty() {
             match super::taint::check_egress(&egress_gate, &fields) {
@@ -540,6 +531,16 @@ async fn dispatch_tool_call(
                 }
             }
         }
+    }
+
+    // §A — notify_owner is dispatched before the result-string wrapper (and after the #8818
+    // egress boundary above, since the notice leaves through a channel adapter) so it
+    // can carry a structured `owner_notice` side-channel back to the agent
+    // loop. The model sees only an opaque ack in `content` (so it cannot echo
+    // the private summary in a public reply); the real payload travels in
+    // `ToolResult.owner_notice` and is consumed by `agent_loop.rs`.
+    if tool_name == "notify_owner" {
+        return tool_notify_owner(tool_use_id, input);
     }
 
     // ACL-gated, `ToolError`-native tools (memory_* + wiki_*) are dispatched
@@ -1849,6 +1850,27 @@ async fn dispatch_tool_call(
                                 is_error: true,
                                 ..Default::default()
                             };
+                        }
+                    }
+                    // #8818: a skill body does arbitrary I/O and its schema is not the runtime's, so no table row can name its outbound fields; every string the caller hands it is treated as bound for the network.
+                    let fields = super::taint::string_leaf_fields(
+                        input,
+                        &librefang_types::taint::TaintSink::net_fetch(),
+                    );
+                    match super::taint::check_egress(&egress_gate, &fields) {
+                        EgressOutcome::Allow => {}
+                        EgressOutcome::Block(violation) => {
+                            return taint_blocked(tool_use_id, violation)
+                        }
+                        EgressOutcome::Ask(request) => {
+                            return submit_taint_egress_approval(
+                                ctx,
+                                tool_use_id,
+                                tool_name,
+                                input,
+                                &request,
+                            )
+                            .await;
                         }
                     }
                     debug!(tool = other, skill = %skill.manifest.skill.name, "Dispatching to skill");

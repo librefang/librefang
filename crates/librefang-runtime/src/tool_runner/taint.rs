@@ -559,9 +559,186 @@ pub(super) fn egress_fields(tool: &str, input: &serde_json::Value) -> Vec<Egress
                 });
             }
         }
-        // `shell_exec` is deliberately absent: its sink blocks injection labels (`ExternalNetwork` / `UserInput` / `UntrustedAgent`), and a human "approve" there is the attacker's success condition. #8817 scoping.
+        // #8818: the injection half of `shell_exec` stays outside this table, in `check_taint_shell_exec`, because its sink blocks injection labels (`ExternalNetwork` / `UserInput` / `UntrustedAgent`) and a human "approve" there is the attacker's success condition.
+        // The secret half is ordinary egress — `nc`, `python -c`, `ssh` or any bare binary can carry a credential off the host — so it is decided here, by the same policy as every other sink, and can be asked about.
+        // `exec_secret_scan_waived` exempts these three under `exec_policy.mode = "full"`, the same grant that already waives the injection heuristic.
+        "shell_exec" => {
+            push_text(
+                &mut out,
+                "$.command",
+                &input["command"],
+                &TaintSink::net_fetch(),
+            );
+        }
+        "process_start" => {
+            let sink = TaintSink::net_fetch();
+            let args: Vec<&str> = input["args"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                .unwrap_or_default();
+            if args.is_empty() {
+                push_text(&mut out, "$.command", &input["command"], &sink);
+            } else if let Some(command) = input["command"].as_str() {
+                // The joined argv is what the process sees, so a key name in one argument with its value in the next only matches once joined (the same composition `tool_process_start` runs its own policy checks on).
+                let joined = format!("{} {}", command, args.join(" "));
+                push_text(
+                    &mut out,
+                    "$.command+$.args",
+                    &serde_json::Value::String(joined),
+                    &sink,
+                );
+            }
+        }
+        "process_write" => {
+            push_text(&mut out, "$.data", &input["data"], &TaintSink::net_fetch());
+        }
+        // `docker_exec` is absent: its container runs with `network = "none"` unless the operator configured otherwise, so a secret in its command has nowhere to go that the sandbox config does not already decide.
+        // Browser tools drive a real page, which can send anything it is given to any origin.
+        // `browser_click` is absent: a selector carries no payload of the agent's choosing to the page.
+        "browser_navigate" => {
+            if let Some(url) = input["url"].as_str().filter(|s| !s.is_empty()) {
+                out.push(EgressField::Url {
+                    field: "$.url".to_string(),
+                    value: url.to_string(),
+                });
+            }
+        }
+        "browser_type" => {
+            push_text(&mut out, "$.text", &input["text"], &TaintSink::net_fetch());
+        }
+        "browser_run_js" => {
+            push_text(
+                &mut out,
+                "$.expression",
+                &input["expression"],
+                &TaintSink::net_fetch(),
+            );
+        }
+        // Provider-bound payloads: the prompt or query is sent to a third-party API.
+        "web_search" => {
+            push_text(
+                &mut out,
+                "$.query",
+                &input["query"],
+                &TaintSink::net_fetch(),
+            );
+        }
+        "image_generate" => {
+            push_text(
+                &mut out,
+                "$.prompt",
+                &input["prompt"],
+                &TaintSink::net_fetch(),
+            );
+        }
+        "video_generate" => {
+            push_text(
+                &mut out,
+                "$.prompt",
+                &input["prompt"],
+                &TaintSink::net_fetch(),
+            );
+            if let Some(url) = input["image_url"].as_str().filter(|s| !s.is_empty()) {
+                out.push(EgressField::Url {
+                    field: "$.image_url".to_string(),
+                    value: url.to_string(),
+                });
+            }
+        }
+        "music_generate" => {
+            let sink = TaintSink::net_fetch();
+            push_text(&mut out, "$.prompt", &input["prompt"], &sink);
+            push_text(&mut out, "$.lyrics", &input["lyrics"], &sink);
+        }
+        "text_to_speech" => {
+            push_text(&mut out, "$.text", &input["text"], &TaintSink::net_fetch());
+        }
+        // The owner notice leaves through the owner's channel adapter (Telegram, Slack, e-mail, …), the same transport as `channel_dm`.
+        "notify_owner" => {
+            let sink = TaintSink::agent_message();
+            push_text(&mut out, "$.reason", &input["reason"], &sink);
+            push_text(&mut out, "$.summary", &input["summary"], &sink);
+        }
+        // Deferred creators are checked at create time *and* at execution time.
+        // At execution the stored prompt becomes an agent turn whose own tool calls pass this boundary, but the turn's reply is delivered to a channel or webhook without one, and a prompt carrying a secret invites the model to repeat it there; so the stored text is checked here, as an agent message, before it is persisted.
+        "cron_create" => {
+            let sink = TaintSink::agent_message();
+            push_text(
+                &mut out,
+                "$.action.message",
+                &input["action"]["message"],
+                &sink,
+            );
+            push_text(&mut out, "$.action.text", &input["action"]["text"], &sink);
+            if let Some(url) = input["delivery"]["url"].as_str().filter(|s| !s.is_empty()) {
+                out.push(EgressField::Url {
+                    field: "$.delivery.url".to_string(),
+                    value: url.to_string(),
+                });
+            }
+        }
+        "schedule_create" => {
+            push_text(
+                &mut out,
+                "$.description",
+                &input["description"],
+                &TaintSink::agent_message(),
+            );
+        }
+        "workflow_create" => {
+            let sink = TaintSink::agent_message();
+            if let Some(steps) = input["steps"].as_array() {
+                for (i, step) in steps.iter().enumerate() {
+                    push_text(
+                        &mut out,
+                        &format!("$.steps[{i}].prompt_template"),
+                        &step["prompt_template"],
+                        &sink,
+                    );
+                }
+            }
+        }
         _ => {}
     }
+    out
+}
+
+/// Whether `exec_policy.mode = "full"` waives the secret-egress scan for `tool`.
+///
+/// Full mode is the operator's explicit "trust this agent's commands" grant, and it already waives the injection heuristic for `shell_exec` (hand agents that legitimately run `curl -H "Authorization: Bearer $TOKEN"`).
+/// The secret half follows it, so turning the scan on does not break those agents; it covers the default `allowlist` mode, where such a command is not expected.
+pub(super) fn exec_secret_scan_waived(
+    tool: &str,
+    exec_policy: Option<&librefang_types::config::ExecPolicy>,
+) -> bool {
+    matches!(tool, "shell_exec" | "process_start" | "process_write")
+        && exec_policy.is_some_and(|p| p.mode == librefang_types::config::ExecSecurityMode::Full)
+}
+
+/// Every string leaf of `input`, as text fields bound for `sink`.
+///
+/// For tools whose schema the runtime does not own (skills), so no table row can name their outbound fields: whatever the caller passes in is what the skill can send.
+pub(super) fn string_leaf_fields(input: &serde_json::Value, sink: &TaintSink) -> Vec<EgressField> {
+    fn walk(path: String, value: &serde_json::Value, sink: &TaintSink, out: &mut Vec<EgressField>) {
+        match value {
+            serde_json::Value::String(_) => push_text(out, &path, value, sink),
+            serde_json::Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    walk(format!("{path}[{i}]"), item, sink, out);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (key, item) in map {
+                    // The path is shown to the operator on an `ask`, so a key that itself looks like a credential is masked the way the MCP boundary masks it.
+                    let shown = librefang_runtime_mcp::display_key(key);
+                    walk(format!("{path}.{shown}"), item, sink, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk("$".to_string(), input, sink, &mut out);
     out
 }
 
