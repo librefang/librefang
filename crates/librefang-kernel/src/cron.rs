@@ -1316,6 +1316,74 @@ pub fn compute_next_run_after_opt(
 // Per-fire session derivation
 // ---------------------------------------------------------------------------
 
+/// The `SenderContext` a cron fire runs under.
+///
+/// [`CronJob::peer_id`] is the only place a scheduled job can declare who owns the facts it produces, and this is where that declaration reaches the turn: the value becomes `SenderContext.user_id`, the kernel stamps it on the turn as `sender_user_id`, and the agent loop writes it as the episodic row's `peer_id`.
+/// Only agent turns pass through here — a `CronAction::Workflow` job records the same field and its steps never see it, which is tracked in #8875.
+/// A job with no `peer_id` yields an empty `user_id`, which the kernel's sender-metadata stamp skips, so the per-turn episodic write has no `peer_id` and the row stays unowned — the historical behaviour, unchanged.
+/// Without this the row would be `peer_id = NULL`, and the strict `peer_id = ?` filter on any peer-scoped recall would make it invisible (#8711).
+///
+/// This is also what makes a manual `/schedule run` agree with a scheduled fire: both go through the job's own context instead of an anonymous one, so one job cannot have two different memory owners.
+pub(crate) fn cron_sender_context(job: &CronJob) -> librefang_channels::types::SenderContext {
+    librefang_channels::types::SenderContext {
+        channel: crate::kernel::SYSTEM_CHANNEL_CRON.to_string(),
+        user_id: job.peer_id.clone().unwrap_or_default(),
+        display_name: crate::kernel::SYSTEM_CHANNEL_CRON.to_string(),
+        is_group: false,
+        was_mentioned: false,
+        thread_id: None,
+        account_id: None,
+        is_internal_cron: true,
+        is_internal_system: true,
+        ..Default::default()
+    }
+}
+
+/// The session a cron fire runs on, resolved once so every fire path agrees.
+///
+/// `CronJob::session_mode` promises that `New` gives *every* fire a fresh isolated session, so the rule cannot live in the tick alone: a manual `/schedule run` is a fire too, and deriving its session separately is how the two drift apart.
+pub(crate) struct CronFireSession {
+    /// Per-job override, else the agent manifest default, else `None` — the historical persistent cron session.
+    pub effective_mode: Option<SessionMode>,
+    /// `Some(New)` only when the fire must land on an isolated per-fire session.
+    pub session_mode_override: Option<SessionMode>,
+    /// The explicit session id a `New` fire runs on; `None` lets the channel branch pick the shared cron session.
+    pub session_id_override: Option<SessionId>,
+}
+
+/// Resolve the session for one fire of `job`.
+///
+/// Resolution order is per-job `session_mode` > the agent manifest's default > the historical persistent session.
+/// `manifest_session_mode` is passed in rather than looked up here so the scheduler stays free of the agent registry.
+pub(crate) fn cron_fire_session(
+    job: &CronJob,
+    manifest_session_mode: Option<SessionMode>,
+    fire_time: chrono::DateTime<chrono::Utc>,
+) -> CronFireSession {
+    let effective_mode = job.session_mode.or(manifest_session_mode);
+    let (session_mode_override, session_id_override) =
+        cron_fire_session_override(job.agent_id, effective_mode, job.id, fire_time);
+    CronFireSession {
+        effective_mode,
+        session_mode_override,
+        session_id_override,
+    }
+}
+
+/// Who is asking for a stored job to be fired now.
+///
+/// A replay attributes its memory rows to the job's owner, so "who is asking" decides whether it may happen at all — and the three cases are not interchangeable: an operator behind an authenticated surface may fire any job, a peer may fire its own, and a channel message that resolved no identity at all may fire only a job that has no owner to misattribute.
+/// Collapsing the last two into a single `None` made "we do not know who this is" read as "this is not a person, so there is nothing to check" (#8711 review).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayCaller<'a> {
+    /// An authenticated operator (the dashboard's "Run now", a CLI, an operator script): authorised by the surface it came through.
+    Operator,
+    /// A channel participant, identified by the peer id the turn stamps on memory.
+    Peer(&'a str),
+    /// A channel message whose adapter resolved no identity: not an operator, and not proof that the caller owns the job.
+    Unknown,
+}
+
 /// Compute `(session_mode_override, session_id_override)` for a cron fire.
 ///
 /// `session_mode = Some(New)` means each fire must land on its own isolated
