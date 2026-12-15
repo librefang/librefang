@@ -122,6 +122,36 @@ impl McpHealth {
         self.last_failure_kind = Some(kind);
     }
 
+    /// Park a server whose connect attempt ended in the OAuth sentinel: it is configured and reachable, and what it owes the operator is a sign-in.
+    ///
+    /// `Setup` is the status that says exactly that ("configured but credentials missing"), and it is deliberately not `Error`: nothing is broken, and an `Error` makes [`HealthMonitor::should_reconnect`] retry a server that cannot connect until a human acts.
+    /// The failure counters reset with it, so the first genuine failure after the sign-in starts from a clean budget instead of inheriting a wait that was never the server's fault.
+    pub fn mark_awaiting_auth(&mut self) {
+        self.clear_live_connection();
+        self.status = McpStatus::Setup;
+    }
+
+    /// Mark a server that is still configured but has no live connection — a manual disconnect, or a reload that replaced its config.
+    ///
+    /// `Available` is the status a configured server carries before its first dial, i.e. "nothing behind this name right now"; the alternatives would lie (`Error` claims a fault, `Setup` claims a missing credential).
+    /// A record left at `Ready` here outlives the connection it described: `GET /api/mcp/health` keeps rendering it as an up server with a tool count and a `connected_since`, and `status_str_for_catalog` keeps the catalog tile at "ready".
+    /// `GET /api/mcp/servers` would not notice either way — it enumerates the live pool and cross-checks health only for servers that are still in it — so the health snapshot and the catalog, not that count, are what this transition protects.
+    pub fn mark_not_connected(&mut self) {
+        self.clear_live_connection();
+        self.status = McpStatus::Available;
+    }
+
+    /// The state both transitions above share: no live connection, nothing to blame the server for.
+    fn clear_live_connection(&mut self) {
+        self.tool_count = 0;
+        self.last_error = None;
+        self.consecutive_failures = 0;
+        self.reconnecting = false;
+        self.reconnect_attempts = 0;
+        self.connected_since = None;
+        self.last_failure_kind = None;
+    }
+
     /// Consecutive failures this server must accumulate before auto-reconnect may act on its `Error` status (#7963).
     /// See the module docs.
     pub fn failures_required_for_reconnect(&self) -> u32 {
@@ -203,6 +233,24 @@ impl HealthMonitor {
     pub fn report_error(&self, id: &str, error: String) {
         if let Some(mut entry) = self.health.get_mut(id) {
             entry.mark_error(error);
+        }
+    }
+
+    /// Park a server that is waiting for an operator to complete its OAuth sign-in.
+    ///
+    /// See [`McpHealth::mark_awaiting_auth`] for why this is `Setup` and not `Error`; the record is left alone when there is none, exactly like the two report methods above.
+    pub fn mark_awaiting_auth(&self, id: &str) {
+        if let Some(mut entry) = self.health.get_mut(id) {
+            entry.mark_awaiting_auth();
+        }
+    }
+
+    /// Mark a configured server that no longer holds a live connection.
+    ///
+    /// See [`McpHealth::mark_not_connected`].
+    pub fn mark_not_connected(&self, id: &str) {
+        if let Some(mut entry) = self.health.get_mut(id) {
+            entry.mark_not_connected();
         }
     }
 
@@ -317,6 +365,54 @@ mod tests {
         let h = monitor.get_health("slack").unwrap();
         assert_eq!(h.consecutive_failures, 0);
         assert_eq!(h.status, McpStatus::Ready);
+    }
+
+    #[test]
+    fn awaiting_auth_parks_the_record_off_the_error_path() {
+        let monitor = HealthMonitor::new(HealthMonitorConfig::default());
+        monitor.register("oauth-server");
+        monitor.report_error("oauth-server", "401".to_string());
+        assert!(monitor.should_reconnect("oauth-server"));
+
+        monitor.mark_awaiting_auth("oauth-server");
+        let h = monitor.get_health("oauth-server").unwrap();
+        assert_eq!(h.status, McpStatus::Setup);
+        assert_eq!(h.consecutive_failures, 0);
+        assert_eq!(h.reconnect_attempts, 0);
+        assert!(h.last_error.is_none());
+        assert!(h.connected_since.is_none());
+        assert!(
+            !monitor.should_reconnect("oauth-server"),
+            "a sign-in wait is not something auto-reconnect can resolve"
+        );
+
+        // The state is recoverable: completing the sign-in lands on `report_ok`.
+        monitor.report_ok("oauth-server", 4);
+        assert_eq!(
+            monitor.get_health("oauth-server").unwrap().status,
+            McpStatus::Ready
+        );
+    }
+
+    #[test]
+    fn not_connected_drops_ready_and_tool_count() {
+        let monitor = HealthMonitor::new(HealthMonitorConfig::default());
+        monitor.register("server");
+        monitor.report_ok("server", 7);
+        assert_eq!(
+            monitor.get_health("server").unwrap().status,
+            McpStatus::Ready
+        );
+
+        monitor.mark_not_connected("server");
+        let h = monitor.get_health("server").unwrap();
+        assert_eq!(h.status, McpStatus::Available);
+        assert_eq!(h.tool_count, 0);
+        assert!(h.connected_since.is_none());
+        assert!(
+            h.last_ok.is_some(),
+            "the last successful contact is history, not current state"
+        );
     }
 
     #[test]
