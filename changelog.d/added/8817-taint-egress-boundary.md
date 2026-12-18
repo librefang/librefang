@@ -1,5 +1,0 @@
-Extend the `ask` taint action to the runtime egress sinks that already blocked outbound data — `web_fetch` / `web_fetch_to_file` (URL, body, headers), `channel_send` / `channel_dm` (message, subject, poll question, options, explanation), `agent_send`, `agent_spawn` and A2A send — through one egress boundary instead of a per-call-site constant.
-(An A2A URL resolved from `agent_name` is checked but never asked about: it is derived, not an argument the operator approves.)
-Configure it with `[taint_policy.tools.<tool>] default = "scan" | "ask" | "skip"`: `scan` keeps the historical hard block, so an empty table changes nothing, `ask` queues a one-shot human approval bound to the SHA-256 of the exact arguments, and `skip` bypasses the check.
-The approval request, audit row and notification carry the tool name, JSON path, rule id, a length-only redaction and the args hash — never the value; a credential-shaped header name is masked in the displayed path.
-`shell_exec` stays a hard block on purpose: its sink guards against prompt injection, where a human "approve" is the attacker's success condition (#8817, #8885) (@nevgenov)
