@@ -1406,6 +1406,30 @@ impl AgentsResource {
         .await
     }
 
+    pub async fn list_workspace_files(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "agents", id, "workspace"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn read_workspace_file(&self, id: &str, path: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "agents", id, "workspace", path],
+            None,
+            &[],
+        )
+        .await
+    }
+
     pub async fn serve_upload(&self, file_id: &str) -> Result<Value> {
         do_req(
             &self.client,

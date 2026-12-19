@@ -603,6 +603,14 @@ func (r *AgentsResource) UploadFile(id string, body []byte, contentType string) 
 	return r.client.requestRaw("POST", fmt.Sprintf("/api/agents/%s/upload", url.PathEscape(id)), body, contentType)
 }
 
+func (r *AgentsResource) ListWorkspaceFiles(id string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/agents/%s/workspace", url.PathEscape(id)), nil, nil)
+}
+
+func (r *AgentsResource) ReadWorkspaceFile(id string, path string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/agents/%s/workspace/%s", url.PathEscape(id), url.PathEscape(path)), nil, nil)
+}
+
 func (r *AgentsResource) ServeUpload(file_id string) (interface{}, error) {
 	return r.client.request("GET", fmt.Sprintf("/api/uploads/%s", url.PathEscape(file_id)), nil, nil)
 }
