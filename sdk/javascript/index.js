@@ -446,6 +446,14 @@ class AgentsResource {
     return this._c._request("POST", `/api/agents/${encodeURIComponent(String(id))}/upload`, body, undefined, contentType || "application/octet-stream");
   }
 
+  async listWorkspaceFiles(id) {
+    return this._c._request("GET", `/api/agents/${encodeURIComponent(String(id))}/workspace`);
+  }
+
+  async readWorkspaceFile(id, path) {
+    return this._c._request("GET", `/api/agents/${encodeURIComponent(String(id))}/workspace/${encodeURIComponent(String(path))}`);
+  }
+
   async serveUpload(file_id) {
     return this._c._request("GET", `/api/uploads/${encodeURIComponent(String(file_id))}`);
   }
