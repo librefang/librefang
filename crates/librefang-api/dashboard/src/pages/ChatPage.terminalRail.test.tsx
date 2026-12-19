@@ -178,6 +178,10 @@ describe("chat terminal side rail", () => {
     localStorage.removeItem("librefang.chat.terminal_rail");
     localStorage.removeItem("librefang.chat.show_hand_agents");
     useUIStore.setState({ openChatTabs: { "agent-a": ["s2"] }, chatTabRecency: {}, terminalEnabled: true });
+    // The rail only mounts at the app's `lg` (1000px, #4873). These tests are
+    // about the rail itself, so they run at a desktop width; the narrow case is
+    // its own test below. Same cast the other desktop-gated suites use.
+    (window.matchMedia("(min-width: 1000px)") as unknown as { matches: boolean }).matches = true;
   });
 
   it("opens the terminal beside the conversation and mounts it embedded", async () => {
@@ -215,6 +219,20 @@ describe("chat terminal side rail", () => {
     await screen.findByText("hello there");
 
     expect(screen.queryByRole("button", { name: "chat.terminal_rail_toggle" })).toBeNull();
+    expect(panelProps).toHaveLength(0);
+  });
+
+  it("does not mount the panel at a narrow width, even when the rail is remembered open", async () => {
+    // A phone viewport: the shared matchMedia stub answers false unless a test
+    // opts into the desktop width, which this one does not. The panel is
+    // `hidden lg:flex`, so mounting it anyway would leave a live PTY (and a
+    // WebSocket to the host's shell) that nobody can see or use.
+    (window.matchMedia("(min-width: 1000px)") as unknown as { matches: boolean }).matches = false;
+    localStorage.setItem("librefang.chat.terminal_rail", "1");
+    renderPage();
+    await screen.findByText("hello there");
+
+    expect(localStorage.getItem("librefang.chat.terminal_rail")).toBe("1");
     expect(panelProps).toHaveLength(0);
   });
 });

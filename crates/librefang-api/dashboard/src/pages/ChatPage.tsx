@@ -459,6 +459,21 @@ const cacheKey = chatSessionCacheKey;
 const cacheGet = getCachedChatMessages<ChatMessage>;
 const cacheSet = setCachedChatMessages<ChatMessage>;
 
+// The chat's terminal rail is `hidden lg:flex`, and this app's `lg` is 1000px
+// (#4873). Below that width the panel would stay mounted behind `display: none`
+// and keep a live PTY, so the mount is gated on the same boundary. A function
+// rather than an inline query: the i18n literal scan reads JSX expressions as
+// user-facing copy.
+const CHAT_DESKTOP_QUERY = "(min-width: 1000px)";
+
+function isChatDesktopWidth(): boolean {
+  return (
+    typeof window === "undefined" ||
+    typeof window.matchMedia !== "function" ||
+    window.matchMedia(CHAT_DESKTOP_QUERY).matches
+  );
+}
+
 /**
  * The legacy `thinking` key for an outgoing turn frame or HTTP body.
  *
@@ -4827,7 +4842,9 @@ export function ChatPage() {
         {/* Right rail — the same terminal panel as /terminal, mounted beside the
             conversation so a run and its shell stay on screen together. Desktop
             only, like the agent sidebar. */}
-        {terminalRailOpen && terminalEnabled === true && (
+        {terminalRailOpen &&
+          terminalEnabled === true &&
+          isChatDesktopWidth() && (
           <aside
             className="hidden lg:flex w-[420px] xl:w-[560px] shrink-0 flex-col border-l border-border-subtle bg-main"
             aria-label={t("chat.terminal_rail")}
