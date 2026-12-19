@@ -36,7 +36,7 @@ import {
   setCachedChatMessages,
 } from "../lib/chatSessionCache";
 import { useTtsManager } from "../lib/tts";
-import { MessageCircle, Send, Square, Bot, User, RefreshCw, AlertCircle, Wifi, Sparkles, X, ArrowRight, ArrowLeft, Zap, ShieldAlert, CheckCircle, XCircle, Clock, Plus, Trash2, ChevronDown, Loader2, Copy, Volume2, Pause, Download, Brain, Eye, EyeOff, Mic, MicOff, Globe, Paperclip, FileText, Menu, Minus, CheckSquare, Terminal as TerminalIcon } from "lucide-react";
+import { MessageCircle, Send, Square, Bot, User, RefreshCw, AlertCircle, Wifi, Sparkles, X, ArrowRight, ArrowLeft, Zap, ShieldAlert, CheckCircle, XCircle, Clock, Plus, Trash2, ChevronDown, Loader2, Copy, Volume2, Pause, Download, Brain, Eye, EyeOff, Mic, MicOff, Globe, Paperclip, FileText, Menu, Minus, CheckSquare, Terminal as TerminalIcon, FolderOpen } from "lucide-react";
 import { Badge } from "../components/ui/Badge";
 import { MarkdownContent } from "../components/ui/MarkdownContent";
 import { ReasoningEffortMenu } from "../components/ReasoningEffortMenu";
@@ -72,7 +72,9 @@ import {
 } from "../lib/mutations/agents";
 import { useSetSessionReasoning } from "../lib/mutations/sessions";
 import { TurnQueueStrip } from "../components/TurnQueueStrip";
+import { SidePanelRail } from "../components/SidePanelRail";
 import { TerminalPanel } from "../components/TerminalPanel";
+import { WorkspacePreviewPanel } from "../components/WorkspacePreviewPanel";
 
 const isAuthUnavailable = (status?: string) =>
   !!status && status !== "configured" && status !== "validated_key" && status !== "configured_cli" && status !== "not_required" && status !== "auto_detected";
@@ -459,19 +461,33 @@ const cacheKey = chatSessionCacheKey;
 const cacheGet = getCachedChatMessages<ChatMessage>;
 const cacheSet = setCachedChatMessages<ChatMessage>;
 
-// The chat's terminal rail is `hidden lg:flex`, and this app's `lg` is 1000px
+// The chat's side panel is `hidden lg:flex`, and this app's `lg` is 1000px
 // (#4873). Below that width the panel would stay mounted behind `display: none`
-// and keep a live PTY, so the mount is gated on the same boundary. A function
-// rather than an inline query: the i18n literal scan reads JSX expressions as
-// user-facing copy.
+// with a live PTY or a live query behind it, so the mount is gated on the same
+// boundary and follows it while the window is resized. The query stays out of
+// JSX because the i18n literal scan reads JSX expressions as copy.
 const CHAT_DESKTOP_QUERY = "(min-width: 1000px)";
 
-function isChatDesktopWidth(): boolean {
-  return (
-    typeof window === "undefined" ||
-    typeof window.matchMedia !== "function" ||
-    window.matchMedia(CHAT_DESKTOP_QUERY).matches
-  );
+function readIsChatDesktopWidth(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return true;
+  }
+  return window.matchMedia(CHAT_DESKTOP_QUERY).matches;
+}
+
+function useIsChatDesktopWidth(): boolean {
+  // Lazy-init from the query at first render, then subscribe: the same pattern
+  // `components/ui/PushDrawer.tsx:42` uses for the other half of this boundary.
+  const [isDesktop, setIsDesktop] = useState(readIsChatDesktopWidth);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia(CHAT_DESKTOP_QUERY);
+    setIsDesktop(mql.matches);
+    const handler = (event: MediaQueryListEvent) => setIsDesktop(event.matches);
+    mql.addEventListener("change", handler);
+    return () => mql.removeEventListener("change", handler);
+  }, []);
+  return isDesktop;
 }
 
 /**
@@ -3570,16 +3586,30 @@ export function ChatPage() {
     );
   }, [showHandAgents]);
 
-  // Side rail with the terminal, beside the conversation (#Hermes-parity block 3).
-  // Persisted like the agent-list toggle: a user who opens it expects it back on
-  // the next visit, and mounting it costs one WebSocket to the agent's PTY.
-  const [terminalRailOpen, setTerminalRailOpen] = useState<boolean>(() => {
-    return safeStorageGet("librefang.chat.terminal_rail") === "1";
+  // The side panel beside the conversation: the agent's terminal, or a read-only
+  // view of what its tools wrote in its workspace (#Hermes-parity block 3).
+  // Persisted like the agent-list toggle — a user who opens it expects it back on
+  // the next visit — along with the last panel they were looking at.
+  const [sidePanelOpen, setSidePanelOpen] = useState<boolean>(() => {
+    return safeStorageGet("librefang.chat.side_panel") === "1";
+  });
+  const [sidePanelTab, setSidePanelTab] = useState<"terminal" | "files">(() => {
+    return safeStorageGet("librefang.chat.side_panel_tab") === "files" ? "files" : "terminal";
   });
   useEffect(() => {
-    safeStorageSet("librefang.chat.terminal_rail", terminalRailOpen ? "1" : "0");
-  }, [terminalRailOpen]);
+    safeStorageSet("librefang.chat.side_panel", sidePanelOpen ? "1" : "0");
+  }, [sidePanelOpen]);
+  useEffect(() => {
+    safeStorageSet("librefang.chat.side_panel_tab", sidePanelTab);
+  }, [sidePanelTab]);
   const terminalEnabled = useUIStore((s) => s.terminalEnabled);
+  const isChatDesktop = useIsChatDesktopWidth();
+  // One control per panel: pressing the one already showing closes the rail,
+  // pressing the other moves to it (opening the rail if it was closed).
+  const showSidePanel = (tab: "terminal" | "files") => {
+    setSidePanelTab(tab);
+    setSidePanelOpen((open) => (sidePanelTab === tab ? !open : true));
+  };
 
   const agentsQuery = useAgents({ includeHands: showHandAgents });
   // The signed-in user, for the other side of every message bubble. Resolved
@@ -4371,8 +4401,8 @@ export function ChatPage() {
           <div className="flex items-center gap-1">
             {terminalEnabled === true && (
               <button
-                onClick={() => setTerminalRailOpen((open) => !open)}
-                aria-pressed={terminalRailOpen}
+                onClick={() => showSidePanel("terminal")}
+                aria-pressed={sidePanelOpen && sidePanelTab === "terminal"}
                 className="p-2.5 rounded-xl hover:bg-surface-hover text-text-dim hover:text-brand transition-colors"
                 aria-label={t("chat.terminal_rail_toggle")}
                 title={t("chat.terminal_rail_toggle")}
@@ -4380,6 +4410,15 @@ export function ChatPage() {
                 <TerminalIcon className="h-4 w-4" />
               </button>
             )}
+            <button
+              onClick={() => showSidePanel("files")}
+              aria-pressed={sidePanelOpen && sidePanelTab === "files"}
+              className="p-2.5 rounded-xl hover:bg-surface-hover text-text-dim hover:text-brand transition-colors"
+              aria-label={t("chat.rail_files_toggle")}
+              title={t("chat.rail_files_toggle")}
+            >
+              <FolderOpen className="h-4 w-4" />
+            </button>
             <button
               onClick={() => void agentsQuery.refetch()}
               className="p-2.5 rounded-xl hover:bg-surface-hover text-text-dim hover:text-brand transition-colors"
@@ -4839,30 +4878,31 @@ export function ChatPage() {
           </div>
         </main>
 
-        {/* Right rail — the same terminal panel as /terminal, mounted beside the
-            conversation so a run and its shell stay on screen together. Desktop
-            only, like the agent sidebar. */}
-        {terminalRailOpen &&
-          terminalEnabled === true &&
-          isChatDesktopWidth() && (
-          <aside
-            className="hidden lg:flex w-[420px] xl:w-[560px] shrink-0 flex-col border-l border-border-subtle bg-main"
-            aria-label={t("chat.terminal_rail")}
+        {/* The panel beside the conversation — the same terminal as /terminal, or
+            a read-only look at what the agent's tools wrote in its workspace.
+            One rail with tabs rather than two rails: side by side they would
+            leave less chat than a desktop screen has. Desktop only, like the
+            agent sidebar. */}
+        {sidePanelOpen && isChatDesktop && (
+          <SidePanelRail
+            ariaLabel={t("chat.side_panel")}
+            tabs={[
+              ...(terminalEnabled === true
+                ? [{ id: "terminal" as const, label: t("chat.terminal_rail"), icon: TerminalIcon }]
+                : []),
+              { id: "files" as const, label: t("chat.rail_files_tab"), icon: FolderOpen },
+            ]}
+            activeId={sidePanelTab === "terminal" && terminalEnabled !== true ? "files" : sidePanelTab}
+            onSelectTab={(id) => setSidePanelTab(id === "files" ? "files" : "terminal")}
+            onClose={() => setSidePanelOpen(false)}
+            closeLabel={t("chat.side_panel_close")}
           >
-            <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b border-border-subtle">
-              <span className="text-[10px] font-black uppercase tracking-[0.2em] text-text-dim/60">
-                {t("chat.terminal_rail")}
-              </span>
-              <button
-                onClick={() => setTerminalRailOpen(false)}
-                className="p-2 rounded-lg hover:bg-surface-hover text-text-dim hover:text-text-primary transition-colors"
-                aria-label={t("chat.terminal_rail_close")}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <TerminalPanel embedded />
-          </aside>
+            {sidePanelTab === "terminal" && terminalEnabled === true ? (
+              <TerminalPanel embedded />
+            ) : (
+              <WorkspacePreviewPanel agentId={selectedAgentId ?? ""} />
+            )}
+          </SidePanelRail>
         )}
       </div>
     </div>

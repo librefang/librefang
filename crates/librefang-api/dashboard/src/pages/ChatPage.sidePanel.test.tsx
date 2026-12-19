@@ -133,6 +133,16 @@ vi.mock("../components/TerminalPanel", () => ({
   },
 }));
 
+// The workspace panel carries its own queries; what is under test here is which
+// panel the rail mounts and with which agent, so it is stood in for.
+const previewProps = vi.hoisted(() => [] as Array<{ agentId: string }>);
+vi.mock("../components/WorkspacePreviewPanel", () => ({
+  WorkspacePreviewPanel: (props: { agentId: string }) => {
+    previewProps.push(props);
+    return <div data-testid="workspace-panel-stub" />;
+  },
+}));
+
 vi.mock("../api", async () => {
   const actual = await vi.importActual<typeof import("../api")>("../api");
   return {
@@ -168,18 +178,20 @@ function renderPage() {
   );
 }
 
-describe("chat terminal side rail", () => {
+describe("chat side panel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     panelProps.length = 0;
+    previewProps.length = 0;
     vi.stubGlobal("WebSocket", MockWebSocket);
     router.reset();
     clearChatSessionCacheForAgent("agent-a");
-    localStorage.removeItem("librefang.chat.terminal_rail");
+    localStorage.removeItem("librefang.chat.side_panel");
+    localStorage.removeItem("librefang.chat.side_panel_tab");
     localStorage.removeItem("librefang.chat.show_hand_agents");
     useUIStore.setState({ openChatTabs: { "agent-a": ["s2"] }, chatTabRecency: {}, terminalEnabled: true });
-    // The rail only mounts at the app's `lg` (1000px, #4873). These tests are
-    // about the rail itself, so they run at a desktop width; the narrow case is
+    // The panel only mounts at the app's `lg` (1000px, #4873). These tests are
+    // about the panel itself, so they run at a desktop width; the narrow case is
     // its own test below. Same cast the other desktop-gated suites use.
     (window.matchMedia("(min-width: 1000px)") as unknown as { matches: boolean }).matches = true;
   });
@@ -201,38 +213,86 @@ describe("chat terminal side rail", () => {
     );
   });
 
-  it("closes the rail and remembers the choice", async () => {
+  it("closes the panel and remembers the choice", async () => {
     renderPage();
     await screen.findByText("hello there");
     fireEvent.click(screen.getByRole("button", { name: "chat.terminal_rail_toggle" }));
     await screen.findByTestId("terminal-panel-stub");
 
-    fireEvent.click(screen.getByRole("button", { name: "chat.terminal_rail_close" }));
+    fireEvent.click(screen.getByRole("button", { name: "chat.side_panel_close" }));
 
     expect(screen.queryByTestId("terminal-panel-stub")).toBeNull();
-    expect(localStorage.getItem("librefang.chat.terminal_rail")).toBe("0");
+    expect(localStorage.getItem("librefang.chat.side_panel")).toBe("0");
   });
 
-  it("offers no rail when the host has the terminal disabled", async () => {
+  it("shows the current conversation's agent in the files panel", async () => {
+    renderPage();
+    await screen.findByText("hello there");
+
+    fireEvent.click(screen.getByRole("button", { name: "chat.rail_files_toggle" }));
+
+    await screen.findByTestId("workspace-panel-stub");
+    expect(previewProps[previewProps.length - 1]?.agentId).toBe("agent-a");
+    // One panel at a time: switching tabs must not leave the terminal mounted
+    // with its PTY running behind the panel.
+    expect(screen.queryByTestId("terminal-panel-stub")).toBeNull();
+    expect(localStorage.getItem("librefang.chat.side_panel_tab")).toBe("files");
+  });
+
+  it("keeps the files panel and drops the terminal tab when the host has no terminal", async () => {
     useUIStore.setState({ terminalEnabled: false });
     renderPage();
     await screen.findByText("hello there");
 
     expect(screen.queryByRole("button", { name: "chat.terminal_rail_toggle" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "chat.rail_files_toggle" }));
+    await screen.findByTestId("workspace-panel-stub");
     expect(panelProps).toHaveLength(0);
   });
 
-  it("does not mount the panel at a narrow width, even when the rail is remembered open", async () => {
+  it("falls back to the files panel when the remembered tab is a disabled terminal", async () => {
+    localStorage.setItem("librefang.chat.side_panel", "1");
+    localStorage.setItem("librefang.chat.side_panel_tab", "terminal");
+    useUIStore.setState({ terminalEnabled: false });
+    renderPage();
+    await screen.findByText("hello there");
+
+    expect(panelProps).toHaveLength(0);
+    await screen.findByTestId("workspace-panel-stub");
+  });
+
+  it("does not mount the panel at a narrow width, even when it is remembered open", async () => {
     // A phone viewport: the shared matchMedia stub answers false unless a test
     // opts into the desktop width, which this one does not. The panel is
     // `hidden lg:flex`, so mounting it anyway would leave a live PTY (and a
     // WebSocket to the host's shell) that nobody can see or use.
     (window.matchMedia("(min-width: 1000px)") as unknown as { matches: boolean }).matches = false;
-    localStorage.setItem("librefang.chat.terminal_rail", "1");
+    localStorage.setItem("librefang.chat.side_panel", "1");
     renderPage();
     await screen.findByText("hello there");
 
-    expect(localStorage.getItem("librefang.chat.terminal_rail")).toBe("1");
+    expect(localStorage.getItem("librefang.chat.side_panel")).toBe("1");
     expect(panelProps).toHaveLength(0);
+    expect(previewProps).toHaveLength(0);
+  });
+
+  it("unmounts the panel when the window narrows below the breakpoint", async () => {
+    const media = window.matchMedia("(min-width: 1000px)") as unknown as {
+      matches: boolean;
+      dispatchEvent: (event: Event) => boolean;
+    };
+    localStorage.setItem("librefang.chat.side_panel", "1");
+    localStorage.setItem("librefang.chat.side_panel_tab", "files");
+    renderPage();
+    await screen.findByText("hello there");
+    await screen.findByTestId("workspace-panel-stub");
+
+    // Resizing a desktop window is how this is reached in practice. Without the
+    // subscription the panel would sit behind `display: none` with a live PTY.
+    media.matches = false;
+    media.dispatchEvent(new Event("change"));
+
+    await screen.findByText("hello there");
+    await vi.waitFor(() => expect(screen.queryByTestId("workspace-panel-stub")).toBeNull());
   });
 });

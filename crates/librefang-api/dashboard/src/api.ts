@@ -1643,6 +1643,47 @@ export async function setAgentFile(
   );
 }
 
+/** Response of `GET /api/agents/{id}/workspace` — files the agent's tools have
+ *  written in its workspace. The daemon walks the workspace itself, capped by
+ *  depth and entry count, and never follows a symlink out of it. Paths are
+ *  relative to the workspace root and use forward slashes. */
+export interface WorkspaceFileEntry {
+  path: string;
+  size_bytes: number;
+  modified_at_unix: number;
+}
+
+/** Response of `GET /api/agents/{id}/workspace/{path}`. A file bigger than the
+ *  daemon's read cap comes back with `truncated: true` and the first part of
+ *  its bytes; a binary file comes back with `binary: true` and no `content`.
+ *  Neither is an error, so the caller says what it found instead of catching. */
+export interface WorkspaceFileContent {
+  path: string;
+  size_bytes: number;
+  binary: boolean;
+  truncated: boolean;
+  content: string | null;
+}
+
+export async function listAgentWorkspace(agentId: string): Promise<WorkspaceFileEntry[]> {
+  const body = await get<{ files: WorkspaceFileEntry[] }>(
+    `/api/agents/${encodeURIComponent(agentId)}/workspace`,
+  );
+  return body.files;
+}
+
+export async function getAgentWorkspaceFile(
+  agentId: string,
+  path: string,
+): Promise<WorkspaceFileContent> {
+  // Each segment encoded on its own: the daemon captures the rest of the URL as
+  // one path, so the separators must stay literal.
+  const encoded = path.split("/").map(encodeURIComponent).join("/");
+  return get<WorkspaceFileContent>(
+    `/api/agents/${encodeURIComponent(agentId)}/workspace/${encoded}`,
+  );
+}
+
 /** 24-hour KPI rollup for one agent — backs the AgentsPage detail-panel
  *  KPI tiles. See `GET /api/agents/{id}/stats`. */
 export interface AgentStats24h {
