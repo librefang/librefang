@@ -9,6 +9,7 @@ use std::path::PathBuf;
 // read-only view of it, so the walk and the read are both capped and neither
 // follows anything out of the workspace.
 const MAX_LIST_ENTRIES: usize = 400;
+const MAX_WALK_DIRS: usize = 4_000;
 const MAX_LIST_DEPTH: usize = 4;
 const MAX_READ_BYTES: u64 = 256 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
@@ -206,11 +207,11 @@ fn list_workspace(workspace: &std::path::Path) -> Vec<serde_json::Value> {
     }
 
     'walk: while let Some((dir, depth)) = stack.pop() {
-        // The entry cap bounds the answer, not the walk. Without a budget here a
+        // The entry cap bounds the answer, not the work: without a budget here, a
         // workspace with tens of thousands of directories would make one request
-        // read every one of them; the same budget as the entry cap is enough to
-        // fill that cap, so it cannot hide files the caller could have seen.
-        if dirs_opened >= MAX_LIST_ENTRIES {
+        // read every one of them. The budget is far above the entry cap so that
+        // it only stops on a tree too wide to show 400 files of anyway.
+        if dirs_opened >= MAX_WALK_DIRS {
             break 'walk;
         }
         dirs_opened += 1;
