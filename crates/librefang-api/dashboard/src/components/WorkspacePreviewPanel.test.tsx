@@ -108,4 +108,34 @@ describe("workspace preview panel", () => {
     rerender(<WorkspacePreviewPanel agentId="agent-a" />);
     expect(await screen.findByText("chat.rail_files_error")).toBeInTheDocument();
   });
+
+  it("asks for an agent instead of waiting forever when none is selected", async () => {
+    // The query is disabled without an agent, so `isPending` never resolves: the
+    // panel has to say what is missing rather than show a loading line.
+    render(<WorkspacePreviewPanel agentId="" />);
+    expect(await screen.findByText("agents.select_an_agent")).toBeInTheDocument();
+    expect(screen.queryByText("chat.rail_files_loading")).toBeNull();
+  });
+
+  it("shows an empty file as empty rather than as no preview", async () => {
+    listState.current = ready([{ path: "empty.txt", size_bytes: 0, modified_at_unix: 0 }]);
+    const { container, rerender } = render(<WorkspacePreviewPanel agentId="agent-a" />);
+    fireEvent.click(await screen.findByText("empty.txt"));
+
+    fileQuery.current = ready({
+      path: "empty.txt",
+      size_bytes: 0,
+      binary: false,
+      truncated: false,
+      content: "",
+    });
+    rerender(<WorkspacePreviewPanel agentId="agent-a" />);
+
+    const preview = await vi.waitFor(() => {
+      const pre = container.querySelector("pre");
+      expect(pre).not.toBeNull();
+      return pre as HTMLElement;
+    });
+    expect(preview.textContent).toBe("");
+  });
 });

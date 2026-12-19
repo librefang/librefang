@@ -40,8 +40,13 @@ export function WorkspacePreviewPanel({ agentId }: { agentId: string }) {
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto">
-        {list.isPending ? <p className="px-3 py-3 text-xs text-text-dim">{t("chat.rail_files_loading")}</p> : null}
-        {list.isError ? <p className="px-3 py-3 text-xs text-danger">{t("chat.rail_files_error")}</p> : null}
+        {!agentId ? (
+          // The panel is reachable from the header before any agent is chosen,
+          // and the query is disabled then, so `isPending` would never resolve.
+          <p className="px-3 py-3 text-xs text-text-dim">{t("agents.select_an_agent")}</p>
+        ) : null}
+        {agentId && list.isPending ? <p className="px-3 py-3 text-xs text-text-dim">{t("chat.rail_files_loading")}</p> : null}
+        {agentId && list.isError ? <p className="px-3 py-3 text-xs text-danger">{t("chat.rail_files_error")}</p> : null}
         {list.data?.length === 0 ? (
           <p className="px-3 py-3 text-xs text-text-dim">{t("chat.rail_files_empty")}</p>
         ) : null}
@@ -87,15 +92,16 @@ export function WorkspacePreviewPanel({ agentId }: { agentId: string }) {
             {file.data?.binary ? (
               <p className="text-xs text-text-dim">{t("chat.rail_files_binary")}</p>
             ) : null}
-            {file.data?.content ? (
+            {file.data && !file.data.binary ? (
               <>
                 {file.data.truncated ? (
                   <p className="text-[10px] text-text-dim/70 mb-1">
                     {t("chat.rail_files_truncated", { size: formatBytes(file.data.size_bytes) })}
                   </p>
                 ) : null}
+                {/* An empty file is an answer, not a missing preview. */}
                 <pre className="font-mono text-[11px] whitespace-pre text-text-primary">
-                  {file.data.content}
+                  {file.data.content ?? ""}
                 </pre>
               </>
             ) : null}

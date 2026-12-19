@@ -239,6 +239,25 @@ describe("chat side panel", () => {
     expect(localStorage.getItem("librefang.chat.side_panel_tab")).toBe("files");
   });
 
+  it("wires the rail tabs to the panel they control", async () => {
+    renderPage();
+    await screen.findByText("hello there");
+    fireEvent.click(screen.getByRole("button", { name: "chat.rail_files_toggle" }));
+    await screen.findByTestId("workspace-panel-stub");
+
+    const filesTab = screen.getByRole("tab", { name: "chat.rail_files_tab" });
+    const panel = screen.getByRole("tabpanel");
+    expect(filesTab).toHaveAttribute("aria-selected", "true");
+    expect(filesTab.getAttribute("aria-controls")).toBe(panel.id);
+    expect(panel).toHaveAttribute("aria-labelledby", filesTab.id);
+    // Only the selected tab is in the tab order; the other is reached by arrow.
+    expect(screen.getByRole("tab", { name: "chat.terminal_rail" })).toHaveAttribute("tabindex", "-1");
+
+    fireEvent.keyDown(filesTab, { key: "ArrowLeft", code: "ArrowLeft" });
+    await screen.findByTestId("terminal-panel-stub");
+    expect(screen.queryByTestId("workspace-panel-stub")).toBeNull();
+  });
+
   it("keeps the files panel and drops the terminal tab when the host has no terminal", async () => {
     useUIStore.setState({ terminalEnabled: false });
     renderPage();

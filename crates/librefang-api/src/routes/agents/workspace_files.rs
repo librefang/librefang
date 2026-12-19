@@ -198,6 +198,7 @@ fn list_workspace(workspace: &std::path::Path) -> Vec<serde_json::Value> {
     };
     let mut found = Vec::new();
     let mut stack = Vec::<(PathBuf, usize)>::new();
+    let mut dirs_opened = 0usize;
     if let Ok(meta) = root.metadata() {
         if meta.is_dir() {
             stack.push((root.clone(), 0));
@@ -205,6 +206,14 @@ fn list_workspace(workspace: &std::path::Path) -> Vec<serde_json::Value> {
     }
 
     'walk: while let Some((dir, depth)) = stack.pop() {
+        // The entry cap bounds the answer, not the walk. Without a budget here a
+        // workspace with tens of thousands of directories would make one request
+        // read every one of them; the same budget as the entry cap is enough to
+        // fill that cap, so it cannot hide files the caller could have seen.
+        if dirs_opened >= MAX_LIST_ENTRIES {
+            break 'walk;
+        }
+        dirs_opened += 1;
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -289,15 +298,18 @@ fn read_workspace(
         return Err(WorkspaceFileError::NotFound);
     }
 
-    let mut file = std::fs::File::open(&target).map_err(|_| WorkspaceFileError::NotFound)?;
-    let mut buffer = vec![0u8; MAX_READ_BYTES as usize + 1];
-    let read = file
-        .read(&mut buffer)
+    let file = std::fs::File::open(&target).map_err(|_| WorkspaceFileError::NotFound)?;
+    // `take(..)` into `read_to_end` rather than one `read` call: a read can come
+    // back short on a regular file, and that would be handed back as if the file
+    // were complete.
+    let mut buffer = Vec::new();
+    file.take(MAX_READ_BYTES + 1)
+        .read_to_end(&mut buffer)
         .map_err(|_| WorkspaceFileError::NotFound)?;
-    let truncated = read as u64 > MAX_READ_BYTES || meta.len() > MAX_READ_BYTES;
-    buffer.truncate(read.min(MAX_READ_BYTES as usize));
+    let truncated = buffer.len() as u64 > MAX_READ_BYTES || meta.len() > MAX_READ_BYTES;
+    buffer.truncate(MAX_READ_BYTES as usize);
 
-    let binary = buffer[..read.min(BINARY_SNIFF_BYTES)].contains(&0);
+    let binary = buffer[..buffer.len().min(BINARY_SNIFF_BYTES)].contains(&0);
     let rel = target
         .strip_prefix(&root)
         .unwrap_or(target.as_path())
