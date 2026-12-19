@@ -3212,6 +3212,9 @@
   "chat": {
     "title": "Chat",
     "neural_terminal": "Terminal neuronal",
+    "terminal_rail": "Terminal",
+    "terminal_rail_toggle": "Mostrar la terminal junto al chat",
+    "terminal_rail_close": "Cerrar la terminal",
     "group_standalone": "Independiente",
     "hand_coordinator": "coordinador",
     "web_search_tooltip": "Búsqueda web: {{mode}}. Requiere una clave de API de búsqueda (Tavily, Brave, Jina o Perplexity) en la sección [web] de config.toml.",

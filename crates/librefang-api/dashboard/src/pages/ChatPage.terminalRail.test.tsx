@@ -1,0 +1,220 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ChatPage } from "./ChatPage";
+import { clearChatSessionCacheForAgent } from "../lib/chatSessionCache";
+import { useUIStore } from "../lib/store";
+import type { ReactNode } from "react";
+import type { AgentItem, SessionListItem } from "../api";
+
+// Harness shared with the other ChatPage suites: the page needs the whole query
+// surface mocked to mount at all. What this file adds is a recording stub for
+// the terminal panel, because the rail's whole contract is "mount the panel
+// embedded, and only when the feature is on".
+const translation = {
+  t: (key: string, opts?: Record<string, unknown>) =>
+    typeof opts?.defaultValue === "string" ? opts.defaultValue : key,
+};
+vi.mock("react-i18next", async () => {
+  const actual = await vi.importActual<typeof import("react-i18next")>("react-i18next");
+  return { ...actual, useTranslation: () => translation };
+});
+
+const router = vi.hoisted(() => {
+  const search = { agentId: "agent-a", sessionId: "s2" };
+  return {
+    navigate: vi.fn(),
+    search,
+    reset: () => {
+      search.agentId = "agent-a";
+      search.sessionId = "s2";
+    },
+  };
+});
+vi.mock("@tanstack/react-router", () => ({
+  useNavigate: () => router.navigate,
+  useSearch: () => router.search,
+}));
+
+vi.mock("../lib/queries/commands", () => ({
+  useChatCommands: () => ({ data: [], isPending: false }),
+}));
+
+vi.mock("../lib/mutations/agents", () => ({
+  useCreateAgentSession: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useDeleteAgentSession: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  usePatchAgentRuntimeConfig: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useResolveApproval: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useSendAgentMessage: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useStopAgent: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useUploadAgentFile: () => ({ mutateAsync: vi.fn(), isPending: false }),
+}));
+
+const AGENTS = [{ id: "agent-a", name: "Agent A" }] as AgentItem[];
+const SESSIONS: SessionListItem[] = [
+  { session_id: "s2", agent_id: "agent-a", label: "Two", created_at: "2026-09-12T17:05:00Z" },
+];
+
+vi.mock("../lib/queries/authz", async () => {
+  const actual = await vi.importActual<typeof import("../lib/queries/authz")>("../lib/queries/authz");
+  return { ...actual, useWhoami: () => ({ data: { name: "root", role: "owner", principal: null } }) };
+});
+
+vi.mock("../lib/queries/agents", () => ({
+  agentQueries: {
+    session: () => ({
+      queryKey: ["agent-session", "agent-a", "s2"],
+      queryFn: () =>
+        Promise.resolve({
+          messages: [{ role: "User", content: "hello there", timestamp: "2026-09-12T17:18:00Z" }],
+        }),
+    }),
+    sessionContext: () => ({
+      queryKey: ["ctx"],
+      queryFn: () => Promise.resolve({ used_tokens: 10, max_context_tokens: 100, pct: 10, pressure: "low" }),
+    }),
+  },
+  useAgents: () => ({ data: AGENTS, truncated: false, refetch: vi.fn(), isFetching: false }),
+  useAgentSessions: () => ({ data: SESSIONS, dataUpdatedAt: 0, refetch: vi.fn() }),
+  useAgentAvatarUrl: () => undefined,
+}));
+
+vi.mock("../lib/queries/config", () => ({
+  useFullConfig: () => ({ data: {}, isSuccess: true }),
+}));
+vi.mock("../lib/queries/media", () => ({ useMediaProviders: () => ({ data: [] }) }));
+vi.mock("../lib/queries/models", () => ({
+  useModels: () => ({ data: { models: [] }, isLoading: false, isFetching: false, error: null, refetch: vi.fn() }),
+}));
+vi.mock("../lib/queries/approvals", () => ({ usePendingApprovals: () => ({ data: [] }) }));
+vi.mock("../lib/queries/sessions", () => ({
+  useSessionStream: () => ({ events: [], isAttached: false, lastError: null }),
+  useSessionDetails: () => ({ data: undefined, isPending: false }),
+}));
+vi.mock("../lib/queries/hands", () => ({ useActiveHandsWhen: () => ({ data: [] }) }));
+vi.mock("../lib/tts", () => ({
+  useTtsManager: () => ({
+    speakingMessageId: null,
+    status: "idle",
+    error: null,
+    toggle: vi.fn(),
+    stop: vi.fn(),
+    clearCache: vi.fn(),
+  }),
+}));
+vi.mock("../lib/useVoiceInput", () => ({
+  useVoiceInput: () => ({
+    isRecording: false,
+    isTranscribing: false,
+    isSupported: false,
+    startRecording: vi.fn(),
+    stopRecording: vi.fn(),
+    toggleRecording: vi.fn(),
+  }),
+}));
+vi.mock("../lib/hooks/useMathPlugins", () => ({
+  useMathPlugins: () => ({ remarkPlugins: [], rehypePlugins: [] }),
+}));
+vi.mock("../components/ui/MarkdownContent", () => ({
+  MarkdownContent: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("../components/Typewriter_v2", () => ({
+  Typewriter_v2: ({ text }: { text: string }) => <span>{text}</span>,
+}));
+vi.mock("../components/AuthenticatedImage", () => ({ AuthenticatedImage: () => null }));
+vi.mock("../components/ui/TurnWorkLog", () => ({ TurnWorkLog: () => null }));
+
+// Records what the rail asks for, and stands in for xterm (jsdom has no canvas).
+const panelProps = vi.hoisted(() => [] as Array<{ embedded?: boolean }>);
+vi.mock("../components/TerminalPanel", () => ({
+  TerminalPanel: (props: { embedded?: boolean }) => {
+    panelProps.push(props);
+    return <div data-testid="terminal-panel-stub" />;
+  },
+}));
+
+vi.mock("../api", async () => {
+  const actual = await vi.importActual<typeof import("../api")>("../api");
+  return {
+    ...actual,
+    buildAuthenticatedWebSocket: (path: string) => ({ url: `ws://test${path}`, protocols: [] as string[] }),
+  };
+});
+
+class MockWebSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSED = 3;
+  readyState = MockWebSocket.CONNECTING;
+  onopen: (() => void) | null = null;
+  onclose: ((event: { code: number }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  send() {}
+  close() {
+    this.readyState = MockWebSocket.CLOSED;
+  }
+  addEventListener() {}
+  removeEventListener() {}
+}
+
+function renderPage() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <ChatPage />
+    </QueryClientProvider>,
+  );
+}
+
+describe("chat terminal side rail", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    panelProps.length = 0;
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    router.reset();
+    clearChatSessionCacheForAgent("agent-a");
+    localStorage.removeItem("librefang.chat.terminal_rail");
+    localStorage.removeItem("librefang.chat.show_hand_agents");
+    useUIStore.setState({ openChatTabs: { "agent-a": ["s2"] }, chatTabRecency: {}, terminalEnabled: true });
+  });
+
+  it("opens the terminal beside the conversation and mounts it embedded", async () => {
+    renderPage();
+    await screen.findByText("hello there");
+    expect(screen.queryByTestId("terminal-panel-stub")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "chat.terminal_rail_toggle" }));
+
+    await screen.findByTestId("terminal-panel-stub");
+    // Embedded is what keeps the panel from drawing the /terminal page header
+    // and from redirecting away when the feature is off.
+    expect(panelProps[panelProps.length - 1]?.embedded).toBe(true);
+    expect(screen.getByRole("button", { name: "chat.terminal_rail_toggle" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("closes the rail and remembers the choice", async () => {
+    renderPage();
+    await screen.findByText("hello there");
+    fireEvent.click(screen.getByRole("button", { name: "chat.terminal_rail_toggle" }));
+    await screen.findByTestId("terminal-panel-stub");
+
+    fireEvent.click(screen.getByRole("button", { name: "chat.terminal_rail_close" }));
+
+    expect(screen.queryByTestId("terminal-panel-stub")).toBeNull();
+    expect(localStorage.getItem("librefang.chat.terminal_rail")).toBe("0");
+  });
+
+  it("offers no rail when the host has the terminal disabled", async () => {
+    useUIStore.setState({ terminalEnabled: false });
+    renderPage();
+    await screen.findByText("hello there");
+
+    expect(screen.queryByRole("button", { name: "chat.terminal_rail_toggle" })).toBeNull();
+    expect(panelProps).toHaveLength(0);
+  });
+});

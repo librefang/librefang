@@ -3210,6 +3210,9 @@
   "chat": {
     "title": "Chat",
     "neural_terminal": "Neural Terminal",
+    "terminal_rail": "Terminal",
+    "terminal_rail_toggle": "Show terminal beside the chat",
+    "terminal_rail_close": "Close terminal",
     "group_standalone": "Standalone",
     "hand_coordinator": "coordinator",
     "web_search_tooltip": "Web Search: {{mode}}. Requires a search API key (Tavily, Brave, Jina, or Perplexity) in config.toml [web] section.",

@@ -3222,6 +3222,9 @@
   "chat": {
     "title": "Czat",
     "neural_terminal": "Terminal neuronowy",
+    "terminal_rail": "Terminal",
+    "terminal_rail_toggle": "Pokaż terminal obok czatu",
+    "terminal_rail_close": "Zamknij terminal",
     "group_standalone": "Samodzielne",
     "hand_coordinator": "koordynator",
     "web_search_tooltip": "Wyszukiwanie w sieci: {{mode}}. Wymaga klucza API wyszukiwania (Tavily, Brave, Jina lub Perplexity) w sekcji [web] pliku config.toml.",

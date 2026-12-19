@@ -36,7 +36,7 @@ import {
   setCachedChatMessages,
 } from "../lib/chatSessionCache";
 import { useTtsManager } from "../lib/tts";
-import { MessageCircle, Send, Square, Bot, User, RefreshCw, AlertCircle, Wifi, Sparkles, X, ArrowRight, ArrowLeft, Zap, ShieldAlert, CheckCircle, XCircle, Clock, Plus, Trash2, ChevronDown, Loader2, Copy, Volume2, Pause, Download, Brain, Eye, EyeOff, Mic, MicOff, Globe, Paperclip, FileText, Menu, Minus, CheckSquare } from "lucide-react";
+import { MessageCircle, Send, Square, Bot, User, RefreshCw, AlertCircle, Wifi, Sparkles, X, ArrowRight, ArrowLeft, Zap, ShieldAlert, CheckCircle, XCircle, Clock, Plus, Trash2, ChevronDown, Loader2, Copy, Volume2, Pause, Download, Brain, Eye, EyeOff, Mic, MicOff, Globe, Paperclip, FileText, Menu, Minus, CheckSquare, Terminal as TerminalIcon } from "lucide-react";
 import { Badge } from "../components/ui/Badge";
 import { MarkdownContent } from "../components/ui/MarkdownContent";
 import { ReasoningEffortMenu } from "../components/ReasoningEffortMenu";
@@ -72,6 +72,7 @@ import {
 } from "../lib/mutations/agents";
 import { useSetSessionReasoning } from "../lib/mutations/sessions";
 import { TurnQueueStrip } from "../components/TurnQueueStrip";
+import { TerminalPanel } from "../components/TerminalPanel";
 
 const isAuthUnavailable = (status?: string) =>
   !!status && status !== "configured" && status !== "validated_key" && status !== "configured_cli" && status !== "not_required" && status !== "auto_detected";
@@ -3554,6 +3555,17 @@ export function ChatPage() {
     );
   }, [showHandAgents]);
 
+  // Side rail with the terminal, beside the conversation (#Hermes-parity block 3).
+  // Persisted like the agent-list toggle: a user who opens it expects it back on
+  // the next visit, and mounting it costs one WebSocket to the agent's PTY.
+  const [terminalRailOpen, setTerminalRailOpen] = useState<boolean>(() => {
+    return safeStorageGet("librefang.chat.terminal_rail") === "1";
+  });
+  useEffect(() => {
+    safeStorageSet("librefang.chat.terminal_rail", terminalRailOpen ? "1" : "0");
+  }, [terminalRailOpen]);
+  const terminalEnabled = useUIStore((s) => s.terminalEnabled);
+
   const agentsQuery = useAgents({ includeHands: showHandAgents });
   // The signed-in user, for the other side of every message bubble. Resolved
   // here rather than inside `MessageBubble` because that component is memoised
@@ -4341,13 +4353,26 @@ export function ChatPage() {
             <span className="text-brand font-bold uppercase tracking-widest text-[10px]">{t("chat.neural_terminal")}</span>
             <h1 className="text-3xl font-extrabold tracking-tight">{t("chat.title")}</h1>
           </div>
-          <button
-            onClick={() => void agentsQuery.refetch()}
-            className="p-2.5 rounded-xl hover:bg-surface-hover text-text-dim hover:text-brand transition-colors"
-            aria-label={t("common.refresh", { defaultValue: "Refresh" })}
-          >
-            <RefreshCw className={`h-4 w-4 ${agentsQuery.isFetching ? "animate-spin" : ""}`} />
-          </button>
+          <div className="flex items-center gap-1">
+            {terminalEnabled === true && (
+              <button
+                onClick={() => setTerminalRailOpen((open) => !open)}
+                aria-pressed={terminalRailOpen}
+                className="p-2.5 rounded-xl hover:bg-surface-hover text-text-dim hover:text-brand transition-colors"
+                aria-label={t("chat.terminal_rail_toggle")}
+                title={t("chat.terminal_rail_toggle")}
+              >
+                <TerminalIcon className="h-4 w-4" />
+              </button>
+            )}
+            <button
+              onClick={() => void agentsQuery.refetch()}
+              className="p-2.5 rounded-xl hover:bg-surface-hover text-text-dim hover:text-brand transition-colors"
+              aria-label={t("common.refresh", { defaultValue: "Refresh" })}
+            >
+              <RefreshCw className={`h-4 w-4 ${agentsQuery.isFetching ? "animate-spin" : ""}`} />
+            </button>
+          </div>
         </div>
       </header>
 
@@ -4798,6 +4823,30 @@ export function ChatPage() {
             />
           </div>
         </main>
+
+        {/* Right rail — the same terminal panel as /terminal, mounted beside the
+            conversation so a run and its shell stay on screen together. Desktop
+            only, like the agent sidebar. */}
+        {terminalRailOpen && terminalEnabled === true && (
+          <aside
+            className="hidden lg:flex w-[420px] xl:w-[560px] shrink-0 flex-col border-l border-border-subtle bg-main"
+            aria-label={t("chat.terminal_rail")}
+          >
+            <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b border-border-subtle">
+              <span className="text-[10px] font-black uppercase tracking-[0.2em] text-text-dim/60">
+                {t("chat.terminal_rail")}
+              </span>
+              <button
+                onClick={() => setTerminalRailOpen(false)}
+                className="p-2 rounded-lg hover:bg-surface-hover text-text-dim hover:text-text-primary transition-colors"
+                aria-label={t("chat.terminal_rail_close")}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <TerminalPanel embedded />
+          </aside>
+        )}
       </div>
     </div>
   );

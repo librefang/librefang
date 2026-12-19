@@ -3206,6 +3206,9 @@
   "chat": {
     "title": "채팅",
     "neural_terminal": "신경 터미널",
+    "terminal_rail": "턀미널",
+    "terminal_rail_toggle": "채팅 옆에 턀미널 표시",
+    "terminal_rail_close": "턀미널 닫기",
     "group_standalone": "독립형",
     "hand_coordinator": "조정자",
     "web_search_tooltip": "웹 검색: {{mode}}. config.toml [web] 섹션에 검색 API 키(Tavily, Brave, Jina 또는 Perplexity)가 필요합니다.",
