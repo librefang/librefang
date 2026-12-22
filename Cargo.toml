@@ -189,7 +189,7 @@ psl = "2"
 tera = { version = "2", default-features = false }
 
 # WASM sandbox
-wasmtime = "48.0.11"
+wasmtime = "48.0.12"
 
 # HTTP server (for API daemon)
 axum = { version = "0.8", features = ["ws"] }
