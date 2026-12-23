@@ -3402,6 +3402,10 @@ jobs:
     needs: [create_release]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      id-token: write  # OIDC trusted publishing to npm
+      contents: read   # actions/checkout (job-level permissions block fully overrides top-level)
+      packages: write  # Publish to GitHub Packages step
     defaults:
       run:
         working-directory: sdk/javascript
@@ -3424,8 +3428,6 @@ jobs:
         run: npm install --ignore-scripts
 
       - name: Publish to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           PKG_NAME=$(node -p "require('./package.json').name")
           PKG_VERSION=$(node -p "require('./package.json').version")
@@ -3466,6 +3468,9 @@ jobs:
     needs: [create_release]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      id-token: write  # OIDC trusted publishing to npm
+      contents: read   # actions/checkout (job-level permissions block fully overrides top-level)
     defaults:
       run:
         working-directory: packages/cli-npm
@@ -3485,8 +3490,6 @@ jobs:
           echo "Publishing @librefang/cli@$VERSION"
 
       - name: Publish to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           PKG_NAME=$(node -p "require('./package.json').name")
           PKG_VERSION=$(node -p "require('./package.json').version")
