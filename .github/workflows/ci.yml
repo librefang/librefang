@@ -867,7 +867,7 @@ jobs:
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 12.6.0
+          version: 12.30.1
       # No `cache: pnpm`: this job only runs `pnpm audit`, which never populates the store, so there is nothing to cache. pnpm 12 does not even create the store directory, and setup-node's post-job save then fails the job with "Path Validation Error".
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
