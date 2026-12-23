@@ -111,10 +111,10 @@ if (typeof Element !== "undefined" && !Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = function scrollIntoView() {};
 }
 
-// jsdom does not implement matchMedia; PushDrawer.useIsMobile and a few
-// pages call it during mount and crash the test render without a stub.
-if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
+// Installed even when jsdom ships its own matchMedia (31.3 and later): that one returns a new MediaQueryList per call with a getter-only `matches`, while tests here rely on one shared, settable object per query.
+if (typeof window !== "undefined") {
   Object.defineProperty(window, "matchMedia", {
+    configurable: true,
     writable: true,
     value: (query: string) => {
       const existing = mediaQueries.get(query);
