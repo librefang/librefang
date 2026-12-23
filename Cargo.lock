@@ -5856,7 +5856,7 @@ dependencies = [
 
 [[package]]
 name = "librefang-storage"
-version = "2026.11.11"
+version = "2026.12.18"
 dependencies = [
  "chrono",
  "dashmap",
