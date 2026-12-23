@@ -1494,6 +1494,9 @@ jobs:
     needs: [cli_mac, cli_linux, cli_musl, cli_windows, publish_release]
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      id-token: write  # OIDC trusted publishing to npm
+      contents: read   # actions/checkout (job-level permissions block fully overrides top-level)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1505,8 +1508,6 @@ jobs:
           registry-url: "https://registry.npmjs.org"
 
       - name: Publish CLI binaries to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           VERSION="${RELEASE_TAG#v}"
           cargo xtask publish-npm-binaries \
@@ -3487,6 +3488,15 @@ jobs:
         run: |
           VERSION="${RELEASE_TAG#v}"
           npm version "$VERSION" --no-git-tag-version --allow-same-version
+          # The template pins every platform package to 0.0.0, which was never published; npm skips an unresolvable optional dependency silently, leaving the wrapper without a binary.
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            for (const name of Object.keys(pkg.optionalDependencies)) {
+              pkg.optionalDependencies[name] = pkg.version;
+            }
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          '
           echo "Publishing @librefang/cli@$VERSION"
 
       - name: Publish to npm
