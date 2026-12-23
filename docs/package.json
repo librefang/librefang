@@ -4,7 +4,7 @@
   "type": "module",
   "description": "LibreFang Agent OS Documentation",
   "private": true,
-  "packageManager": "pnpm@12.6.0",
+  "packageManager": "pnpm@12.30.1",
   "scripts": {
     "dev": "next dev --port 3001",
     "build": "next build --webpack",
