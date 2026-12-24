@@ -205,7 +205,7 @@ export function useSessionStream(
     };
 
     const handleMessage = (raw: string) => {
-      let envelope: EventEnvelope = {};
+      let envelope: EventEnvelope;
       try {
         envelope = raw ? (JSON.parse(raw) as EventEnvelope) : {};
       } catch {
