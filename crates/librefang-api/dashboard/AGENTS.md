@@ -124,9 +124,13 @@ pnpm build                    # vite build — must succeed
 
 Run all four after any change to `src/lib/queries/`, `src/lib/mutations/`, or `src/api.ts`. A passing typecheck alone is not enough — the key-factory tests catch anchoring regressions that the compiler does not.
 
+`tsc` is TypeScript 7, installed as `@typescript/native`.
+The `typescript` package name is aliased to TypeScript 6 (`@typescript/typescript6`), because typescript-eslint, openapi-typescript and `en-locale-coverage.test.ts` import the compiler API that TypeScript 7 no longer exposes in that form.
+Drop the alias once typescript-eslint supports TypeScript 7.
+
 ### Lint policy (refs #5561)
 
-`eslint.config.js` uses ESLint 9 flat config. The load-bearing rules
+`eslint.config.js` uses ESLint 10 flat config. The load-bearing rules
 are `react/jsx-no-target-blank` and `react/no-danger-with-children` —
 both `error`. Noisy or pre-existing baseline violations
 (`react-hooks/rules-of-hooks`, `no-unused-expressions`,

@@ -31,6 +31,42 @@ def contains_direct_input(script: str) -> bool:
     return "${{" in script and INPUTS_TOKEN.search(script) is not None
 
 
+def check_npm_publishing() -> None:
+    source = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    if "NPM_TOKEN" in source:
+        raise SystemExit("release.yml must publish to npm via OIDC, not NPM_TOKEN")
+    jobs = yaml.safe_load(source)["jobs"]
+    for job_name in ("cli_npm", "sdk_javascript", "sdk_cli_npm"):
+        permissions = jobs[job_name].get("permissions", {})
+        if permissions.get("id-token") != "write" or permissions.get("contents") != "read":
+            raise SystemExit(f"{job_name} lacks the permissions npm trusted publishing needs")
+
+    # Run the real version-sync step against a copy of the wrapper template.
+    script = next(
+        step["run"]
+        for step in jobs["sdk_cli_npm"]["steps"]
+        if step.get("name") == "Sync version from tag"
+    )
+    template = (ROOT / "packages" / "cli-npm" / "package.json").read_text(encoding="utf-8")
+    platforms = set(json.loads(template)["optionalDependencies"])
+    for version in ("2026.12.18", "2026.12.18-beta.1"):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            manifest = Path(temp_dir) / "package.json"
+            manifest.write_text(template, encoding="utf-8")
+            subprocess.run(
+                ["bash", "-e", "-c", script],
+                cwd=temp_dir,
+                env={**os.environ, "RELEASE_TAG": f"v{version}"},
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            synced = json.loads(manifest.read_text(encoding="utf-8"))
+        if synced["version"] != version:
+            raise SystemExit("sdk_cli_npm does not sync the package version")
+        if synced["optionalDependencies"] != dict.fromkeys(platforms, version):
+            raise SystemExit("sdk_cli_npm does not pin platform packages to the release version")
+
+
 def check_repository_automation() -> None:
     devcontainer = json.loads(
         (ROOT / ".devcontainer" / "devcontainer.json").read_text(encoding="utf-8")
@@ -1123,6 +1159,7 @@ def check_macos_cli_signing() -> None:
 
 
 def main() -> None:
+    check_npm_publishing()
     check_repository_automation()
     check_macos_cli_signing()
     unsafe_forms = (

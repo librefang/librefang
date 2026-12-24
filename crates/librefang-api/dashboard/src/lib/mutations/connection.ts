@@ -60,9 +60,9 @@ async function fetchConnection(url: string, init: RequestInit, timeoutMessage: s
     return await fetch(url, init);
   } catch (error) {
     if (error instanceof DOMException && ["AbortError", "TimeoutError"].includes(error.name)) {
-      throw new Error(timeoutMessage);
+      throw new Error(timeoutMessage, { cause: error });
     }
-    throw new Error("Could not reach the server. Please verify the address.");
+    throw new Error("Could not reach the server. Please verify the address.", { cause: error });
   }
 }
 
