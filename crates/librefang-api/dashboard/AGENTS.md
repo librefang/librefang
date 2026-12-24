@@ -130,7 +130,7 @@ Drop the alias once typescript-eslint supports TypeScript 7.
 
 ### Lint policy (refs #5561)
 
-`eslint.config.js` uses ESLint 9 flat config. The load-bearing rules
+`eslint.config.js` uses ESLint 10 flat config. The load-bearing rules
 are `react/jsx-no-target-blank` and `react/no-danger-with-children` —
 both `error`. Noisy or pre-existing baseline violations
 (`react-hooks/rules-of-hooks`, `no-unused-expressions`,

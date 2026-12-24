@@ -11,6 +11,7 @@
 // `error`. Style / preference rules stay at `warn` (or off) until the
 // team opts in.
 
+import { fixupPluginRules } from "@eslint/compat";
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 import reactPlugin from "eslint-plugin-react";
@@ -43,8 +44,10 @@ export default [
   {
     files: ["src/**/*.{ts,tsx}"],
     plugins: {
-      react: reactPlugin,
-      "react-hooks": reactHooks,
+      // eslint-plugin-react 7 and eslint-plugin-react-hooks 5 still call `context.getFilename()` and friends, which ESLint 10 removed; the wrapper restores them.
+      // Drop it once both plugins declare ESLint 10 in their peer range.
+      react: fixupPluginRules(reactPlugin),
+      "react-hooks": fixupPluginRules(reactHooks),
     },
     languageOptions: {
       parser: tseslint.parser,
