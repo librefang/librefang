@@ -595,7 +595,7 @@ jobs:
       # A native target already has its std, so this is a no-op there.
       - name: Add the target to the pinned toolchain
         run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-${{ matrix.target }}-${{ env.RELEASE_TAG }}
           # Cache the kernel workspace AND the sidecar's separate target/.
@@ -774,7 +774,7 @@ jobs:
       - name: Install cross
         if: matrix.use_cross
         run: cargo install cross --locked
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-${{ matrix.target }}-${{ env.RELEASE_TAG }}
           # Cache the kernel workspace AND the sidecar's separate target/.
@@ -862,7 +862,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
       - name: Install cross
         run: cargo install cross --locked
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-aarch64-linux-android-${{ env.RELEASE_TAG }}
       - name: Build CLI (Android aarch64)
@@ -930,7 +930,7 @@ jobs:
         # libdbus-1-dev is required by libdbus-sys, pulled in transitively
         # by the keyring crate's secret-service backend on glibc Linux.
         run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev libdbus-1-dev
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-mini-${{ matrix.target }}-${{ env.RELEASE_TAG }}
       - name: Build CLI (mini)
@@ -992,7 +992,7 @@ jobs:
         run: rustup target add ${{ matrix.target }}
       - name: Install cross
         run: cargo install cross --locked
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-${{ matrix.target }}-${{ env.RELEASE_TAG }}
           # Cache the kernel workspace AND the sidecar's separate target/.
@@ -1074,7 +1074,7 @@ jobs:
       # The pinned toolchain needs the target too — see the note in the `cli_mac` job.
       - name: Add the target to the pinned toolchain
         run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-${{ matrix.target }}-${{ env.RELEASE_TAG }}
           # Cache the kernel workspace AND the sidecar's separate target/.
@@ -1138,7 +1138,7 @@ jobs:
       # The pinned toolchain needs the target too — see the note in the `cli_mac` job.
       - name: Add the target to the pinned toolchain
         run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-mini-${{ matrix.target }}-${{ env.RELEASE_TAG }}
       - name: Build CLI (mini)
@@ -1273,7 +1273,7 @@ jobs:
       # The pinned toolchain needs the target too — see the note in the `cli_mac` job.
       - name: Add the target to the pinned toolchain
         run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-mini-${{ matrix.target }}-${{ env.RELEASE_TAG }}
       - name: Build CLI (mini)
@@ -1929,7 +1929,7 @@ jobs:
         with:
           node-version: 24
 
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: desktop-${{ matrix.platform.rust_target }}-${{ env.RELEASE_TAG }}
 
@@ -2156,7 +2156,7 @@ jobs:
         with:
           version: 12
 
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: mobile-android-${{ env.RELEASE_TAG }}
           restore-keys: |
@@ -2388,7 +2388,7 @@ jobs:
         with:
           version: 12
 
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: mobile-ios-${{ env.RELEASE_TAG }}
           restore-keys: |
