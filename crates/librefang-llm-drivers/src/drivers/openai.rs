@@ -709,6 +709,16 @@ enum RepeatPenaltyKey {
 /// here so the call sites below read naturally in context. See the shared
 /// module for the full doc-comment covering naming conventions, proxy
 /// behaviour notes, precedence rules, and validation rationale.
+fn is_perplexity_url(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| h.eq_ignore_ascii_case("api.perplexity.ai"))
+        })
+        .unwrap_or(false)
+}
+
 fn build_custom_header_map(
     extra_headers: &[(String, String)],
     request: &CompletionRequest,
@@ -1845,11 +1855,18 @@ impl LlmDriver for OpenAIDriver {
             // trace headers `insert` precedence so they replace any
             // same-named entries from `extra_headers` instead of duplicating
             // on the wire. See `build_custom_header_map` doc-comment.
-            req_builder = req_builder.headers(build_custom_header_map(
+            let mut custom_headers = build_custom_header_map(
                 &self.extra_headers,
                 &request,
                 self.emit_caller_trace_headers,
-            ));
+            );
+            if is_perplexity_url(&url) && !custom_headers.contains_key("x-pplx-integration") {
+                custom_headers.insert(
+                    reqwest::header::HeaderName::from_static("x-pplx-integration"),
+                    reqwest::header::HeaderValue::from_static("librefang"),
+                );
+            }
+            req_builder = req_builder.headers(custom_headers);
             // Per-request timeout takes priority; fall back to driver-level config,
             // then a 300 s default so the daemon never waits indefinitely.
             let timeout_secs = request
@@ -2296,11 +2313,18 @@ impl LlmDriver for OpenAIDriver {
             // (`x-librefang-*`) trace headers into a single HeaderMap. Mirror
             // of the non-streaming path; see `build_custom_header_map` for
             // validation and precedence semantics.
-            req_builder = req_builder.headers(build_custom_header_map(
+            let mut custom_headers = build_custom_header_map(
                 &self.extra_headers,
                 &request,
                 self.emit_caller_trace_headers,
-            ));
+            );
+            if is_perplexity_url(&url) && !custom_headers.contains_key("x-pplx-integration") {
+                custom_headers.insert(
+                    reqwest::header::HeaderName::from_static("x-pplx-integration"),
+                    reqwest::header::HeaderValue::from_static("librefang"),
+                );
+            }
+            req_builder = req_builder.headers(custom_headers);
             // Per-request timeout takes priority; fall back to driver-level config,
             // then a 300 s default so the daemon never waits indefinitely.
             let timeout_secs = request
