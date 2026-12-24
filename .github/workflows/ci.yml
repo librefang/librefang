@@ -880,6 +880,8 @@ jobs:
           # - rsa: Marvin Attack timing side-channel, no fix available (transitive from librefang-channels)
           # - glib 0.18 (2024-0429): soundness fix needs glib >=0.20 (GTK4); the GTK3 Tauri stack pins 0.18.
           # - ttf-parser, zvariant, zvariant_derive, zbus_names: unmaintained, transitive via pdf-extract and zbus.
+          # - crypto-bigint 0.5 (2026-0387), curve25519-dalek 4 (2026-0620): lockfile-only. jsonwebtoken 11 reaches them through its `rust_crypto` feature, which surrealdb-core enables only on wasm; native targets use aws-lc-rs.
+          #   cargo-deny resolves features, so it still fails if either one enters a real build.
           cargo xtask deps --audit \
             --ignore RUSTSEC-2024-0384 \
             --ignore RUSTSEC-2024-0385 \
@@ -903,6 +905,8 @@ jobs:
             --ignore RUSTSEC-2026-0372 \
             --ignore RUSTSEC-2026-0543 \
             --ignore RUSTSEC-2026-0555 \
+            --ignore RUSTSEC-2026-0387 \
+            --ignore RUSTSEC-2026-0620 \
             --web
 
   # ── Secrets scanning (independent) ─────────────────────────────────────────────
