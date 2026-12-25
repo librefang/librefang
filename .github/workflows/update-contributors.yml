@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           shared-key: contributors
       - name: Generate contributors and star history SVGs
@@ -44,7 +44,7 @@ jobs:
       - name: Create PR with updated SVGs
         if: steps.diff.outputs.changed == 'true'
         id: cpr
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
         with:
           # Create the PR with a PAT, not the default GITHUB_TOKEN. Branch
           # pushes made by GITHUB_TOKEN do not trigger `on: pull_request`

@@ -958,8 +958,8 @@ def check_repository_automation() -> None:
     expected_contributor_actions = {
         "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8",
-        "Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266",
-        "peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1",
+        "Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926",
+        "peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03",
     }
     actual_contributor_actions = {
         step["uses"] for step in contributor_steps if isinstance(step.get("uses"), str)
