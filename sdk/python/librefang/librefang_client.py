@@ -425,6 +425,12 @@ class _AgentsResource(_Resource):
     def upload_file(self, id: str, body: bytes, content_type: str = "application/octet-stream"):
         return self._c._request("POST", f"/api/agents/{quote(str(id), safe='')}/upload", body, content_type=content_type)
 
+    def list_workspace_files(self, id: str):
+        return self._c._request("GET", f"/api/agents/{quote(str(id), safe='')}/workspace")
+
+    def read_workspace_file(self, id: str, path: str):
+        return self._c._request("GET", f"/api/agents/{quote(str(id), safe='')}/workspace/{quote(str(path), safe='')}")
+
     def serve_upload(self, file_id: str):
         return self._c._request("GET", f"/api/uploads/{quote(str(file_id), safe='')}")
 

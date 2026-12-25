@@ -1,0 +1,3 @@
+- The panel beside the conversation now has two tabs: the agent's terminal, and the files its tools have written in its workspace.
+  The files tab is a read-only browser over the agent's workspace with an inline text preview, so an artifact a run produced can be read next to the run that produced it instead of in a shell. Writing stays with the agent's own tools and its terminal, which is the other tab.
+  Two new read-only endpoints back it: `GET /api/agents/{id}/workspace` lists the workspace, and `GET /api/agents/{id}/workspace/{path}` reads one file. Both are capped by depth and size, never follow a symlink out of the workspace, and a file that is too large or binary comes back as a response that says so rather than as an error. (#8914) (@DaBlitzStein)
