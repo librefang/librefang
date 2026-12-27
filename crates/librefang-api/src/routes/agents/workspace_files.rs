@@ -141,10 +141,6 @@ pub async fn read_workspace_file(
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": t.t("api-error-file-not-found")})),
         ),
-        Err(WorkspaceFileError::OutsideWorkspace) => (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({"error": t.t("api-error-file-path-traversal")})),
-        ),
     }
 }
 
@@ -185,8 +181,6 @@ fn resolve_workspace(
 enum WorkspaceFileError {
     #[error("not found")]
     NotFound,
-    #[error("path is outside the workspace")]
-    OutsideWorkspace,
 }
 
 /// Files below `workspace`, depth-first, sorted by path, capped by entry count
@@ -289,8 +283,10 @@ fn read_workspace(
     let target = candidate
         .canonicalize()
         .map_err(|_| WorkspaceFileError::NotFound)?;
+    // A path that resolves outside the workspace answers as not found, not
+    // as forbidden: a 403 would reveal that the file exists outside.
     if !target.starts_with(&root) {
-        return Err(WorkspaceFileError::OutsideWorkspace);
+        return Err(WorkspaceFileError::NotFound);
     }
     let meta = target
         .metadata()
@@ -377,25 +373,42 @@ mod tests {
         assert_eq!(file["binary"], false);
     }
 
+    #[cfg(unix)]
+    fn symlink_file(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    fn symlink_file(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+    #[cfg(unix)]
+    fn symlink_dir(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    fn symlink_dir(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+        std::os::windows::fs::symlink_dir(target, link)
+    }
+
     #[test]
     fn refuses_paths_that_escape_the_workspace() {
         let temp = tempfile::tempdir().unwrap();
         let outside = temp.path().parent().unwrap().join("outside-sibling");
         std::fs::write(&outside, b"secret").unwrap();
+        assert!(outside.exists(), "the escape target must exist");
 
         // Both spellings of the escape: a literal `..` segment, and a `..`
         // hidden inside the path the URL carried.
         assert!(matches!(
             read_workspace(temp.path(), "../outside-sibling"),
-            Err(WorkspaceFileError::OutsideWorkspace) | Err(WorkspaceFileError::NotFound)
+            Err(WorkspaceFileError::NotFound)
         ));
         let nested = temp.path().join("notes/sub");
         std::fs::create_dir_all(&nested).unwrap();
-        std::os::unix::fs::symlink(&outside, nested.join("link")).unwrap();
-        let escaped = read_workspace(temp.path(), "notes/sub/../../outside-sibling");
+        symlink_file(&outside, &nested.join("link")).unwrap();
         assert!(matches!(
-            escaped,
-            Err(WorkspaceFileError::OutsideWorkspace) | Err(WorkspaceFileError::NotFound)
+            read_workspace(temp.path(), "notes/sub/../../outside-sibling"),
+            Err(WorkspaceFileError::NotFound)
         ));
         std::fs::remove_file(outside).unwrap();
     }
@@ -406,13 +419,14 @@ mod tests {
         let outside = temp.path().parent().unwrap().join("outside-dir");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
-        std::os::unix::fs::symlink(&outside, temp.path().join("link")).unwrap();
+        let link = temp.path().join("link");
+        symlink_dir(&outside, &link).unwrap();
 
         // `canonicalize` resolves the link, so the prefix check is what rejects
         // it. Listing never follows it, so it is absent there too.
         assert!(matches!(
             read_workspace(temp.path(), "link/secret.txt"),
-            Err(WorkspaceFileError::OutsideWorkspace)
+            Err(WorkspaceFileError::NotFound)
         ));
         assert!(!paths(temp.path()).iter().any(|p| p.contains("secret.txt")));
         std::fs::remove_file(outside.join("secret.txt")).unwrap();

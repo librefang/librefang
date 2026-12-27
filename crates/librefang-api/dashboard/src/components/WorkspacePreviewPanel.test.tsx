@@ -138,4 +138,14 @@ describe("workspace preview panel", () => {
     });
     expect(preview.textContent).toBe("");
   });
+
+  it("clears the preview when the agent changes", async () => {
+    listState.current = ready([{ path: "secret.txt", size_bytes: 6, modified_at_unix: 0 }]);
+    const { rerender } = render(<WorkspacePreviewPanel agentId="agent-a" />);
+    fireEvent.click(await screen.findByText("secret.txt"));
+    expect(fileQuery.path).toBe("secret.txt");
+
+    rerender(<WorkspacePreviewPanel agentId="agent-b" />);
+    expect(fileQuery.path).toBe("");
+  });
 });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { FileText, RefreshCw } from "../lib/lucide";
@@ -17,6 +17,12 @@ export function WorkspacePreviewPanel({ agentId }: { agentId: string }) {
   const list = useAgentWorkspace(agentId);
   const file = useAgentWorkspaceFile(agentId, selected ?? "");
 
+  // A path belongs to the agent that produced it: switching agents must
+  // not keep showing the previous agent's file.
+  useEffect(() => {
+    setSelected(null);
+  }, [agentId]);
+
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       <div className="shrink-0 flex items-center gap-2 px-3 py-2 border-b border-border-subtle">
@@ -30,7 +36,10 @@ export function WorkspacePreviewPanel({ agentId }: { agentId: string }) {
         ) : null}
         <button
           type="button"
-          onClick={() => void list.refetch()}
+          onClick={() => {
+            void list.refetch();
+            void file.refetch();
+          }}
           className="ml-auto p-1.5 rounded-lg hover:bg-surface-hover text-text-dim hover:text-text-primary transition-colors"
           aria-label={t("chat.rail_files_refresh")}
           title={t("chat.rail_files_refresh")}
