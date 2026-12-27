@@ -2716,7 +2716,11 @@ async fn test_declined_turn_writes_no_memory_at_all() {
         "I prefer dark mode. Show me what you would save, but leave saved memory unchanged.";
     for (message, extractor_declines, expect_rows) in [
         (preview, false, false),
-        ("Could you give me a preview while leaving retention to me?", true, false),
+        (
+            "Could you give me a preview while leaving retention to me?",
+            true,
+            false,
+        ),
         ("I prefer dark mode for all my editors", false, true),
     ] {
         let memory = Arc::new(librefang_memory::MemorySubstrate::open_in_memory(0.01).unwrap());
