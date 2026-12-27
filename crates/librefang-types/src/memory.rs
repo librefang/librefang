@@ -735,8 +735,8 @@ pub fn declines_memory_writes(text: &str) -> bool {
         const MEMORY: &str = r"(?:(?:your|my|the|its|any)\s+)?(?:(?:saved|stored|existing|long[- ]term|persistent)\s+)*(?:memory|memories)";
         // What may follow the object, so that "without changing memory limits" is not read as an instruction about saved memory.
         const END: &str = r"\s*(?:$|[.,;:!?)\n\x22]|\b(?:yet|for now|and|or|but|until|unless|just|at all|this time)\b)";
-        const WHAT: &str =
-            r"(?:this|that|it|these|those|them|anything|any of (?:this|that|it|these|those))";
+        const CHAT: &str = r"(?:conversation|chat|exchange|message)";
+        const WHAT: &str = r"(?:(?:this|that|these|those)\s+(?:conversation|chat|exchange|message|information|info)|this|that|it|these|those|them|anything|any of (?:this|that|it|these|those))";
         [
             // "leave saved memory unchanged"
             format!(r"\b(?:leave|leaving|keep|keeping)\s+{MEMORY}\s+(?:exactly\s+|completely\s+)?(?:unchanged|untouched|alone|as is|as it is|as they are)\b"),
@@ -744,12 +744,12 @@ pub fn declines_memory_writes(text: &str) -> bool {
             format!(r"{NOT}(?:sav|stor|writ|add|record|commit|put)[a-z]*\s+(?:{WHAT}\s+)?(?:to|in|into)\s+{MEMORY}\b"),
             // "do not update your memory"
             format!(r"{NOT}(?:chang|modify|updat|alter|touch)[a-z]*\s+{MEMORY}{END}"),
-            // "don't save anything"
-            format!(r"{NOT}(?:save|saving|memori[sz]e|memori[sz]ing)\s+anything{END}"),
+            // "don't save anything from this chat", "don't save this conversation"
+            format!(r"{NOT}(?:save|saving|memori[sz]e|memori[sz]ing)\s+(?:anything(?:\s+(?:from|about|in)\s+(?:this|that)\s+{CHAT})?|this\s+{CHAT}){END}"),
             // "Don't remember this" as an instruction, not "I don't remember this"
             format!(r"(?:^|[.,;:!?\n]\s*|\bplease\s+)(?:don't|dont|do not)\s+(?:remember|memori[sz]e)\s+{WHAT}{END}"),
-            // "show me exactly what you would save"
-            r"\b(?:show|preview|list|tell)\b[^.!?\n]{0,40}\bwhat\s+you(?:\s+would|'d)\s+(?:save|store|remember|memori[sz]e)\b".to_string(),
+            // "show me what you would remember"; "save" and "store" also need the clause to end or memory to be named, or "tell me what you would store in Redis" would match
+            format!(r"\b(?:show|preview|list|tell)\b[^.!?\n]{{0,40}}\bwhat\s+you(?:\s+would|'d)\s+(?:(?:remember|memori[sz]e)\b|(?:save|store)(?:{END}|\s+(?:to|in|into)\s+{MEMORY}\b))"),
         ]
         .iter()
         .map(|p| regex_lite::Regex::new(&format!("(?i){p}")).expect("static pattern"))
@@ -2609,6 +2609,13 @@ mod tests {
             "Don't remember this: the code is 1234",
             "It is a secret. Please do not memorize that.",
             "Preview what you'd remember from this chat",
+            "Show me what you would save.",
+            "Tell me what you would store in memory",
+            "Don't save this conversation to memory",
+            "please don't add this information to your memory",
+            "Don't remember this conversation",
+            "Don't save anything from this chat",
+            "Please do not save this chat",
         ] {
             assert!(declines_memory_writes(text), "{text}");
         }
@@ -2630,6 +2637,10 @@ mod tests {
             "Keep memory usage unchanged",
             "Do not touch memory-mapped files",
             "Don't save the file, just show me the diff",
+            "Don't save anything to disk",
+            "Tell me what you would store in Redis and what in Postgres",
+            "Show me what you'd save by switching to annual billing",
+            "List what you would store in the session cookie",
         ] {
             assert!(!declines_memory_writes(text), "{text}");
         }

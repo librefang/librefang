@@ -739,7 +739,7 @@ impl ProactiveMemoryStore {
     fn memory_declined_result(user_id: &str) -> ExtractionResult {
         tracing::debug!(
             agent_id = %user_id,
-            "auto_memorize: the user asked to leave saved memory unchanged; storing nothing"
+            "The user asked to leave saved memory unchanged; storing nothing"
         );
         ExtractionResult {
             memories: Vec::new(),
@@ -2333,6 +2333,9 @@ impl ProactiveMemory for ProactiveMemoryStore {
             .extractor
             .extract_memories(messages, &categories)
             .await?;
+        if extraction.memory_declined {
+            return Ok(Self::memory_declined_result(user_id).memories);
+        }
         if !extraction.has_content {
             // No extraction signal → no memory. The previous behavior was to
             // stash the raw concatenated message content as a session memory
@@ -3671,6 +3674,29 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(!relations.is_empty(), expect_stored, "{message}");
+        }
+    }
+
+    /// `POST /api/memory` stores through `add`, which must follow the extractor's answer too.
+    #[tokio::test]
+    async fn add_stores_nothing_when_the_extractor_reports_a_decline() {
+        for (memory_declined, stored) in [(true, 0), (false, 1)] {
+            let substrate = Arc::new(MemorySubstrate::open_in_memory(0.1).unwrap());
+            let store = ProactiveMemoryStore::with_extractor(
+                substrate,
+                ProactiveMemoryConfig::default(),
+                Arc::new(FixedExtractor { memory_declined }),
+            );
+            let agent_id = AgentId::new();
+            let added = store
+                .add(
+                    &[serde_json::json!({"role": "user", "content": "I chair the review."})],
+                    &agent_id.to_string(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(added.len(), stored);
+            assert_eq!(store.semantic.count(agent_id, None).unwrap(), stored as u64);
         }
     }
 
