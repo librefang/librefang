@@ -2549,6 +2549,139 @@ async fn test_normal_turn_auto_memorizes_proactive_memory_control() {
     );
 }
 
+/// Calls one tool, then answers.
+struct OneToolCallDriver {
+    tool: &'static str,
+    calls: AtomicU32,
+}
+
+#[async_trait]
+impl LlmDriver for OneToolCallDriver {
+    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
+        let first = self.calls.fetch_add(1, Ordering::Relaxed) == 0;
+        let input = serde_json::json!({"key": "k", "value": "v"});
+        Ok(CompletionResponse {
+            text_synthesized_from_thinking: false,
+            content: vec![if first {
+                ContentBlock::ToolUse {
+                    id: "tool_1".to_string(),
+                    name: self.tool.to_string(),
+                    input: input.clone(),
+                    provider_metadata: None,
+                }
+            } else {
+                ContentBlock::Text {
+                    text: "Done.".to_string(),
+                    provider_metadata: None,
+                }
+            }],
+            stop_reason: if first {
+                StopReason::ToolUse
+            } else {
+                StopReason::EndTurn
+            },
+            tool_calls: if first {
+                vec![ToolCall {
+                    id: "tool_1".to_string(),
+                    name: self.tool.to_string(),
+                    input,
+                }]
+            } else {
+                Vec::new()
+            },
+            usage: TokenUsage::default(),
+            actual_provider: None,
+            actual_model: None,
+        })
+    }
+}
+
+/// An incognito turn changes no stored memory, and must not claim that it removed something (#8956 review).
+#[tokio::test]
+async fn test_incognito_does_not_report_a_removal_it_dropped() {
+    for (tool, expected) in [
+        ("memory_store", "ok"),
+        ("memory_delete", "Nothing was removed"),
+        ("memory_semantic_forget", "Nothing was removed"),
+    ] {
+        let memory = librefang_memory::MemorySubstrate::open_in_memory(0.01).unwrap();
+        let mut session = librefang_memory::session::Session {
+            id: librefang_types::agent::SessionId::new(),
+            agent_id: librefang_types::agent::AgentId::new(),
+            parent_session_id: None,
+            messages: Vec::new(),
+            context_window_tokens: 0,
+            label: None,
+            model_override: None,
+            reasoning_effort: None,
+            messages_generation: 0,
+            last_repaired_generation: None,
+            peer_id: None,
+        };
+        let tools: Vec<ToolDefinition> = crate::tool_runner::builtin_tool_definitions()
+            .into_iter()
+            .filter(|t| t.name == tool)
+            .collect();
+        let driver: Arc<dyn LlmDriver> = Arc::new(OneToolCallDriver {
+            tool,
+            calls: AtomicU32::new(0),
+        });
+
+        run_agent_loop(
+            &test_manifest(),
+            "Change my memory",
+            &mut session,
+            &memory,
+            driver,
+            &tools,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &LoopOptions {
+                incognito: true,
+                ..LoopOptions::default()
+            },
+        )
+        .await
+        .expect("loop should complete");
+
+        let results: Vec<&str> = session
+            .messages
+            .iter()
+            .filter_map(|m| match &m.content {
+                MessageContent::Blocks(blocks) => Some(blocks),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|b| match b {
+                ContentBlock::ToolResult { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results.len(), 1, "{tool}");
+        // `memory_store` has no kernel here, so "ok" also proves that the tool itself never ran.
+        assert!(results[0].starts_with(expected), "{tool}: {}", results[0]);
+    }
+}
+
 // --- #6010: redact_images_for_text_only ---
 
 #[test]

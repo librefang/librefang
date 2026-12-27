@@ -503,7 +503,7 @@ use instead of web_fetch + file_write (which round-trips the entire body through
             },
             ToolDefinition {
                 name: tool_name::MEMORY_DELETE.to_string(),
-                description: "Delete one key and its value from the agent's key/value store. The key must match exactly, and the value cannot be recovered afterwards. Reports when the key does not exist. Does not touch semantic memory — use memory_semantic_forget for that store.".to_string(),
+                description: "Delete one key and its value from the agent's key/value store. The key must match exactly, and the value cannot be recovered afterwards. Reports when the key does not exist. A user's access policy can allow storing but refuse deleting, so having this tool does not guarantee that a stored key can be removed: say so before storing something that must be removed again. Does not touch semantic memory — use memory_semantic_forget for that store.".to_string(),
                 input_schema: serde_json::json!({
                     "type": "object",
                     "properties": {
