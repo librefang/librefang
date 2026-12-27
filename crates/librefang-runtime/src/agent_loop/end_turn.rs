@@ -325,6 +325,15 @@ pub(super) async fn remember_turn_exchange(
         return;
     }
 
+    // #8913: the row is the exchange verbatim, so writing it would save exactly what the user asked to leave out.
+    if librefang_types::memory::declines_memory_writes(user_message) {
+        debug!(
+            agent = %manifest.name,
+            "The user asked to leave saved memory unchanged; skipping the per-turn episodic write"
+        );
+        return;
+    }
+
     // Past-exchange shape (not `User asked:/I responded:`) and stripped of channel envelopes so recall does not feed prompt-scaffolding-looking bullets back into the LLM context (see sanitize_for_memory / is_cascade_leak doc-comments).
     // Skip persistence entirely when either side is empty after sanitise — a half-empty memory row would itself trip the leak guard on recall.
     let (Some(user_clean), Some(resp_clean)) = (
@@ -461,21 +470,6 @@ pub(super) async fn finalize_successful_end_turn(
     // already recalled memories before this point), but writes are
     // silently dropped so the private conversation leaves no trace.
     if !ctx.opts.is_fork && !ctx.opts.incognito {
-        remember_turn_exchange(
-            ctx.manifest,
-            ctx.session.agent_id,
-            ctx.memory,
-            ctx.embedding_driver,
-            ctx.user_message,
-            &end_turn.final_response,
-            ctx.streaming,
-            ctx.sender_user_id,
-            ctx.sender_chat_scope,
-            ctx.session_scope,
-            None,
-        )
-        .await;
-
         if let Some(engine) = ctx.context_engine {
             if let Err(e) = engine.after_turn(ctx.session.agent_id, ctx.messages).await {
                 warn!("Context engine after_turn failed: {e}");
@@ -501,6 +495,7 @@ pub(super) async fn finalize_successful_end_turn(
     );
 
     if !ctx.opts.is_fork && !ctx.opts.incognito {
+        let mut memory_declined = false;
         if let Some(pm_store) = ctx.proactive_memory {
             let user_id = ctx.session.agent_id.0.to_string();
             let new_messages = &ctx.session.messages[end_turn.new_messages_start..];
@@ -515,6 +510,10 @@ pub(super) async fn finalize_successful_end_turn(
                 )
                 .await
             {
+                Ok(result) if result.memory_declined => {
+                    debug!("The user asked to leave saved memory unchanged; nothing was extracted");
+                    memory_declined = true;
+                }
                 Ok(result) if result.has_content => {
                     debug!(
                         memories = result.memories.len(),
@@ -538,6 +537,23 @@ pub(super) async fn finalize_successful_end_turn(
                     }
                 }
             }
+        }
+        // After the extraction, because the extractor can recognise a "don't save" that `declines_memory_writes` has no pattern for (#8913).
+        if !memory_declined {
+            remember_turn_exchange(
+                ctx.manifest,
+                ctx.session.agent_id,
+                ctx.memory,
+                ctx.embedding_driver,
+                ctx.user_message,
+                &end_turn.final_response,
+                ctx.streaming,
+                ctx.sender_user_id,
+                ctx.sender_chat_scope,
+                ctx.session_scope,
+                None,
+            )
+            .await;
         }
     }
 

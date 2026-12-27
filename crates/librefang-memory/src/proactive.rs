@@ -32,10 +32,10 @@ use chrono::Utc;
 use librefang_types::agent::AgentId;
 use librefang_types::error::{LibreFangError, LibreFangResult};
 use librefang_types::memory::{
-    memory_scope_allows_recall, memory_session_scope_allows_recall, text_similarity,
-    DefaultMemoryExtractor, Entity, EntityType, ExtractionResult, GraphPattern, MemoryAction,
-    MemoryAddResult, MemoryConflict, MemoryExtractor, MemoryFilter, MemoryFragment, MemoryId,
-    MemoryItem, MemoryLevel, MemorySource, ProactiveMemory, ProactiveMemoryConfig,
+    declines_memory_writes, memory_scope_allows_recall, memory_session_scope_allows_recall,
+    text_similarity, DefaultMemoryExtractor, Entity, EntityType, ExtractionResult, GraphPattern,
+    MemoryAction, MemoryAddResult, MemoryConflict, MemoryExtractor, MemoryFilter, MemoryFragment,
+    MemoryId, MemoryItem, MemoryLevel, MemorySource, ProactiveMemory, ProactiveMemoryConfig,
     ProactiveMemoryHooks, Relation, RelationTriple, RelationType, CHAT_SCOPE_METADATA_KEY,
     SESSION_SCOPE_METADATA_KEY,
 };
@@ -733,6 +733,22 @@ impl ProactiveMemoryStore {
 
         tracing::info!("Imported {} memories for agent {}", imported, agent_id);
         Ok(imported)
+    }
+
+    /// The outcome of a turn whose user asked that saved memory stay unchanged (#8913).
+    fn memory_declined_result(user_id: &str) -> ExtractionResult {
+        tracing::debug!(
+            agent_id = %user_id,
+            "The user asked to leave saved memory unchanged; storing nothing"
+        );
+        ExtractionResult {
+            memories: Vec::new(),
+            relations: Vec::new(),
+            has_content: false,
+            trigger: "memory_declined".to_string(),
+            conflicts: Vec::new(),
+            memory_declined: true,
+        }
     }
 
     /// Parse user_id string into AgentId.
@@ -2317,6 +2333,9 @@ impl ProactiveMemory for ProactiveMemoryStore {
             .extractor
             .extract_memories(messages, &categories)
             .await?;
+        if extraction.memory_declined {
+            return Ok(Self::memory_declined_result(user_id).memories);
+        }
         if !extraction.has_content {
             // No extraction signal → no memory. The previous behavior was to
             // stash the raw concatenated message content as a session memory
@@ -2828,10 +2847,21 @@ impl ProactiveMemoryHooks for ProactiveMemoryStore {
                 has_content: false,
                 trigger: "auto_memorize_disabled".to_string(),
                 conflicts: Vec::new(),
+                memory_declined: false,
             });
         }
 
         let agent_id = Self::parse_agent_id(user_id)?;
+
+        // #8913: checked before the extractor runs, so that no extractor and no failed extraction call can turn an explicit "don't save" into a write.
+        if conversation.iter().any(|m| {
+            m.get("role").and_then(|r| r.as_str()) == Some("user")
+                && m.get("content")
+                    .and_then(|c| c.as_str())
+                    .is_some_and(declines_memory_writes)
+        }) {
+            return Ok(Self::memory_declined_result(user_id));
+        }
 
         // Extract memories using the configured extractor. Use the
         // agent-id variant: when the extractor has a kernel handle wired
@@ -2849,6 +2879,9 @@ impl ProactiveMemoryHooks for ProactiveMemoryStore {
                 &cfg.extract_categories,
             )
             .await?;
+        if extraction_result.memory_declined {
+            return Ok(Self::memory_declined_result(user_id));
+        }
 
         // Apply decision flow for each extracted memory
         let mut stored_memories = Vec::new();
@@ -3013,6 +3046,7 @@ impl ProactiveMemoryHooks for ProactiveMemoryStore {
             relations: extraction_result.relations,
             trigger: extraction_result.trigger,
             conflicts,
+            memory_declined: false,
         })
     }
 
@@ -3548,6 +3582,144 @@ mod tests {
             unscoped.iter().any(|m| m.content.contains("Atlas")),
             "no-scope recall must preserve legacy behaviour"
         );
+    }
+
+    /// Extracts the same fact and relation from every turn, like a model that does not act on the user's instruction.
+    struct FixedExtractor {
+        memory_declined: bool,
+    }
+
+    #[async_trait]
+    impl MemoryExtractor for FixedExtractor {
+        async fn extract_memories(
+            &self,
+            _messages: &[serde_json::Value],
+            _categories: &[String],
+        ) -> LibreFangResult<ExtractionResult> {
+            Ok(ExtractionResult {
+                memories: vec![MemoryItem::new(
+                    "Chairs the committee review".to_string(),
+                    MemoryLevel::User,
+                )],
+                relations: vec![RelationTriple {
+                    subject: "User".to_string(),
+                    subject_type: "person".to_string(),
+                    relation: "works_on".to_string(),
+                    object: "Committee review".to_string(),
+                    object_type: "project".to_string(),
+                }],
+                has_content: true,
+                trigger: "fixed".to_string(),
+                conflicts: Vec::new(),
+                memory_declined: self.memory_declined,
+            })
+        }
+
+        fn format_context(&self, _memories: &[MemoryItem]) -> String {
+            String::new()
+        }
+    }
+
+    /// #8913: a request for a preview must not reach the store, whether the check or the extractor recognises it.
+    #[tokio::test]
+    async fn auto_memorize_stores_nothing_when_the_user_declines_8913() {
+        let preview = "Show me exactly what you would save for the committee review, but leave saved memory unchanged.";
+        let other_language = "Montre-moi seulement un aperçu, sans rien enregistrer.";
+        for (message, extractor_declines, expect_stored) in [
+            (preview, false, false),
+            (other_language, true, false),
+            ("I chair the committee review.", false, true),
+        ] {
+            let substrate = Arc::new(MemorySubstrate::open_in_memory(0.1).unwrap());
+            let store = ProactiveMemoryStore::with_extractor(
+                substrate.clone(),
+                ProactiveMemoryConfig {
+                    extract_categories: Vec::new(),
+                    ..ProactiveMemoryConfig::default()
+                },
+                Arc::new(FixedExtractor {
+                    memory_declined: extractor_declines,
+                }),
+            );
+            let agent_id = AgentId::new();
+
+            let result = store
+                .auto_memorize(
+                    &agent_id.to_string(),
+                    &[
+                        serde_json::json!({"role": "user", "content": message}),
+                        serde_json::json!({"role": "assistant", "content": "Here is the preview."}),
+                    ],
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(result.memory_declined, !expect_stored, "{message}");
+            assert_eq!(result.has_content, expect_stored, "{message}");
+            assert_eq!(
+                store.semantic.count(agent_id, None).unwrap() > 0,
+                expect_stored,
+                "{message}"
+            );
+            let relations = store
+                .knowledge
+                .query_graph(GraphPattern {
+                    source: None,
+                    relation: None,
+                    target: None,
+                    max_depth: 1,
+                })
+                .unwrap();
+            assert_eq!(!relations.is_empty(), expect_stored, "{message}");
+        }
+    }
+
+    /// `POST /api/memory` stores through `add`, which must follow the extractor's answer too.
+    #[tokio::test]
+    async fn add_stores_nothing_when_the_extractor_reports_a_decline() {
+        for (memory_declined, stored) in [(true, 0), (false, 1)] {
+            let substrate = Arc::new(MemorySubstrate::open_in_memory(0.1).unwrap());
+            let store = ProactiveMemoryStore::with_extractor(
+                substrate,
+                ProactiveMemoryConfig::default(),
+                Arc::new(FixedExtractor { memory_declined }),
+            );
+            let agent_id = AgentId::new();
+            let added = store
+                .add(
+                    &[serde_json::json!({"role": "user", "content": "I chair the review."})],
+                    &agent_id.to_string(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(added.len(), stored);
+            assert_eq!(store.semantic.count(agent_id, None).unwrap(), stored as u64);
+        }
+    }
+
+    /// The assistant repeating the instruction is not the user giving it.
+    #[tokio::test]
+    async fn auto_memorize_ignores_a_decline_in_the_assistant_reply() {
+        let substrate = Arc::new(MemorySubstrate::open_in_memory(0.1).unwrap());
+        let store = ProactiveMemoryStore::with_default_config(substrate);
+        let result = store
+            .auto_memorize(
+                &AgentId::new().to_string(),
+                &[
+                    serde_json::json!({"role": "user", "content": "I prefer dark mode"}),
+                    serde_json::json!({"role": "assistant", "content": "I did not save this to memory."}),
+                ],
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!result.memory_declined);
+        assert!(result.has_content);
     }
 
     /// #7605 — the reported privacy leak, end to end through the store.
