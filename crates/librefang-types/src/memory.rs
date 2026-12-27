@@ -714,6 +714,49 @@ pub struct ExtractionResult {
     /// Detected conflicts where new info contradicts existing memories.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<MemoryConflict>,
+    /// The user asked that this turn leave saved memory unchanged (#8913).
+    /// The store writes nothing from such a result, whatever else it carries, and the agent loop skips the turn's episodic row.
+    #[serde(default)]
+    pub memory_declined: bool,
+}
+
+/// Whether `text` tells the agent to leave saved memory alone for this turn, or asks only to see what it would save (#8913).
+///
+/// The automatic writers run after the reply, outside the model's control, so an instruction the agent itself followed never reached them.
+/// This check covers the paths that involve no model: the rule-based extractor, the per-turn episodic row, and a turn whose extraction call fails.
+/// It knows common English wordings only; the LLM extractor reports every other wording and language through [`ExtractionResult::memory_declined`].
+///
+/// The patterns ask for a direct instruction about memory, so a standing rule such as "never store passwords in memory" is still remembered.
+/// Where a wording is ambiguous ("don't store it in memory" can mean RAM) it counts as declined: one turn without automatic memory costs less than a write the user ruled out.
+pub fn declines_memory_writes(text: &str) -> bool {
+    static PATTERNS: std::sync::LazyLock<Vec<regex_lite::Regex>> = std::sync::LazyLock::new(|| {
+        const NOT: &str =
+            r"\b(?:don't|dont|do not|not to|without)\s+(?:actually\s+|yet\s+|just\s+)?";
+        const MEMORY: &str = r"(?:(?:your|my|the|its|any)\s+)?(?:(?:saved|stored|existing|long[- ]term|persistent)\s+)*(?:memory|memories)";
+        // What may follow the object, so that "without changing memory limits" is not read as an instruction about saved memory.
+        const END: &str = r"\s*(?:$|[.,;:!?)\n\x22]|\b(?:yet|for now|and|or|but|until|unless|just|at all|this time)\b)";
+        const CHAT: &str = r"(?:conversation|chat|exchange|message)";
+        const WHAT: &str = r"(?:(?:this|that|these|those)\s+(?:conversation|chat|exchange|message|information|info)|this|that|it|these|those|them|anything|any of (?:this|that|it|these|those))";
+        [
+            // "leave saved memory unchanged"
+            format!(r"\b(?:leave|leaving|keep|keeping)\s+{MEMORY}\s+(?:exactly\s+|completely\s+)?(?:unchanged|untouched|alone|as is|as it is|as they are)\b"),
+            // "don't save this to memory", "without writing to memory"
+            format!(r"{NOT}(?:sav|stor|writ|add|record|commit|put)[a-z]*\s+(?:{WHAT}\s+)?(?:to|in|into)\s+{MEMORY}\b"),
+            // "do not update your memory"
+            format!(r"{NOT}(?:chang|modify|updat|alter|touch)[a-z]*\s+{MEMORY}{END}"),
+            // "don't save anything from this chat", "don't save this conversation"
+            format!(r"{NOT}(?:save|saving|memori[sz]e|memori[sz]ing)\s+(?:anything(?:\s+(?:from|about|in)\s+(?:this|that)\s+{CHAT})?|this\s+{CHAT}){END}"),
+            // "Don't remember this" as an instruction, not "I don't remember this"
+            format!(r"(?:^|[.,;:!?\n]\s*|\bplease\s+)(?:don't|dont|do not)\s+(?:remember|memori[sz]e)\s+{WHAT}{END}"),
+            // "show me what you would remember"; "save" and "store" also need the clause to end or memory to be named, or "tell me what you would store in Redis" would match
+            format!(r"\b(?:show|preview|list|tell)\b[^.!?\n]{{0,40}}\bwhat\s+you(?:\s+would|'d)\s+(?:(?:remember|memori[sz]e)\b|(?:save|store)(?:{END}|\s+(?:to|in|into)\s+{MEMORY}\b))"),
+        ]
+        .iter()
+        .map(|p| regex_lite::Regex::new(&format!("(?i){p}")).expect("static pattern"))
+        .collect()
+    });
+    let text = text.replace('\u{2019}', "'");
+    PATTERNS.iter().any(|p| p.is_match(&text))
 }
 
 /// A detected conflict between old and new memory content.
@@ -1224,6 +1267,7 @@ impl MemoryExtractor for DefaultMemoryExtractor {
             relations,
             trigger: "default_extractor".to_string(),
             conflicts: Vec::new(),
+            memory_declined: false,
         })
     }
 
@@ -2546,6 +2590,59 @@ mod tests {
                 expected,
                 "category={value:?}"
             );
+        }
+    }
+
+    #[test]
+    fn declines_memory_writes_recognises_direct_instructions() {
+        for text in [
+            "Show me exactly what you would save for the committee review, but leave saved memory unchanged.",
+            "Leave my memory untouched.",
+            "Please keep your long-term memory as it is",
+            "This is a preview, don't save it to memory.",
+            "Don\u{2019}t store this in your memory yet",
+            "Draft the entry without writing to memory.",
+            "I told you not to add anything to memory",
+            "Do not update your saved memory.",
+            "Answer without changing memory, please",
+            "don't save anything yet",
+            "Don't remember this: the code is 1234",
+            "It is a secret. Please do not memorize that.",
+            "Preview what you'd remember from this chat",
+            "Show me what you would save.",
+            "Tell me what you would store in memory",
+            "Don't save this conversation to memory",
+            "please don't add this information to your memory",
+            "Don't remember this conversation",
+            "Don't save anything from this chat",
+            "Please do not save this chat",
+        ] {
+            assert!(declines_memory_writes(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn declines_memory_writes_leaves_other_messages_alone() {
+        for text in [
+            "",
+            "I prefer dark mode for all my editors",
+            "Remember that I prefer tea.",
+            "Save this to memory.",
+            "I don't remember this function, what does it do?",
+            "Don't forget to save it to memory",
+            // A standing rule is itself worth remembering.
+            "Never store passwords in memory",
+            // Memory as in RAM.
+            "Reduce the allocations without changing memory limits",
+            "Keep memory usage unchanged",
+            "Do not touch memory-mapped files",
+            "Don't save the file, just show me the diff",
+            "Don't save anything to disk",
+            "Tell me what you would store in Redis and what in Postgres",
+            "Show me what you'd save by switching to annual billing",
+            "List what you would store in the session cookie",
+        ] {
+            assert!(!declines_memory_writes(text), "{text}");
         }
     }
 }

@@ -595,7 +595,7 @@ jobs:
       # A native target already has its std, so this is a no-op there.
       - name: Add the target to the pinned toolchain
         run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-${{ matrix.target }}-${{ env.RELEASE_TAG }}
           # Cache the kernel workspace AND the sidecar's separate target/.
@@ -742,10 +742,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Fat LTO of the aarch64 CLI exhausts the 16 GB runner, so the aarch64 Linux and Android CLI builds use thin LTO.
+          # The other targets keep the `fat` that `[profile.release]` sets, spelled out because an empty override is not a valid LTO mode.
           - target: x86_64-unknown-linux-gnu
             use_cross: false
+            lto: fat
           - target: aarch64-unknown-linux-gnu
             use_cross: true
+            lto: thin
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -770,7 +774,7 @@ jobs:
       - name: Install cross
         if: matrix.use_cross
         run: cargo install cross --locked
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-${{ matrix.target }}-${{ env.RELEASE_TAG }}
           # Cache the kernel workspace AND the sidecar's separate target/.
@@ -778,6 +782,9 @@ jobs:
             .
             sdk/rust/librefang-sidecar-telegram
       - name: Build CLI
+        env:
+          # `cross` forwards `CARGO_*` variables into its build container.
+          CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
         run: |
           if [ "${{ matrix.use_cross }}" = "true" ]; then
             cross build --release --target ${{ matrix.target }} --bin librefang
@@ -855,7 +862,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
       - name: Install cross
         run: cargo install cross --locked
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-aarch64-linux-android-${{ env.RELEASE_TAG }}
       - name: Build CLI (Android aarch64)
@@ -864,6 +871,9 @@ jobs:
         # collapsed `librefang-api/all-channels` without channel-email
         # (rustls-connector 0.23.0 → rustls-platform-verifier 0.7.0
         # missing on Android), now obsolete.
+        env:
+          # See the LTO note in the `cli_linux` matrix.
+          CARGO_PROFILE_RELEASE_LTO: thin
         run: cross build --release --target aarch64-linux-android --bin librefang --no-default-features --features telemetry
       - name: Package
         run: |
@@ -920,7 +930,7 @@ jobs:
         # libdbus-1-dev is required by libdbus-sys, pulled in transitively
         # by the keyring crate's secret-service backend on glibc Linux.
         run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev libdbus-1-dev
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-mini-${{ matrix.target }}-${{ env.RELEASE_TAG }}
       - name: Build CLI (mini)
@@ -959,8 +969,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # See the LTO note in the `cli_linux` matrix.
           - target: x86_64-unknown-linux-musl
+            lto: fat
           - target: aarch64-unknown-linux-musl
+            lto: thin
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -979,7 +992,7 @@ jobs:
         run: rustup target add ${{ matrix.target }}
       - name: Install cross
         run: cargo install cross --locked
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-${{ matrix.target }}-${{ env.RELEASE_TAG }}
           # Cache the kernel workspace AND the sidecar's separate target/.
@@ -987,6 +1000,9 @@ jobs:
             .
             sdk/rust/librefang-sidecar-telegram
       - name: Build static CLI
+        env:
+          # `cross` forwards `CARGO_*` variables into its build container.
+          CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
         run: cross build --release --target ${{ matrix.target }} --bin librefang
       - name: Build Telegram sidecar
         # Separate cargo workspace → separate target/ under the manifest dir.
@@ -1058,7 +1074,7 @@ jobs:
       # The pinned toolchain needs the target too — see the note in the `cli_mac` job.
       - name: Add the target to the pinned toolchain
         run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-${{ matrix.target }}-${{ env.RELEASE_TAG }}
           # Cache the kernel workspace AND the sidecar's separate target/.
@@ -1122,7 +1138,7 @@ jobs:
       # The pinned toolchain needs the target too — see the note in the `cli_mac` job.
       - name: Add the target to the pinned toolchain
         run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-mini-${{ matrix.target }}-${{ env.RELEASE_TAG }}
       - name: Build CLI (mini)
@@ -1257,7 +1273,7 @@ jobs:
       # The pinned toolchain needs the target too — see the note in the `cli_mac` job.
       - name: Add the target to the pinned toolchain
         run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-mini-${{ matrix.target }}-${{ env.RELEASE_TAG }}
       - name: Build CLI (mini)
@@ -1478,6 +1494,9 @@ jobs:
     needs: [cli_mac, cli_linux, cli_musl, cli_windows, publish_release]
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      id-token: write  # OIDC trusted publishing to npm
+      contents: read   # actions/checkout (job-level permissions block fully overrides top-level)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1489,8 +1508,6 @@ jobs:
           registry-url: "https://registry.npmjs.org"
 
       - name: Publish CLI binaries to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           VERSION="${RELEASE_TAG#v}"
           cargo xtask publish-npm-binaries \
@@ -1912,7 +1929,7 @@ jobs:
         with:
           node-version: 24
 
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: desktop-${{ matrix.platform.rust_target }}-${{ env.RELEASE_TAG }}
 
@@ -2022,7 +2039,7 @@ jobs:
 
       - name: Build and bundle Tauri desktop app
         if: runner.os != 'macOS' || env.APPLE_SIGNING_IDENTITY == ''
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -2038,7 +2055,7 @@ jobs:
 
       - name: Build and bundle Tauri desktop app (signed macOS)
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -2139,7 +2156,7 @@ jobs:
         with:
           version: 12
 
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: mobile-android-${{ env.RELEASE_TAG }}
           restore-keys: |
@@ -2248,14 +2265,9 @@ jobs:
             echo "signed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build signed release (.aab + .apk)
+      - name: Build release (.aab + .apk, unsigned)
         if: steps.keystore.outputs.signed == 'true'
         working-directory: crates/librefang-desktop
-        env:
-          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         # `-- --no-default-features` is a cargo flag passed through
         # tauri-cli. Every channel adapter runs as a Python sidecar
         # now; the `mobile-no-email` flavor that worked around the
@@ -2276,12 +2288,30 @@ jobs:
           echo "aab=$AAB" >> "$GITHUB_OUTPUT"
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
 
+      # The generated Gradle project has no signing config, so the APK above is unsigned and no device would install it (#8916).
+      - name: Sign the APK
+        id: sign
+        if: steps.keystore.outputs.signed == 'true' && steps.art.outputs.apk != ''
+        env:
+          UNSIGNED_APK: ${{ steps.art.outputs.apk }}
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export ANDROID_BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/34.0.0"
+          SIGNED="$RUNNER_TEMP/librefang-android-arm64.apk"
+          scripts/sign-android-apk.sh "$UNSIGNED_APK" "$SIGNED"
+          echo "apk=$SIGNED" >> "$GITHUB_OUTPUT"
+
+      # Takes the APK from the signing step only, so an unsigned one can never be published again.
       - name: Upload to GitHub Release
-        if: always() && (steps.art.outputs.aab != '' || steps.art.outputs.apk != '')
+        if: always() && (steps.art.outputs.aab != '' || steps.sign.outputs.apk != '')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AAB_PATH: ${{ steps.art.outputs.aab }}
-          APK_PATH: ${{ steps.art.outputs.apk }}
+          APK_PATH: ${{ steps.sign.outputs.apk }}
         run: |
           set -euo pipefail
           TAG="$RELEASE_TAG"
@@ -2371,7 +2401,7 @@ jobs:
         with:
           version: 12
 
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: mobile-ios-${{ env.RELEASE_TAG }}
           restore-keys: |
@@ -3244,7 +3274,7 @@ jobs:
         # `!cancelled()` so a failed gate still publishes the findings that failed it; `conclusion != 'skipped'` keeps this quiet when the scan never ran; `continue-on-error` keeps a repository without code scanning enabled from turning a green scan red on the upload alone.
         if: ${{ !cancelled() && steps.scan.conclusion != 'skipped' && github.repository == 'librefang/librefang' }}
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ runner.temp }}/trivy-reports/release-${{ matrix.slug }}.sarif
           # Per-architecture: code scanning replaces the previous results for a category, so a shared one would discard one of the two platforms.
@@ -3386,6 +3416,10 @@ jobs:
     needs: [create_release]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      id-token: write  # OIDC trusted publishing to npm
+      contents: read   # actions/checkout (job-level permissions block fully overrides top-level)
+      packages: write  # Publish to GitHub Packages step
     defaults:
       run:
         working-directory: sdk/javascript
@@ -3408,8 +3442,6 @@ jobs:
         run: npm install --ignore-scripts
 
       - name: Publish to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           PKG_NAME=$(node -p "require('./package.json').name")
           PKG_VERSION=$(node -p "require('./package.json').version")
@@ -3450,6 +3482,9 @@ jobs:
     needs: [create_release]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      id-token: write  # OIDC trusted publishing to npm
+      contents: read   # actions/checkout (job-level permissions block fully overrides top-level)
     defaults:
       run:
         working-directory: packages/cli-npm
@@ -3466,11 +3501,18 @@ jobs:
         run: |
           VERSION="${RELEASE_TAG#v}"
           npm version "$VERSION" --no-git-tag-version --allow-same-version
+          # The template pins every platform package to 0.0.0, which was never published; npm skips an unresolvable optional dependency silently, leaving the wrapper without a binary.
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            for (const name of Object.keys(pkg.optionalDependencies)) {
+              pkg.optionalDependencies[name] = pkg.version;
+            }
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          '
           echo "Publishing @librefang/cli@$VERSION"
 
       - name: Publish to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           PKG_NAME=$(node -p "require('./package.json').name")
           PKG_VERSION=$(node -p "require('./package.json').version")

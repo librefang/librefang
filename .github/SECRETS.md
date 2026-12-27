@@ -127,9 +127,11 @@ owner's account scope.
 
 | Secret | Purpose |
 |---|---|
-| `NPM_TOKEN` | Publishes `@librefang/*` packages to npm |
 | `PYPI_API_TOKEN` | Legacy fallback only — primary path is OIDC trusted-publishing |
 | `CARGO_REGISTRY_TOKEN` | Publishes `librefang-sdk` (and friends) to crates.io |
+
+npm has no secret: `release.yml` publishes every `@librefang/*` package through GitHub OIDC trusted publishing.
+Each package needs its own trusted publisher on npmjs.com (repository `librefang/librefang`, workflow `release.yml`, no environment).
 
 PyPI uses GitHub OIDC trusted publishing where possible — keep the API
 token only as a break-glass option.

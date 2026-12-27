@@ -897,3 +897,68 @@ fn test_memory_keys_with_prefix_agrees_with_memory_list_on_visibility() {
         "a hidden compaction mirror must not consume the limit"
     );
 }
+
+// ── memory_delete (#8910) ────────────────────────────────────────────────
+
+#[test]
+fn test_memory_delete_removes_only_the_addressed_key() {
+    let (kernel, _tmp) = boot();
+    let kh: &dyn KernelHandle = &kernel;
+    let one = || serde_json::json!(1);
+    for (key, agent, peer) in [
+        ("k", AGENT_A, None),
+        ("other", AGENT_A, None),
+        ("k", AGENT_A, Some("alice")),
+        ("k", AGENT_B, None),
+    ] {
+        kh.memory_store(key, one(), Some(agent), peer).unwrap();
+    }
+
+    assert!(kh.memory_delete("k", Some(AGENT_A), None).unwrap());
+
+    assert_eq!(kh.memory_recall("k", Some(AGENT_A), None).unwrap(), None);
+    assert_eq!(kh.memory_list(Some(AGENT_A), None).unwrap(), ["other"]);
+    assert_eq!(
+        kh.memory_recall("k", Some(AGENT_A), Some("alice")).unwrap(),
+        Some(one()),
+        "a peer's key must survive an unscoped delete"
+    );
+    assert_eq!(
+        kh.memory_recall("k", Some(AGENT_B), None).unwrap(),
+        Some(one()),
+        "another agent's key must survive"
+    );
+    assert!(
+        !kh.memory_delete("k", Some(AGENT_A), None).unwrap(),
+        "a second delete must report that nothing was there"
+    );
+}
+
+/// Recall falls back to the shared pre-#5070 namespace, but a row there can belong to another agent.
+#[test]
+fn test_memory_delete_leaves_the_shared_legacy_row() {
+    let (kernel, _tmp) = boot();
+    let kh: &dyn KernelHandle = &kernel;
+    kh.memory_store("legacy", serde_json::json!("old"), None, None)
+        .unwrap();
+
+    assert!(!kh.memory_delete("legacy", Some(AGENT_A), None).unwrap());
+
+    assert_eq!(
+        kh.memory_recall("legacy", None, None).unwrap(),
+        Some(serde_json::json!("old"))
+    );
+}
+
+#[test]
+fn test_memory_delete_rejects_reserved_keys() {
+    let (kernel, _tmp) = boot();
+    let kh: &dyn KernelHandle = &kernel;
+    let mirror = format!("{}x", librefang_memory::COMPACTION_SUMMARY_KEY_PREFIX);
+    for key in ["", "peer:victim:k", mirror.as_str()] {
+        assert!(
+            kh.memory_delete(key, Some(AGENT_A), None).is_err(),
+            "{key:?} must be rejected"
+        );
+    }
+}

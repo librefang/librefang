@@ -80,7 +80,7 @@ impl SetupWizard {
                     caps.memory_write
                         .get_or_insert_with(Vec::new)
                         .push("*".to_string());
-                    for t in &["memory_store", "memory_recall"] {
+                    for t in &["memory_store", "memory_recall", "memory_delete"] {
                         let s = t.to_string();
                         if !caps.tools.contains(&s) {
                             caps.tools.push(s);

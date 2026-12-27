@@ -2201,6 +2201,7 @@ tui-agents-tool-file-list-desc = Показати вміст директорі�
 tui-agents-tool-memory-store-desc = Зберегти дані в пам'ять агента
 tui-agents-tool-memory-recall-desc = Відновити дані з пам'яті
 tui-agents-tool-memory-list-desc = Показати всі збережені ключі пам'яті
+tui-agents-tool-memory-delete-desc = Видалити один збережений ключ пам'яті
 tui-agents-tool-web-fetch-desc = Отримувати веб-сторінки
 tui-agents-tool-shell-exec-desc = Виконувати команди оболонки
 tui-agents-tool-agent-send-desc = Надсилати повідомлення іншим агентам

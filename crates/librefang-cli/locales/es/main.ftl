@@ -2186,6 +2186,7 @@ tui-agents-tool-file-list-desc = Listar el contenido de un directorio
 tui-agents-tool-memory-store-desc = Guardar datos en la memoria del agente
 tui-agents-tool-memory-recall-desc = Recuperar datos de la memoria
 tui-agents-tool-memory-list-desc = Listar todas las claves de memoria guardadas
+tui-agents-tool-memory-delete-desc = Eliminar una clave de memoria guardada
 tui-agents-tool-web-fetch-desc = Obtener páginas web
 tui-agents-tool-shell-exec-desc = Ejecutar comandos de shell
 tui-agents-tool-agent-send-desc = Enviar mensajes a otros agentes

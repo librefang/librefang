@@ -266,6 +266,14 @@ Extract ONLY clearly stated or strongly demonstrated facts. Do NOT infer persona
 6. **Project context**: Key projects, architectures, recurring tasks, decisions made and why.
 7. **Personal details**: Name, timezone, team, anything they voluntarily shared.
 
+## When to extract nothing
+
+Memory is written after the assistant has replied, so you are the last check on what the user allowed.
+
+- If the user asks that nothing be saved from this conversation, that saved memory stay unchanged, or only for a preview of what would be saved, respond with exactly {{"save_declined": true, "memories": [], "relations": []}}. This holds in any language, and also when the assistant's reply lists the facts it would save.
+- A standing rule about what must never be stored ("never save my passwords") does not decline this conversation. Follow the rule and extract the rest.
+- Do not record drafts, previews, proposals, hypotheticals, or decisions the user has not made yet as facts.
+
 ## How to write memories
 
 Write each memory as a natural observation that captures nuance — not as a flat database entry.
@@ -562,6 +570,7 @@ impl LlmMemoryExtractor {
                 relations: Vec::new(),
                 trigger: "llm_extractor".to_string(),
                 conflicts: Vec::new(),
+                memory_declined: false,
             });
         }
 
@@ -860,6 +869,23 @@ fn parse_llm_extraction_response(
         }
     };
 
+    // #8913: a declined turn carries nothing, even if the model listed facts next to the flag.
+    let declined = parsed.get("save_declined");
+    if declined.and_then(|v| v.as_bool()).unwrap_or(false)
+        || declined
+            .and_then(|v| v.as_str())
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    {
+        return Ok(ExtractionResult {
+            memories: Vec::new(),
+            relations: Vec::new(),
+            has_content: false,
+            trigger: "llm_extractor".to_string(),
+            conflicts: Vec::new(),
+            memory_declined: true,
+        });
+    }
+
     // Extract memories (from object or legacy array)
     let memory_items = if let Some(arr) = parsed.get("memories").and_then(|v| v.as_array()) {
         arr.clone()
@@ -1021,6 +1047,7 @@ fn parse_llm_extraction_response(
         relations,
         trigger: "llm_extractor".to_string(),
         conflicts: Vec::new(),
+        memory_declined: false,
     })
 }
 
@@ -1279,6 +1306,32 @@ mod tests {
         let result = parse_llm_extraction_response("[]", &[]).unwrap();
         assert!(!result.has_content);
         assert!(result.memories.is_empty());
+    }
+
+    /// #8913: the flag wins over whatever the model listed next to it.
+    #[test]
+    fn save_declined_drops_everything_the_model_listed() {
+        for flag in ["true", "\"true\""] {
+            let json = format!(
+                r#"{{"save_declined": {flag}, "memories": [{{"content": "Chairs the committee review"}}], "relations": [{{"subject": "User", "relation": "works_on", "object": "Review"}}]}}"#
+            );
+            let result = parse_llm_extraction_response(&json, &[]).unwrap();
+            assert!(result.memory_declined, "{flag}");
+            assert!(!result.has_content);
+            assert!(result.memories.is_empty() && result.relations.is_empty());
+        }
+        let result = parse_llm_extraction_response(
+            r#"{"save_declined": false, "memories": [{"content": "Chairs the committee review"}]}"#,
+            &[],
+        )
+        .unwrap();
+        assert!(!result.memory_declined);
+        assert_eq!(result.memories.len(), 1);
+    }
+
+    #[test]
+    fn extraction_prompt_asks_for_the_decline_flag() {
+        assert!(build_extraction_prompt(&[]).contains(r#"{"save_declined": true,"#));
     }
 
     #[test]

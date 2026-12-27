@@ -126,7 +126,7 @@ jobs:
       # The pinned toolchain needs the target too — see the note in release.yml's `cli_mac` job.
       - name: Add the target to the pinned toolchain
         run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-${{ matrix.target }}-${{ inputs.tag }}
           # Cache the kernel workspace AND the sidecar's separate target/.
@@ -250,10 +250,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Fat LTO of the aarch64 CLI exhausts the 16 GB runner, so the aarch64 Linux and Android CLI builds use thin LTO.
+          # The other targets keep the `fat` that `[profile.release]` sets, spelled out because an empty override is not a valid LTO mode.
           - target: x86_64-unknown-linux-gnu
             use_cross: false
+            lto: fat
           - target: aarch64-unknown-linux-gnu
             use_cross: true
+            lto: thin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -274,7 +278,7 @@ jobs:
       - name: Install cross
         if: matrix.use_cross
         run: cargo install cross --locked
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-${{ matrix.target }}-${{ inputs.tag }}
           # Cache the kernel workspace AND the sidecar's separate target/.
@@ -282,6 +286,9 @@ jobs:
             .
             sdk/rust/librefang-sidecar-telegram
       - name: Build CLI
+        env:
+          # `cross` forwards `CARGO_*` variables into its build container.
+          CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
         run: |
           if [ "${{ matrix.use_cross }}" = "true" ]; then
             cross build --release --target ${{ matrix.target }} --bin librefang
@@ -335,7 +342,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
       - name: Install cross
         run: cargo install cross --locked
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-aarch64-linux-android-${{ inputs.tag }}
       - name: Build CLI (Android aarch64)
@@ -344,6 +351,9 @@ jobs:
         # collapsed `librefang-api/all-channels` without channel-email
         # (rustls-connector 0.23.0 → rustls-platform-verifier 0.7.0
         # missing on Android), now obsolete.
+        env:
+          # See the LTO note in the `cli_linux` matrix.
+          CARGO_PROFILE_RELEASE_LTO: thin
         run: cross build --release --target aarch64-linux-android --bin librefang --no-default-features --features telemetry
       - name: Package
         run: |
@@ -394,7 +404,7 @@ jobs:
         run: rustup target add ${{ matrix.target }}
       - name: Install build deps
         run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev libdbus-1-dev
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-mini-${{ matrix.target }}-${{ inputs.tag }}
       - name: Build CLI (mini)
@@ -430,8 +440,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # See the LTO note in the `cli_linux` matrix.
           - target: x86_64-unknown-linux-musl
+            lto: fat
           - target: aarch64-unknown-linux-musl
+            lto: thin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -449,7 +462,7 @@ jobs:
         run: rustup target add ${{ matrix.target }}
       - name: Install cross
         run: cargo install cross --locked
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-${{ matrix.target }}-${{ inputs.tag }}
           # Cache the kernel workspace AND the sidecar's separate target/.
@@ -457,6 +470,9 @@ jobs:
             .
             sdk/rust/librefang-sidecar-telegram
       - name: Build static CLI
+        env:
+          # `cross` forwards `CARGO_*` variables into its build container.
+          CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
         run: cross build --release --target ${{ matrix.target }} --bin librefang
       - name: Build Telegram sidecar
         # Separate cargo workspace → separate target/ under the manifest dir.
@@ -524,7 +540,7 @@ jobs:
       # The pinned toolchain needs the target too — see the note in release.yml's `cli_mac` job.
       - name: Add the target to the pinned toolchain
         run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-${{ matrix.target }}-${{ inputs.tag }}
           # Cache the kernel workspace AND the sidecar's separate target/.
@@ -584,7 +600,7 @@ jobs:
       # The pinned toolchain needs the target too — see the note in release.yml's `cli_mac` job.
       - name: Add the target to the pinned toolchain
         run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-mini-${{ matrix.target }}-${{ inputs.tag }}
       - name: Build CLI (mini)
@@ -715,7 +731,7 @@ jobs:
       # The pinned toolchain needs the target too — see the note in release.yml's `cli_mac` job.
       - name: Add the target to the pinned toolchain
         run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: cli-mini-${{ matrix.target }}-${{ inputs.tag }}
       - name: Build CLI (mini)

@@ -668,6 +668,15 @@ impl MemorySubstrate {
         self.structured.set_returning_existed(agent_id, key, value)
     }
 
+    /// Delete a value and report whether the key existed, so that `memory_delete` can tell a removal from a miss (#8910).
+    pub fn structured_delete_returning_existed(
+        &self,
+        agent_id: AgentId,
+        key: &str,
+    ) -> LibreFangResult<bool> {
+        self.structured.delete_returning_existed(agent_id, key)
+    }
+
     /// Read a session's scalar columns (owner, model override, token estimate, peer) without decoding its message history.
     pub fn session_meta(
         &self,

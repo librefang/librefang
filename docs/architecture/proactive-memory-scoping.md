@@ -42,6 +42,21 @@ Boot re-reads each agent's `agent.toml` and lets the disk copy win when it diffe
 An agent whose `agent.toml` has since been deleted reads as declared-empty and loses automatic memory until the file is restored.
 That direction is deliberate: the failure is loss of a convenience, logged at `debug` naming the capability, rather than a store quietly re-opening.
 
+### Did the user decline it for this turn
+
+The capability is the operator's decision; the user can also decline for a single turn (#8913).
+A turn whose user asks to leave saved memory unchanged, or asks only for a preview of what would be saved, writes nothing from either automatic path: no extracted fact, no relation, no verbatim exchange.
+The instruction has to be enforced here because both writers run after the reply, where the model that followed it no longer has a say.
+
+Two checks recognise it.
+`declines_memory_writes` (`crates/librefang-types/src/memory.rs`) matches common English wordings without a model, so it also holds for the rule-based extractor, for a turn that ends at the iteration cap, and when the extraction call fails.
+The LLM extractor covers other wordings and languages by answering `save_declined`, and a sidecar extractor can return the same field; the store then discards the whole result.
+The per-turn writer runs after the extraction for that reason.
+
+This governs the automatic paths only.
+A `memory_store` or `memory_semantic_add` call the model makes during the turn is an explicit action and is not blocked.
+A wording that neither check recognises still leaves an exchange behind.
+
 ## 2. Which chat did it come from
 
 The #5227 filter, keyed on the `chat_scope` metadata stamp: a memory extracted in a WhatsApp group does not surface in a DM with the same peer.

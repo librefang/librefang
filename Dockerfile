@@ -22,7 +22,7 @@ WORKDIR /build/dashboard
 # optional dependencies, so the dashboard build needs no postinstall code.
 RUN npm install --global corepack@0.34.6 \
     && corepack enable \
-    && corepack prepare pnpm@12.6.0 --activate \
+    && corepack prepare pnpm@12.30.1 --activate \
     && pnpm install --frozen-lockfile --ignore-scripts \
     && pnpm run build
 

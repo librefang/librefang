@@ -41,6 +41,7 @@ const MINUTES = [0, 5, 10, 15, 20, 30, 45];
 
 const RE_DIGITS = /^\d+$/;
 const RE_SINGLE_DIGIT = /^\d$/;
+const RE_STEP = /^\*\/[1-9]\d*$/;
 
 const CUSTOM_CRON_OPTS: string[][] = [
   ["*", "*/5", "*/10", "*/15", "*/30", ...Array.from({ length: 60 }, (_, i) => String(i))],
@@ -50,17 +51,33 @@ const CUSTOM_CRON_OPTS: string[][] = [
   ["*", "0", "1", "2", "3", "4", "5", "6", "1-5"],
 ];
 
-function parseCronType(cron: string): { type: ScheduleType; min?: number; hour?: number; day?: number; weekday?: number; interval?: number } {
-  const parts = cron.split(/\s+/);
+/**
+ * Pick the tab that can represent `cron` without losing any of its fields.
+ *
+ * Saving rebuilds the expression from the tab's own controls, so a field no
+ * control covers (a month, or a day restriction on an interval) has to keep
+ * the expression on the custom tab instead of being dropped.
+ */
+export function parseCronType(cron: string): { type: ScheduleType; min?: number; hour?: number; day?: number; weekday?: number; interval?: number } {
+  const parts = cron.trim().split(/\s+/);
   if (parts.length !== 5) return { type: "custom" };
-  const [m, h, dom, , dow] = parts;
-  if (m.startsWith("*/") && h === "*") return { type: "interval_min", interval: parseInt(m.slice(2)) || 5 };
-  if (m === "0" && h.startsWith("*/")) return { type: "interval_hour", interval: parseInt(h.slice(2)) || 1 };
-  if (RE_DIGITS.test(m) && RE_DIGITS.test(h) && RE_DIGITS.test(dom) && dow === "*") return { type: "monthly", hour: +h, min: +m, day: +dom };
-  if (RE_DIGITS.test(m) && RE_DIGITS.test(h) && dom === "*" && RE_SINGLE_DIGIT.test(dow)) return { type: "weekly", hour: +h, min: +m, weekday: +dow === 0 ? 7 : +dow };
-  if (RE_DIGITS.test(m) && RE_DIGITS.test(h) && dom === "*" && dow === "1-5") return { type: "weekday", hour: +h, min: +m };
-  if (RE_DIGITS.test(m) && RE_DIGITS.test(h) && dom === "*" && dow === "*") return { type: "daily", hour: +h, min: +m };
+  const [m, h, dom, month, dow] = parts;
+  if (month !== "*") return { type: "custom" };
+  const everyDay = dom === "*" && dow === "*";
+  if (RE_STEP.test(m) && h === "*" && everyDay) return { type: "interval_min", interval: +m.slice(2) };
+  if (m === "0" && RE_STEP.test(h) && everyDay) return { type: "interval_hour", interval: +h.slice(2) };
+  if (!RE_DIGITS.test(m) || !RE_DIGITS.test(h)) return { type: "custom" };
+  const time = { hour: +h, min: +m };
+  if (everyDay) return { type: "daily", ...time };
+  if (RE_DIGITS.test(dom) && dow === "*") return { type: "monthly", ...time, day: +dom };
+  if (dom === "*" && dow === "1-5") return { type: "weekday", ...time };
+  if (dom === "*" && RE_SINGLE_DIGIT.test(dow)) return { type: "weekly", ...time, weekday: +dow === 0 ? 7 : +dow };
   return { type: "custom" };
+}
+
+/** Keep a value the presets do not list selectable, so a select never shows a different one. */
+function withCurrent<T>(options: readonly T[], current: T): readonly T[] {
+  return options.includes(current) ? options : [current, ...options];
 }
 
 /** Try to detect the browser's IANA timezone. */
@@ -181,21 +198,22 @@ export function ScheduleModal({ isOpen, title, subtitle, initialCron, initialTz,
   const describeCron = (cron: string): string => {
     const parts = cron.trim().split(/\s+/);
     if (parts.length !== 5) return t("scheduler.cron_invalid");
-    const [m, h, dom, , dow] = parts;
-    const pad = (n: string) => n.padStart(2, "0");
+    const { type, min = 0, hour: hr = 0, day, weekday: wd = 0, interval } = parseCronType(cron);
+    const time = `${String(hr).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
     const weekdays = [
       t("scheduler.weekday_sun"), t("scheduler.weekday_mon"), t("scheduler.weekday_tue"),
       t("scheduler.weekday_wed"), t("scheduler.weekday_thu"), t("scheduler.weekday_fri"),
       t("scheduler.weekday_sat"),
     ];
-    const time = `${pad(h)}:${pad(m)}`;
-    if (m.startsWith("*/") && h === "*") return t("scheduler.cron_every_n_min", { n: m.slice(2) });
-    if (m === "0" && h.startsWith("*/")) return t("scheduler.cron_every_n_hour", { n: h.slice(2) });
-    if (RE_DIGITS.test(m) && RE_DIGITS.test(h) && RE_DIGITS.test(dom) && dow === "*") return t("scheduler.cron_monthly", { dom, time });
-    if (RE_DIGITS.test(m) && RE_DIGITS.test(h) && dom === "*" && RE_SINGLE_DIGIT.test(dow)) return t("scheduler.cron_weekly", { day: weekdays[+dow === 7 ? 0 : +dow], time });
-    if (RE_DIGITS.test(m) && RE_DIGITS.test(h) && dom === "*" && dow === "1-5") return t("scheduler.cron_weekdays", { time });
-    if (RE_DIGITS.test(m) && RE_DIGITS.test(h) && dom === "*" && dow === "*") return t("scheduler.cron_daily", { time });
-    return cron;
+    switch (type) {
+      case "interval_min": return t("scheduler.cron_every_n_min", { n: interval });
+      case "interval_hour": return t("scheduler.cron_every_n_hour", { n: interval });
+      case "daily": return t("scheduler.cron_daily", { time });
+      case "weekday": return t("scheduler.cron_weekdays", { time });
+      case "weekly": return t("scheduler.cron_weekly", { day: weekdays[wd % 7], time });
+      case "monthly": return t("scheduler.cron_monthly", { dom: day, time });
+      case "custom": return cron;
+    }
   };
 
   const previewCron = buildCronFrom(scheduleType, intervalMin, intervalHour, hour, minute, weekday, monthDay, customCron);
@@ -224,7 +242,7 @@ export function ScheduleModal({ isOpen, title, subtitle, initialCron, initialTz,
       </select>
       <span className="text-text-dim font-bold">:</span>
       <select value={minute} onChange={e => setMinute(+e.target.value)} className={sel}>
-        {MINUTES.map(m => <option key={m} value={m}>{String(m).padStart(2, "0")}</option>)}
+        {withCurrent(MINUTES, minute).map(m => <option key={m} value={m}>{String(m).padStart(2, "0")}</option>)}
       </select>
     </div>
   );
@@ -361,7 +379,7 @@ export function ScheduleModal({ isOpen, title, subtitle, initialCron, initialTz,
                     <p className="text-[9px] font-bold text-text-dim/50 text-center mb-1">{h}</p>
                     <select value={fields[i] || "*"} onChange={e => updateField(i, e.target.value)}
                       className="w-full h-9 rounded-lg border border-border-subtle bg-main text-xs font-mono text-center outline-none focus:border-brand transition-colors">
-                      {CUSTOM_CRON_OPTS[i].map(v => <option key={v} value={v}>{v}</option>)}
+                      {withCurrent(CUSTOM_CRON_OPTS[i], fields[i] || "*").map(v => <option key={v} value={v}>{v}</option>)}
                     </select>
                   </div>
                 ))}

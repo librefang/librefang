@@ -2180,6 +2180,7 @@ tui-agents-tool-file-list-desc = 디렉터리 내용 나열
 tui-agents-tool-memory-store-desc = 에이전트 메모리에 데이터 저장
 tui-agents-tool-memory-recall-desc = 메모리에서 데이터 회수
 tui-agents-tool-memory-list-desc = 저장된 모든 메모리 키 나열
+tui-agents-tool-memory-delete-desc = 저장된 메모리 키 하나 삭제
 tui-agents-tool-web-fetch-desc = 웹 페이지 가져오기
 tui-agents-tool-shell-exec-desc = 셸 명령 실행
 tui-agents-tool-agent-send-desc = 다른 에이전트에 메시지 전송

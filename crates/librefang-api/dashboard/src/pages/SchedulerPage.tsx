@@ -11,7 +11,7 @@ import { useCreateShortcut } from "../lib/useCreateShortcut";
 import { Clock, Plus, Play, Trash2, Calendar, Zap, Loader2, AlertCircle, ChevronRight, Pencil, Send } from "lucide-react";
 import type { TriggerItem, TriggerPatch, ScheduleItem } from "../api";
 import type { CronDeliveryTarget } from "../lib/http/client";
-import { ScheduleModal } from "../components/ui/ScheduleModal";
+import { parseCronType, ScheduleModal } from "../components/ui/ScheduleModal";
 import { ListSkeleton } from "../components/ui/Skeleton";
 import { EmptyState } from "../components/ui/EmptyState";
 import { DrawerPanel } from "../components/ui/DrawerPanel";
@@ -41,18 +41,20 @@ const TRIGGER_PATTERN_PRESETS = [
 
 const INPUT_CLASS = "w-full rounded-xl border border-border-subtle bg-main px-3 py-2 text-sm outline-none focus:border-brand";
 
+// An expression the hint has no wording for is shown as written. Naming only
+// some of its fields would describe a schedule that fires more often.
 const cronHint = (expr: string, t: TFunction) => {
-  if (!expr) return "";
-  const parts = expr.split(" ");
-  if (parts.length !== 5) return expr;
-  const [min, hr, , , dow] = parts;
-  if (hr === "*" && min === "*") return t("scheduler.every_minute");
-  if (min.startsWith("*/")) return t("scheduler.every_n_minutes", { defaultValue: `Every ${min.slice(2)} min`, n: min.slice(2) });
-  if (hr.startsWith("*/")) return t("scheduler.every_n_hours", { n: hr.slice(2) });
-  if (dow === "1-5" && min !== "*" && hr !== "*") return `${t("scheduler.weekdays", { defaultValue: "Weekdays" })} ${hr}:${min.padStart(2, "0")}`;
-  if ((dow === "0" || dow === "7") && min !== "*" && hr !== "*") return `${t("scheduler.weekly")} ${hr}:${min.padStart(2, "0")}`;
-  if (min !== "*" && hr !== "*") return `${hr}:${min.padStart(2, "0")}`;
-  return expr;
+  if (expr === "* * * * *") return t("scheduler.every_minute");
+  const { type, hour, min, weekday, interval } = parseCronType(expr);
+  const time = `${hour}:${String(min).padStart(2, "0")}`;
+  switch (type) {
+    case "interval_min": return t("scheduler.every_n_minutes", { defaultValue: `Every ${interval} min`, n: interval });
+    case "interval_hour": return t("scheduler.every_n_hours", { n: interval });
+    case "daily": return time;
+    case "weekday": return `${t("scheduler.weekdays", { defaultValue: "Weekdays" })} ${time}`;
+    case "weekly": return weekday === 7 ? `${t("scheduler.weekly")} ${time}` : expr;
+    default: return expr;
+  }
 };
 
 export function SchedulerPage() {
