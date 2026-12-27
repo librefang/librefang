@@ -709,22 +709,27 @@ enum RepeatPenaltyKey {
 /// here so the call sites below read naturally in context. See the shared
 /// module for the full doc-comment covering naming conventions, proxy
 /// behaviour notes, precedence rules, and validation rationale.
-fn is_perplexity_url(url: &str) -> bool {
-    reqwest::Url::parse(url)
-        .ok()
-        .and_then(|u| {
-            u.host_str()
-                .map(|h| h.eq_ignore_ascii_case("api.perplexity.ai"))
-        })
-        .unwrap_or(false)
-}
-
 fn build_custom_header_map(
     extra_headers: &[(String, String)],
     request: &CompletionRequest,
     emit_caller_trace_headers: bool,
 ) -> reqwest::header::HeaderMap {
     super::trace_headers::build_trace_header_map(extra_headers, request, emit_caller_trace_headers)
+}
+
+fn is_perplexity_url(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| u.host_str() == Some("api.perplexity.ai"))
+}
+
+/// Name LibreFang as the calling integration on requests to Perplexity's own API.
+///
+/// Other hosts never see the header, and a value the operator set through `extra_headers` wins.
+fn add_perplexity_integration_header(headers: &mut reqwest::header::HeaderMap, url: &str) {
+    if is_perplexity_url(url) {
+        headers
+            .entry("x-pplx-integration")
+            .or_insert(reqwest::header::HeaderValue::from_static("librefang"));
+    }
 }
 
 /// Map a MIME type to a file extension for Moonshot file uploads.
@@ -1860,12 +1865,7 @@ impl LlmDriver for OpenAIDriver {
                 &request,
                 self.emit_caller_trace_headers,
             );
-            if is_perplexity_url(&url) && !custom_headers.contains_key("x-pplx-integration") {
-                custom_headers.insert(
-                    reqwest::header::HeaderName::from_static("x-pplx-integration"),
-                    reqwest::header::HeaderValue::from_static("librefang"),
-                );
-            }
+            add_perplexity_integration_header(&mut custom_headers, &url);
             req_builder = req_builder.headers(custom_headers);
             // Per-request timeout takes priority; fall back to driver-level config,
             // then a 300 s default so the daemon never waits indefinitely.
@@ -2318,12 +2318,7 @@ impl LlmDriver for OpenAIDriver {
                 &request,
                 self.emit_caller_trace_headers,
             );
-            if is_perplexity_url(&url) && !custom_headers.contains_key("x-pplx-integration") {
-                custom_headers.insert(
-                    reqwest::header::HeaderName::from_static("x-pplx-integration"),
-                    reqwest::header::HeaderValue::from_static("librefang"),
-                );
-            }
+            add_perplexity_integration_header(&mut custom_headers, &url);
             req_builder = req_builder.headers(custom_headers);
             // Per-request timeout takes priority; fall back to driver-level config,
             // then a 300 s default so the daemon never waits indefinitely.
@@ -3432,6 +3427,44 @@ pub(crate) fn malformed_tool_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perplexity_integration_header_is_sent_only_to_perplexity() {
+        for (url, expected) in [
+            ("https://api.perplexity.ai/chat/completions", true),
+            ("https://API.Perplexity.AI/chat/completions", true),
+            ("https://api.openai.com/v1/chat/completions", false),
+            (
+                "https://api.perplexity.ai.example.com/chat/completions",
+                false,
+            ),
+            (
+                "https://proxy.example.com/api.perplexity.ai/chat/completions",
+                false,
+            ),
+            ("not a url", false),
+        ] {
+            let mut headers = reqwest::header::HeaderMap::new();
+            add_perplexity_integration_header(&mut headers, url);
+            assert_eq!(
+                headers.get("X-Pplx-Integration").map(|v| v.as_bytes()),
+                expected.then_some(&b"librefang"[..]),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn perplexity_integration_header_keeps_the_operators_value() {
+        let extra = vec![("X-PPLX-Integration".to_string(), "my-app".to_string())];
+        let mut headers = build_custom_header_map(&extra, &CompletionRequest::default(), false);
+        add_perplexity_integration_header(
+            &mut headers,
+            "https://api.perplexity.ai/chat/completions",
+        );
+        let values: Vec<_> = headers.get_all("x-pplx-integration").iter().collect();
+        assert_eq!(values, ["my-app"]);
+    }
 
     #[test]
     fn test_parse_tool_args_clean_json() {
