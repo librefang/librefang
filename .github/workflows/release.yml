@@ -2265,14 +2265,9 @@ jobs:
             echo "signed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build signed release (.aab + .apk)
+      - name: Build release (.aab + .apk, unsigned)
         if: steps.keystore.outputs.signed == 'true'
         working-directory: crates/librefang-desktop
-        env:
-          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         # `-- --no-default-features` is a cargo flag passed through
         # tauri-cli. Every channel adapter runs as a Python sidecar
         # now; the `mobile-no-email` flavor that worked around the
