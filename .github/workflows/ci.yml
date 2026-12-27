@@ -321,7 +321,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 45 minutes. Recent green runs take 5-25 minutes, and `87ebbdf1` was cancelled at 30 while clippy was still compiling.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
@@ -919,8 +920,19 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install trufflehog
+        # Not `curl | sh`: the pipe hid a 503 from GitHub, the step passed, and the scan then failed with "command not found" (`87ebbdf1`).
+        # The loop also covers the downloads that the installer makes itself.
         run: |
-          curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/690e5c7aff8347c3885096f3962a0633d9129607/scripts/install.sh | sh -s -- -b /usr/local/bin v3.88.23
+          installer="$RUNNER_TEMP/install-trufflehog.sh"
+          for attempt in 1 2 3; do
+            if curl -sSfL --retry 3 -o "$installer" https://raw.githubusercontent.com/trufflesecurity/trufflehog/690e5c7aff8347c3885096f3962a0633d9129607/scripts/install.sh \
+              && sh "$installer" -b /usr/local/bin v3.88.23; then
+              break
+            fi
+            echo "::warning::trufflehog install attempt $attempt failed"
+            sleep $((attempt * 10))
+          done
+          trufflehog --version
       - name: Scan for secrets
         run: |
           trufflehog filesystem . \
@@ -1049,13 +1061,13 @@ jobs:
     env:
       # Registry fetches in test-booted kernels are non-hermetic (network-dependent test outcomes, one git clone per kernel boot) — see #6404 and the PR #6384 CI failure this switch prevents.
       LIBREFANG_REGISTRY_OFFLINE: "1"
-    # 35, not 20: this lane outgrew a 20-minute budget and was being killed at the cap on most runs.
+    # 60 minutes. Recent green runs take up to 34 minutes, and `87ebbdf1` was cancelled at 35 with every test passed, while it saved its cache.
+    # The lane had outgrown a cap before: at 20 minutes it was being killed on most runs.
     # Measured across four consecutive `main` commits — 18.7min pass, 19.7min pass, 20.1min killed, 20.1min killed, 20.3min killed — so it was running at 94-102% of budget and passing or failing by a coin flip, with the outcome unrelated to the diff under test.
     # A timeout-killed job reports as `cancelled`, and `CI Gate` fails on `cancelled` without re-evaluating, so each of those became a red gate that a re-run could not clear — the re-run hits the same wall.
     # That reads as flaky infrastructure, and it was diagnosed as merge-sweep collateral more than once before anyone measured the durations.
-    # The sibling `Test / Ubuntu (shard N/4)` lane already carries 45 minutes for strictly more work, so this lane was under-budgeted relative to its own family rather than newly slow.
     # Keep a real ceiling rather than removing it: the `workflow-timeouts` guard exists because a hung job holds a runner slot for six hours and starves the queue behind it, and on `main` the per-sha concurrency group sets `cancel-in-progress: false`, so nothing but the timeout ends a hung run.
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # ubuntu-latest leaves only ~14 GB free; a full-workspace `cargo nextest run --workspace` debug-compiles every lib+bin target (librefang-desktop's static archive alone is large) and overruns it — the linker dies with "No space left on device".
@@ -1116,7 +1128,8 @@ jobs:
     env:
       # Registry fetches in test-booted kernels are non-hermetic (network-dependent test outcomes, one git clone per kernel boot) — see #6404 and the PR #6384 CI failure this switch prevents.
       LIBREFANG_REGISTRY_OFFLINE: "1"
-    timeout-minutes: 45
+    # 60 minutes. Recent green shards take up to 44 minutes, which left a 45-minute cap no headroom.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -1231,7 +1244,9 @@ jobs:
     env:
       # Registry fetches in test-booted kernels are non-hermetic (network-dependent test outcomes, one git clone per kernel boot) — see #6404 and the PR #6384 CI failure this switch prevents.
       LIBREFANG_REGISTRY_OFFLINE: "1"
-    timeout-minutes: 90
+    # 120 minutes. Green runs on main have taken up to 87 minutes, so a 90-minute cap cancelled slow runners after their tests had passed (`1ea2f6ff`, `9a23221c`).
+    # As on macOS below, `CI Gate` reads that as a red main.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -1288,12 +1303,12 @@ jobs:
     env:
       # Registry fetches in test-booted kernels are non-hermetic (network-dependent test outcomes, one git clone per kernel boot) — see #6404 and the PR #6384 CI failure this switch prevents.
       LIBREFANG_REGISTRY_OFFLINE: "1"
-    # 90 minutes, matching `test-windows`. The lane runs 43-57 minutes in practice, so a 60-minute cap left 3-17 minutes of headroom and a slow runner spends it outright.
+    # The lane used to run 43-57 minutes, so the original 60-minute cap left 3-17 minutes of headroom and a slow runner spends it outright.
     # `f7130c1` stopped at 60:28, `efa84ea` at 60:41 and `2b871dd` at 60:23 — three of the last ten pushes to main, every other lane green in each.
     # GitHub reports a timeout as `cancelled`, and `CI Gate` fails on `cancelled` without re-evaluating, so each one files a `[main red]` issue against a tree that is fine and no re-run of the merged commit can clear it.
-    # 120 minutes covers a cold cache. When the repo's Actions cache is over its 10 GB limit the `test-macos` cache gets evicted, and a cold run compiles from scratch for about 35 minutes and then needs 84-91 minutes in all (`15e8708ae` was cancelled twice, both times with all 14645 tests passed).
+    # 150 minutes covers a cold cache: green runs now take 72-115 minutes, and `50dc6563` was cancelled at 120. When the repo's Actions cache is over its 10 GB limit the `test-macos` cache gets evicted, and a cold run compiles from scratch for about 35 minutes and then needs 84-91 minutes in all (`15e8708ae` was cancelled twice, both times with all 14645 tests passed).
     # A cold run that times out cannot recover on its own: rust-cache saves only in its post step, which a cancelled job skips, so every later run starts cold too.
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
