@@ -1231,8 +1231,8 @@ jobs:
     env:
       # Registry fetches in test-booted kernels are non-hermetic (network-dependent test outcomes, one git clone per kernel boot) — see #6404 and the PR #6384 CI failure this switch prevents.
       LIBREFANG_REGISTRY_OFFLINE: "1"
-    # 120 minutes. Green runs on main have taken up to 87 minutes, so a 90-minute cap cancelled a slow runner during its last step (`1ea2f6ff`, `9a23221c`).
-    # As on macOS below, `CI Gate` reads that as a red main although every finished test passed.
+    # 120 minutes. Green runs on main have taken up to 87 minutes, so a 90-minute cap cancelled slow runners after their tests had passed (`1ea2f6ff`, `9a23221c`).
+    # As on macOS below, `CI Gate` reads that as a red main.
     timeout-minutes: 120
     strategy:
       fail-fast: false
