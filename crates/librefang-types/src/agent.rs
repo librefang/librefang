@@ -918,6 +918,7 @@ impl ToolProfile {
                 "channel_members",
                 "memory_store",
                 "memory_list",
+                "memory_delete",
                 "memory_recall",
             ],
             Self::Automation => vec![
@@ -934,6 +935,7 @@ impl ToolProfile {
                 "channel_members",
                 "memory_store",
                 "memory_list",
+                "memory_delete",
                 "memory_recall",
             ],
             Self::Full | Self::Custom => vec!["*"],
@@ -2950,7 +2952,9 @@ mod tests {
         assert!(tools.contains(&"channel_dm".to_string()));
         // The roster read ships with the send (#7086).
         assert!(tools.contains(&"channel_members".to_string()));
-        assert_eq!(tools.len(), 8);
+        // An agent that may store a key may remove it again (#8910).
+        assert!(tools.contains(&"memory_delete".to_string()));
+        assert_eq!(tools.len(), 9);
     }
 
     #[test]
@@ -2959,7 +2963,9 @@ mod tests {
         assert!(tools.contains(&"channel_send".to_string()));
         assert!(tools.contains(&"channel_dm".to_string()));
         assert!(tools.contains(&"channel_members".to_string()));
-        assert_eq!(tools.len(), 14);
+        // An agent that may store a key may remove it again (#8910).
+        assert!(tools.contains(&"memory_delete".to_string()));
+        assert_eq!(tools.len(), 15);
     }
 
     #[test]

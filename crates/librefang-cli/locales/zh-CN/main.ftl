@@ -1232,6 +1232,7 @@ tui-agents-tool-file-list-desc = 列出目录内容
 tui-agents-tool-memory-store-desc = 在 Agent 内存中存储数据
 tui-agents-tool-memory-recall-desc = 从内存中恢复数据
 tui-agents-tool-memory-list-desc = 列出所有存储的内存键
+tui-agents-tool-memory-delete-desc = 删除一个已存储的内存键
 tui-agents-tool-web-fetch-desc = 获取网页
 tui-agents-tool-shell-exec-desc = 执行 Shell 命令
 tui-agents-tool-agent-send-desc = 向其他 Agent 发送消息

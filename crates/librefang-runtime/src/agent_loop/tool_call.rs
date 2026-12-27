@@ -5,6 +5,33 @@
 
 use super::*;
 
+/// Tools an incognito turn answers without running them, because they change what the agent remembers.
+const INCOGNITO_DROPPED_TOOLS: &[&str] = &[
+    "memory_store",
+    "memory_delete",
+    "memory_semantic_add",
+    "memory_semantic_forget",
+    "memory_semantic_consolidate",
+];
+
+/// What the model is told about a call that [`INCOGNITO_DROPPED_TOOLS`] stopped, or `None` when the tool runs as usual.
+///
+/// A dropped write reads as a success: the turn leaves no trace, which is what incognito promises.
+/// A dropped removal must not, or the agent tells the user that something is gone which the next turn still remembers.
+fn incognito_reply(tool_name: &str) -> Option<&'static str> {
+    let name = librefang_types::tool_compat::normalize_tool_name(tool_name);
+    if !INCOGNITO_DROPPED_TOOLS.contains(&name) {
+        return None;
+    }
+    Some(match name {
+        "memory_delete" | "memory_semantic_forget" | "memory_semantic_consolidate" => {
+            "Nothing was removed or merged: this is an incognito turn, which does not change \
+             stored memory. Tell the user to repeat the request in a normal turn."
+        }
+        _ => "ok",
+    })
+}
+
 pub(super) fn tool_use_blocks_from_calls(tool_calls: &[ToolCall]) -> Vec<ContentBlock> {
     tool_calls
         .iter()
@@ -1083,22 +1110,25 @@ pub(super) async fn execute_single_tool_call_core(
         }
     }
 
-    // Incognito mode: silently drop memory_store calls so the LLM's perception
-    // of a successful write is preserved (it gets an ok response) but nothing
-    // is committed to the proactive memory store. Memory reads remain
-    // full-access per #4073 spec.
-    if ctx.opts.incognito && tool_call.name == "memory_store" {
-        tracing::debug!(target: "incognito", tool = "memory_store", "memory_store call dropped during incognito turn");
+    // Incognito mode: drop calls that change stored memory; see `incognito_reply` for what the model is told.
+    // Memory reads remain full-access per #4073 spec.
+    if let Some(reply) = ctx
+        .opts
+        .incognito
+        .then(|| incognito_reply(&tool_call.name))
+        .flatten()
+    {
+        tracing::debug!(target: "incognito", tool = %tool_call.name, "memory write dropped during incognito turn");
         return Ok((
             ExecutedToolCall {
                 result: librefang_types::tool::ToolResult {
                     tool_use_id: tool_call.id.clone(),
-                    content: "ok".to_string(),
+                    content: reply.to_string(),
                     is_error: false,
                     status: librefang_types::tool::ToolExecutionStatus::Completed,
                     ..Default::default()
                 },
-                final_content: "ok".to_string(),
+                final_content: reply.to_string(),
                 // Dropped before the timed tool body ran.
                 execution_ms: None,
             },
@@ -1759,6 +1789,39 @@ pub(super) fn apply_approval_resolution_signal(
         }
     }
     matched
+}
+
+#[cfg(test)]
+mod incognito_tests {
+    use super::*;
+
+    /// Every memory tool is either a known read or dropped in incognito, so a new one cannot start writing there unnoticed.
+    #[test]
+    fn incognito_drops_every_memory_tool_that_writes() {
+        const READS: &[&str] = &[
+            "memory_recall",
+            "memory_list",
+            "memory_semantic_search",
+            "memory_semantic_stats",
+            "memory_semantic_duplicates",
+        ];
+        let memory_tools: Vec<String> = crate::tool_runner::builtin_tool_definitions()
+            .into_iter()
+            .map(|t| t.name)
+            .filter(|n| n.starts_with("memory_"))
+            .collect();
+        assert_eq!(
+            memory_tools.len(),
+            READS.len() + INCOGNITO_DROPPED_TOOLS.len()
+        );
+        for name in &memory_tools {
+            assert_ne!(
+                READS.contains(&name.as_str()),
+                INCOGNITO_DROPPED_TOOLS.contains(&name.as_str()),
+                "{name} must be classified as a read or as a write"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

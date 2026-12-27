@@ -56,13 +56,14 @@ Lazy loading 在 manifest 用 `lazy_tools = true` 按 agent 开启。关掉则�
 
 一共有**两套记忆存储**、两套工具族,名字相近,值得仔细区分。
 
-`memory_store` / `memory_recall` / `memory_list` 是**键值存储**。`memory_recall` 只接受精确的 key,不做任何匹配 —— 它不是搜索。
+`memory_store` / `memory_recall` / `memory_list` / `memory_delete` 是**键值存储**。`memory_recall` 只接受精确的 key,不做任何匹配 —— 它不是搜索。
 
 | 工具 | 参数 | 用途 |
 |---|---|---|
 | `memory_store` | `key`、`value` | 以精确 key 持久化一个值,只能用同一个 key 取回。 |
 | `memory_recall` | `key` | 按精确 key 查一个值。key 不是逐字符相同就返回“未找到”。 |
 | `memory_list` | 可选 `limit`、`offset` | 枚举键值存储里的 key 名(不含值)。 |
+| `memory_delete` | `key` | 删除一个 key 及其值。key 不存在时会如实说明。配置了按用户的记忆访问控制时,除写权限外还需要 `delete_allowed`。 |
 
 `memory_semantic_*` 是**语义存储** —— 也就是自动召回机制每轮之前读取的那套向量存储。有了这些工具,agent 才能主动查询它,而不是只能被动接收注入的内容。
 

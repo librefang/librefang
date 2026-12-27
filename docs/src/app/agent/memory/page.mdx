@@ -180,7 +180,7 @@ Semantic memory is not only something an agent is *given* — it is something an
 The `memory_semantic_*` tools reach the embedding-backed `memories` table, which is the store the agent loop already recalls from automatically before each turn.
 
 <Note>
-The three `memory_store` / `memory_recall` / `memory_list` tools are a **separate**, exact-key key/value store.
+The `memory_store` / `memory_recall` / `memory_list` / `memory_delete` tools are a **separate**, exact-key key/value store.
 `memory_recall` matches a key character for character; it does no fuzzy, semantic, or substring matching.
 Reaching for it to "search memory" returns a key miss, not an empty result.
 </Note>

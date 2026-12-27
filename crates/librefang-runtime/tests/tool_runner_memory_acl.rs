@@ -31,6 +31,8 @@ struct AclKernel {
     recall_calls: CallLog,
     /// `peer_id` of every substrate list that actually ran.
     list_calls: CallLog,
+    /// `peer_id` of every substrate delete that actually ran.
+    delete_calls: CallLog,
     /// Number of wiki writes / reads that reached the vault.
     wiki_write_calls: Arc<Mutex<usize>>,
     wiki_read_calls: Arc<Mutex<usize>>,
@@ -47,6 +49,7 @@ struct AclProbes {
     store: CallLog,
     recall: CallLog,
     list: CallLog,
+    delete: CallLog,
     wiki_write: Arc<Mutex<usize>>,
     wiki_read: Arc<Mutex<usize>>,
     wiki_write_provenance: Arc<Mutex<Vec<serde_json::Value>>>,
@@ -57,6 +60,7 @@ impl AclKernel {
         let store: CallLog = Arc::new(Mutex::new(Vec::new()));
         let recall: CallLog = Arc::new(Mutex::new(Vec::new()));
         let list: CallLog = Arc::new(Mutex::new(Vec::new()));
+        let delete: CallLog = Arc::new(Mutex::new(Vec::new()));
         let wiki_write = Arc::new(Mutex::new(0usize));
         let wiki_read = Arc::new(Mutex::new(0usize));
         let wiki_write_provenance = Arc::new(Mutex::new(Vec::new()));
@@ -64,6 +68,7 @@ impl AclKernel {
             store_calls: Arc::clone(&store),
             recall_calls: Arc::clone(&recall),
             list_calls: Arc::clone(&list),
+            delete_calls: Arc::clone(&delete),
             wiki_write_calls: Arc::clone(&wiki_write),
             wiki_read_calls: Arc::clone(&wiki_read),
             wiki_write_provenance: Arc::clone(&wiki_write_provenance),
@@ -75,6 +80,7 @@ impl AclKernel {
                 store,
                 recall,
                 list,
+                delete,
                 wiki_write,
                 wiki_read,
                 wiki_write_provenance,
@@ -146,6 +152,18 @@ impl MemoryAccess for AclKernel {
             .unwrap()
             .push(peer_id.map(|s| s.to_string()));
         Ok(vec!["leaked-key".to_string()])
+    }
+    fn memory_delete(
+        &self,
+        _key: &str,
+        _agent_id: Option<&str>,
+        peer_id: Option<&str>,
+    ) -> Result<bool, librefang_kernel_handle::KernelOpError> {
+        self.delete_calls
+            .lock()
+            .unwrap()
+            .push(peer_id.map(|s| s.to_string()));
+        Ok(true)
     }
     fn memory_acl_for_sender(
         &self,
@@ -657,4 +675,72 @@ async fn wiki_write_provenance_separates_channel_and_sender() {
         prov.get("at").and_then(|v| v.as_str()).is_some(),
         "provenance must carry an `at` timestamp, got provenance = {prov}"
     );
+}
+
+// ── memory_delete (#8910) ────────────────────────────────────────────────
+
+/// Write access alone does not permit deletion: `delete_allowed` is a separate grant.
+#[tokio::test]
+async fn memory_delete_needs_the_delete_grant_and_does_not_land_without_it() {
+    for acl in [viewer_acl(), user_acl()] {
+        let (kernel, probes) = AclKernel::new(Some(acl));
+        let kernel: Arc<dyn KernelHandle> = Arc::new(kernel);
+        let ctx = make_ctx(&kernel, Some("alice"), Some("telegram"));
+
+        let result = execute_tool_raw("t1", "memory_delete", &json!({"key": "k1"}), &ctx).await;
+
+        assert_eq!(
+            result.status,
+            ToolExecutionStatus::Denied,
+            "{}",
+            result.content
+        );
+        assert!(
+            probes.delete.lock().unwrap().is_empty(),
+            "denied memory_delete must never reach the substrate"
+        );
+    }
+}
+
+#[tokio::test]
+async fn memory_delete_lands_in_the_senders_scope_when_granted() {
+    let acl = UserMemoryAccess {
+        delete_allowed: true,
+        ..user_acl()
+    };
+    let (kernel, probes) = AclKernel::new(Some(acl));
+    let kernel: Arc<dyn KernelHandle> = Arc::new(kernel);
+    let ctx = make_ctx(&kernel, Some("alice"), Some("telegram"));
+
+    let result = execute_tool_raw("t1", "memory_delete", &json!({"key": "k1"}), &ctx).await;
+
+    assert!(!result.is_error, "{}", result.content);
+    assert_eq!(
+        probes.delete.lock().unwrap().as_slice(),
+        &[Some("alice".to_string())]
+    );
+    // This stub's recall always finds a value, as the legacy shared fallback can, and the result must not hide that.
+    assert!(
+        result.content.contains("shared legacy store"),
+        "{}",
+        result.content
+    );
+}
+
+/// `memory_delete` used to be an alias of `memory_semantic_forget`, so a call in the old shape needs the way out named.
+#[tokio::test]
+async fn memory_delete_with_a_memory_id_points_at_the_semantic_tool() {
+    let (kernel, probes) = AclKernel::new(None);
+    let kernel: Arc<dyn KernelHandle> = Arc::new(kernel);
+    let ctx = make_ctx(&kernel, None, None);
+
+    let result = execute_tool_raw("t1", "memory_delete", &json!({"memory_id": "x"}), &ctx).await;
+
+    assert!(result.is_error);
+    assert!(
+        result.content.contains("memory_semantic_forget"),
+        "{}",
+        result.content
+    );
+    assert!(probes.delete.lock().unwrap().is_empty());
 }
