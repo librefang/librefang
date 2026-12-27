@@ -81,7 +81,7 @@ use self::media::{
     tool_speech_to_text, tool_text_to_speech, tool_video_generate, tool_video_status,
 };
 use self::memory::{
-    tool_memory_list, tool_memory_recall, tool_memory_semantic_add,
+    tool_memory_delete, tool_memory_list, tool_memory_recall, tool_memory_semantic_add,
     tool_memory_semantic_consolidate, tool_memory_semantic_duplicates, tool_memory_semantic_forget,
     tool_memory_semantic_search, tool_memory_semantic_stats, tool_memory_store,
 };
@@ -216,6 +216,7 @@ pub(super) fn caller_agent_id_missing(tool: &'static str) -> ToolError {
 pub(super) enum MemoryAclOp {
     Read,
     Write,
+    Delete,
 }
 
 /// Enforce the per-user `UserMemoryAccess` ACL at the tool dispatch boundary
@@ -260,6 +261,7 @@ pub(super) fn enforce_memory_acl(
     let gate = match op {
         MemoryAclOp::Read => guard.check_read(namespace),
         MemoryAclOp::Write => guard.check_write(namespace),
+        MemoryAclOp::Delete => guard.check_delete(namespace),
     };
     match gate {
         librefang_memory::namespace_acl::NamespaceGate::Allow => Ok(()),

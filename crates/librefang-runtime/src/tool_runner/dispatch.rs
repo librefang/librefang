@@ -572,6 +572,13 @@ async fn dispatch_tool_call(
             *sender_id,
             *channel,
         )),
+        "memory_delete" => Some(tool_memory_delete(
+            input,
+            *kernel,
+            *caller_agent_id,
+            *sender_id,
+            *channel,
+        )),
         // #7808: semantic (vector) memory. Dispatched here with the KV tools
         // because they share the same soft-`Denied` contract — a per-user ACL
         // refusal on the `proactive` namespace must not count toward the

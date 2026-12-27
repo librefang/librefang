@@ -5,6 +5,15 @@
 
 use super::*;
 
+/// Tools an incognito turn answers with "ok" without running them, because they change what the agent remembers.
+const INCOGNITO_DROPPED_TOOLS: &[&str] = &[
+    "memory_store",
+    "memory_delete",
+    "memory_semantic_add",
+    "memory_semantic_forget",
+    "memory_semantic_consolidate",
+];
+
 pub(super) fn tool_use_blocks_from_calls(tool_calls: &[ToolCall]) -> Vec<ContentBlock> {
     tool_calls
         .iter()
@@ -1083,12 +1092,16 @@ pub(super) async fn execute_single_tool_call_core(
         }
     }
 
-    // Incognito mode: silently drop memory_store calls so the LLM's perception
+    // Incognito mode: silently drop calls that write to memory so the LLM's perception
     // of a successful write is preserved (it gets an ok response) but nothing
     // is committed to the proactive memory store. Memory reads remain
     // full-access per #4073 spec.
-    if ctx.opts.incognito && tool_call.name == "memory_store" {
-        tracing::debug!(target: "incognito", tool = "memory_store", "memory_store call dropped during incognito turn");
+    if ctx.opts.incognito
+        && INCOGNITO_DROPPED_TOOLS.contains(&librefang_types::tool_compat::normalize_tool_name(
+            &tool_call.name,
+        ))
+    {
+        tracing::debug!(target: "incognito", tool = %tool_call.name, "memory write dropped during incognito turn");
         return Ok((
             ExecutedToolCall {
                 result: librefang_types::tool::ToolResult {
@@ -1759,6 +1772,39 @@ pub(super) fn apply_approval_resolution_signal(
         }
     }
     matched
+}
+
+#[cfg(test)]
+mod incognito_tests {
+    use super::*;
+
+    /// Every memory tool is either a known read or dropped in incognito, so a new one cannot start writing there unnoticed.
+    #[test]
+    fn incognito_drops_every_memory_tool_that_writes() {
+        const READS: &[&str] = &[
+            "memory_recall",
+            "memory_list",
+            "memory_semantic_search",
+            "memory_semantic_stats",
+            "memory_semantic_duplicates",
+        ];
+        let memory_tools: Vec<String> = crate::tool_runner::builtin_tool_definitions()
+            .into_iter()
+            .map(|t| t.name)
+            .filter(|n| n.starts_with("memory_"))
+            .collect();
+        assert_eq!(
+            memory_tools.len(),
+            READS.len() + INCOGNITO_DROPPED_TOOLS.len()
+        );
+        for name in &memory_tools {
+            assert_ne!(
+                READS.contains(&name.as_str()),
+                INCOGNITO_DROPPED_TOOLS.contains(&name.as_str()),
+                "{name} must be classified as a read or as a write"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

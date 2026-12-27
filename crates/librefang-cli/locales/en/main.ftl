@@ -2186,6 +2186,7 @@ tui-agents-tool-file-list-desc = List directory contents
 tui-agents-tool-memory-store-desc = Store data in agent memory
 tui-agents-tool-memory-recall-desc = Recall data from memory
 tui-agents-tool-memory-list-desc = List all stored memory keys
+tui-agents-tool-memory-delete-desc = Delete one stored memory key
 tui-agents-tool-web-fetch-desc = Fetch web pages
 tui-agents-tool-shell-exec-desc = Execute shell commands
 tui-agents-tool-agent-send-desc = Send messages to other agents

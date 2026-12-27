@@ -188,13 +188,19 @@ impl StructuredStore {
 
     /// Delete a value from the key-value store.
     pub fn delete(&self, agent_id: AgentId, key: &str) -> LibreFangResult<()> {
+        self.delete_returning_existed(agent_id, key).map(|_| ())
+    }
+
+    /// Delete a value and report whether there was one, from the same statement that removes it.
+    pub fn delete_returning_existed(&self, agent_id: AgentId, key: &str) -> LibreFangResult<bool> {
         let conn = self.pool.get().map_err(LibreFangError::memory)?;
-        conn.execute(
-            "DELETE FROM kv_store WHERE agent_id = ?1 AND key = ?2",
-            rusqlite::params![agent_id.0.to_string(), key],
-        )
-        .map_err(LibreFangError::memory)?;
-        Ok(())
+        let removed = conn
+            .execute(
+                "DELETE FROM kv_store WHERE agent_id = ?1 AND key = ?2",
+                rusqlite::params![agent_id.0.to_string(), key],
+            )
+            .map_err(LibreFangError::memory)?;
+        Ok(removed > 0)
     }
 
     /// Get wrapper guarded by a [`MemoryNamespaceGuard`]. The namespace

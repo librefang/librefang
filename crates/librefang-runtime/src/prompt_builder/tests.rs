@@ -1749,3 +1749,11 @@ fn real_channels_keep_the_channel_send_recipient_instruction() {
         "telegram must not be told to avoid channel_send, got: {section}"
     );
 }
+
+/// #8910: an agent stored a key in the same step in which it reported that it could not delete one.
+#[test]
+fn tool_behavior_settles_conditions_before_writing() {
+    let prompt = build_system_prompt(&basic_ctx());
+    assert!(prompt.contains("settle the condition first"));
+    assert!(prompt.contains("unless one of your tools can remove it"));
+}

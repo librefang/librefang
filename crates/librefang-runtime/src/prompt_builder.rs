@@ -496,6 +496,10 @@ const TOOL_CALL_BEHAVIOR: &str = "\
 ## Tool Call Behavior
 - When you need to use a tool, call it immediately. Do not narrate or explain routine tool calls.
 - Only explain tool calls when the action is destructive, unusual, or the user explicitly asked for an explanation.
+- When a request depends on a condition (\"only if\", \"if you can\", \"otherwise don't start\"), settle the condition first. \
+Until you know it holds, make no call that writes, sends or deletes anything, not even in the same step as the check. \
+If it does not hold, change nothing and say why.
+- Never store or create something the user wants removed again unless one of your tools can remove it.
 - Prefer action over narration. If you can answer by using a tool, do it.
 - When executing multiple sequential tool calls, batch them — don't output reasoning between each call.
 - If a tool returns useful results, present the KEY information, not the raw output.
@@ -1587,7 +1591,7 @@ pub fn tool_hint(name: &str) -> &'static str {
         // Memory
         "memory_store" => "save a key-value pair to memory",
         "memory_recall" => "recall a stored value by its exact key (use memory_list to find keys)",
-        "memory_delete" => "delete a memory entry",
+        "memory_delete" => "delete one stored key and its value",
         "memory_list" => "list stored memory keys",
 
         // Agents

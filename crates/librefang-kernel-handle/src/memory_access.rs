@@ -50,6 +50,22 @@ pub trait MemoryAccess: Send + Sync {
         peer_id: Option<&str>,
     ) -> Result<Vec<String>, KernelOpError>;
 
+    /// Delete a value from the agent's memory, and report whether there was one.
+    ///
+    /// The scope is the one [`Self::memory_store`] writes to under the same `agent_id` and `peer_id`.
+    /// It does not follow `memory_recall`'s fallback to the shared pre-#5070 namespace, because a row there can belong to another agent.
+    ///
+    /// The default impl reports `Unavailable` so every existing stub and embedder keeps compiling.
+    fn memory_delete(
+        &self,
+        key: &str,
+        agent_id: Option<&str>,
+        peer_id: Option<&str>,
+    ) -> Result<bool, KernelOpError> {
+        let _ = (key, agent_id, peer_id);
+        Err(KernelOpError::unavailable("memory_delete"))
+    }
+
     /// Keys that [`Self::memory_recall`] could have returned for a key starting with `prefix`, in byte order, at most `limit` of them.
     ///
     /// Exists so a miss can say what *is* stored near the key the caller asked for instead of only that the key is absent (#8625).

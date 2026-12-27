@@ -34,6 +34,7 @@ pub(crate) mod tool_name {
     pub const MEMORY_STORE: &str = "memory_store";
     pub const MEMORY_RECALL: &str = "memory_recall";
     pub const MEMORY_LIST: &str = "memory_list";
+    pub const MEMORY_DELETE: &str = "memory_delete";
     pub const MEMORY_SEMANTIC_SEARCH: &str = "memory_semantic_search";
     pub const MEMORY_SEMANTIC_ADD: &str = "memory_semantic_add";
     pub const MEMORY_SEMANTIC_FORGET: &str = "memory_semantic_forget";
@@ -141,6 +142,8 @@ pub const ALWAYS_NATIVE_TOOLS: &[&str] = &[
     tool_name::MEMORY_STORE,
     tool_name::MEMORY_RECALL,
     tool_name::MEMORY_LIST,
+    // #8910: an agent that sees `memory_store` but not this one tells the user that a key cannot be removed.
+    tool_name::MEMORY_DELETE,
     // #7808: the semantic store is the one an agent is most likely to need and
     // least likely to find. `memory_recall` sits in this list looking
     // authoritative while only ever doing an exact-key KV lookup, so a model in
@@ -496,6 +499,17 @@ use instead of web_fetch + file_write (which round-trips the entire body through
                         "limit": { "type": "integer", "description": "Max keys to return (default 100)" },
                         "offset": { "type": "integer", "description": "Number of keys to skip" }
                     },
+                }),
+            },
+            ToolDefinition {
+                name: tool_name::MEMORY_DELETE.to_string(),
+                description: "Delete one key and its value from the agent's key/value store. The key must match exactly, and the value cannot be recovered afterwards. Reports when the key does not exist. Does not touch semantic memory — use memory_semantic_forget for that store.".to_string(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string", "description": "The exact storage key to delete (as previously passed to memory_store)" }
+                    },
+                    "required": ["key"]
                 }),
             },
             ToolDefinition {
