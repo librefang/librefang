@@ -1075,6 +1075,8 @@ impl ModelCatalog {
             .iter()
             .find(|m| m.provider == provider)
             .map(|m| m.id.clone())
+            // The registry has no provider file for TrustedRouter, so a fresh install has no entry to pick from.
+            .or_else(|| (provider == "trustedrouter").then(|| "trustedrouter/auto".to_string()))
     }
 
     /// Return a model that may be selected without explicit user consent.
