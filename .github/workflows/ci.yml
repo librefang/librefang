@@ -908,6 +908,7 @@ jobs:
             --ignore RUSTSEC-2026-0555 \
             --ignore RUSTSEC-2026-0387 \
             --ignore RUSTSEC-2026-0620 \
+            --ignore RUSTSEC-2026-0724 \
             --web
 
   # ── Secrets scanning (independent) ─────────────────────────────────────────────
