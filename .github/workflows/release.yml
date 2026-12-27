@@ -2293,12 +2293,30 @@ jobs:
           echo "aab=$AAB" >> "$GITHUB_OUTPUT"
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
 
+      # The generated Gradle project has no signing config, so the APK above is unsigned and no device would install it (#8916).
+      - name: Sign the APK
+        id: sign
+        if: steps.keystore.outputs.signed == 'true' && steps.art.outputs.apk != ''
+        env:
+          UNSIGNED_APK: ${{ steps.art.outputs.apk }}
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export ANDROID_BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/34.0.0"
+          SIGNED="$RUNNER_TEMP/librefang-android-arm64.apk"
+          scripts/sign-android-apk.sh "$UNSIGNED_APK" "$SIGNED"
+          echo "apk=$SIGNED" >> "$GITHUB_OUTPUT"
+
+      # Takes the APK from the signing step only, so an unsigned one can never be published again.
       - name: Upload to GitHub Release
-        if: always() && (steps.art.outputs.aab != '' || steps.art.outputs.apk != '')
+        if: always() && (steps.art.outputs.aab != '' || steps.sign.outputs.apk != '')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AAB_PATH: ${{ steps.art.outputs.aab }}
-          APK_PATH: ${{ steps.art.outputs.apk }}
+          APK_PATH: ${{ steps.sign.outputs.apk }}
         run: |
           set -euo pipefail
           TAG="$RELEASE_TAG"
