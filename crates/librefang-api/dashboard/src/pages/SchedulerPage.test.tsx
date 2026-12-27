@@ -231,6 +231,22 @@ describe("SchedulerPage", () => {
     expect(screen.getByText(/Fired:\s*3/)).toBeInTheDocument();
   });
 
+  it.each([
+    ["*/15 * * * *", "Every 15 min"],
+    ["5 9 * * *", "9:05"],
+    ["0 9 * * 1-5", "Weekdays 9:00"],
+    // No wording covers these, so the hint repeats the expression.
+    ["0 9 1 1 *", "0 9 1 1 *"],
+    ["*/15 * * * 1-5", "*/15 * * * 1-5"],
+    ["0 9 * * 3", "0 9 * * 3"],
+  ])("describes %s in the schedule row as %s", (cron, hint) => {
+    useSchedulesMock.mockReturnValue(makeQuery([{ ...SCHEDULE, cron }]));
+
+    renderPage();
+
+    expect(screen.getAllByText(cron)[0].nextElementSibling).toHaveTextContent(hint);
+  });
+
   it("toggles a schedule's enabled flag via useUpdateSchedule", () => {
     const mutate = vi.fn();
     useUpdateScheduleMock.mockReturnValue(makeMutation({ mutate }));
