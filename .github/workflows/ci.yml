@@ -919,8 +919,19 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install trufflehog
+        # Not `curl | sh`: the pipe hid a 503 from GitHub, the step passed, and the scan then failed with "command not found" (`87ebbdf1`).
+        # The loop also covers the downloads that the installer makes itself.
         run: |
-          curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/690e5c7aff8347c3885096f3962a0633d9129607/scripts/install.sh | sh -s -- -b /usr/local/bin v3.88.23
+          installer="$RUNNER_TEMP/install-trufflehog.sh"
+          for attempt in 1 2 3; do
+            if curl -sSfL --retry 3 -o "$installer" https://raw.githubusercontent.com/trufflesecurity/trufflehog/690e5c7aff8347c3885096f3962a0633d9129607/scripts/install.sh \
+              && sh "$installer" -b /usr/local/bin v3.88.23; then
+              break
+            fi
+            echo "::warning::trufflehog install attempt $attempt failed"
+            sleep $((attempt * 10))
+          done
+          trufflehog --version
       - name: Scan for secrets
         run: |
           trufflehog filesystem . \
