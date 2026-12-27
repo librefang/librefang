@@ -13,7 +13,7 @@ export class ApiError extends Error {
   static async fromResponse(response: Response): Promise<ApiError> {
     let message = response.statusText;
     let code = `HTTP_${response.status}`;
-    let text = "";
+    let text: string;
 
     try {
       text = await response.text();

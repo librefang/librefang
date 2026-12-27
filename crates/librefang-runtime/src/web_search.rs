@@ -395,6 +395,7 @@ impl WebSearchEngine {
             .client
             .post("https://api.perplexity.ai/chat/completions")
             .header("Authorization", format!("Bearer {}", api_key.as_str()))
+            .header("X-Pplx-Integration", "librefang")
             .json(&body)
             .send()
             .await

@@ -73,6 +73,61 @@ pub(super) fn tool_memory_store(
     Ok(format!("Stored value under key '{key}'."))
 }
 
+/// Delete one key from the caller's own key/value scope (#8910).
+///
+/// Reports a miss as a normal result, so that a model cannot tell the user it removed something that was never there.
+pub(super) fn tool_memory_delete(
+    input: &serde_json::Value,
+    kernel: Option<&Arc<dyn KernelHandle>>,
+    caller_agent_id: Option<&str>,
+    peer_id: Option<&str>,
+    channel: Option<&str>,
+) -> Result<String, ToolError> {
+    let kh = require_kernel_typed(kernel)?;
+    let Some(key) = input["key"].as_str() else {
+        // `memory_delete` was an alias of `memory_semantic_forget` before the key/value store had a delete of its own.
+        if input.get("memory_id").is_some() {
+            return Err(ToolError::InvalidParameter {
+                name: "memory_id",
+                reason: "memory_delete removes a key from the key/value store; use memory_semantic_forget to retract a semantic memory by id".to_string(),
+            });
+        }
+        return Err(ToolError::MissingParameter("key"));
+    };
+    validate_key(key).map_err(|reason| ToolError::InvalidParameter {
+        name: "key",
+        reason,
+    })?;
+    enforce_memory_acl(
+        kernel,
+        peer_id,
+        channel,
+        MemoryAclOp::Delete,
+        &kv_acl_namespace(peer_id),
+    )
+    .map_err(ToolError::PermissionDenied)?;
+    let deleted = kh
+        .memory_delete(key, caller_agent_id, peer_id)
+        .map_err(ToolError::upstream)?;
+    // `memory_recall` falls back to the shared namespace that predates per-agent isolation (#5070).
+    // That row can belong to any agent, so it is not deleted here, but "deleted" alone would be untrue while recall still returns a value.
+    let still_readable = matches!(kh.memory_recall(key, caller_agent_id, peer_id), Ok(Some(_)));
+    Ok(match (deleted, still_readable) {
+        (true, false) => format!("Deleted key '{key}'."),
+        (false, false) => {
+            format!("No value is stored under key '{key}' — nothing was deleted.")
+        }
+        (true, true) => format!(
+            "Deleted key '{key}' from this agent's store, but memory_recall still finds an older \
+             value for it in the shared legacy store, which this tool cannot delete from."
+        ),
+        (false, true) => format!(
+            "Nothing was deleted: key '{key}' exists only in the shared legacy store, which this \
+             tool cannot delete from."
+        ),
+    })
+}
+
 /// Keys a recall miss may name, at most.
 ///
 /// Small on purpose: the hint competes with the model's own belief that the key exists, and a long list reads as a directory to scan rather than as a nudge toward the name it should have used.
@@ -244,7 +299,7 @@ pub(super) fn tool_memory_list(
 // Semantic memory tools (#7808)
 // ============================================================================
 //
-// The three tools above are exact-key KV against `kv_store`. The four below are
+// The tools above are exact-key KV against `kv_store`. The ones below are
 // the embedding-backed `memories` table — the substrate the agent loop already
 // injects recalls from, which until now had no agent-callable surface at all.
 //

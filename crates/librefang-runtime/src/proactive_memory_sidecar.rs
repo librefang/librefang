@@ -57,6 +57,9 @@ struct SidecarExtraction {
     has_content: bool,
     #[serde(default)]
     trigger: String,
+    /// The user asked that nothing be saved from this turn (#8913).
+    #[serde(default)]
+    save_declined: bool,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +114,7 @@ impl SidecarMemoryExtractor {
             has_content: false,
             trigger: String::new(),
             conflicts: Vec::new(),
+            memory_declined: false,
         }
     }
 }
@@ -148,6 +152,7 @@ impl MemoryExtractor for SidecarMemoryExtractor {
                     has_content,
                     trigger: ext.trigger,
                     conflicts: Vec::new(),
+                    memory_declined: ext.save_declined,
                 })
             }
             Err(e) => {

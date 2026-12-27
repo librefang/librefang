@@ -43,24 +43,16 @@ which is the same idempotent path the monolithic jobs use on rerun.
 
 ## Authentication deltas in the split files
 
-The split workflows are wired for **OIDC-based publishing** wherever
-possible, instead of the long-lived PATs the monolithic file uses:
+The split workflows are wired for **OIDC-based publishing** wherever possible:
 
-- **npm** (`release-npm-binaries`): uses `permissions: id-token: write`
-  + `npm publish --provenance`. The maintainer must configure the npm
-  trusted-publisher relationship for each package on
-  https://www.npmjs.com/package/<pkg>/access *before* any cutover that
-  flips traffic from `release.yml` (NPM_TOKEN) to a split workflow.
-  Until then, only the monolithic NPM_TOKEN path publishes real
-  releases.
+- **npm**: OIDC trusted publishing in both monolithic and split; no `NPM_TOKEN` is used.
+  The trusted publisher of each `@librefang/*` package names `release.yml` with no environment.
+  `release-npm-binaries.yml` runs under a different filename and the `release-npm` environment, so it cannot publish until a matching trusted publisher is configured.
 - **PyPI** (`release-cli` CLI wheels): already OIDC in both monolithic
   and split. The SDK Python publish path stays in `release.yml` only.
 - **crates.io**: still uses `CARGO_REGISTRY_TOKEN` in `release.yml`.
   crates.io has no OIDC trusted-publisher path yet; this stays a PAT
   until upstream supports it.
-
-`release.yml` itself is not modified by this PR — its existing NPM_TOKEN
-path stays in place and is the actual publish path until cutover.
 
 ## GitHub environments referenced
 
@@ -84,11 +76,8 @@ relying on these workflows for real releases. Recommended settings:
 
 - [ ] Configure each environment listed above with required reviewers
       and wait timer via the repo Settings → Environments page.
-- [ ] Configure npm trusted-publisher for `@librefang/sdk`,
-      `@librefang/cli`, and the per-arch binary packages emitted by
-      `cargo xtask publish-npm-binaries`. Workflow filename is the
-      split file; environment name is `release-npm`.
-- [x] The split workflow passes `--provenance` to `cargo xtask publish-npm-binaries`, which propagates it to every underlying `npm publish` call. The unified PAT path omits the opt-in flag and remains unchanged.
+- [ ] Before using `release-npm-binaries.yml`, configure an npm trusted publisher for `@librefang/cli` and each per-arch package with that filename and environment `release-npm`.
+- [x] The split workflow passes `--provenance` to `cargo xtask publish-npm-binaries`, which propagates it to every underlying `npm publish` call. `release.yml` omits the flag because npm generates provenance automatically under trusted publishing.
 - [ ] Smoke-test each split workflow on a real tag that already
       shipped. The split jobs use `gh release upload --clobber`, so
       re-uploading identical artifacts is a no-op as far as
@@ -108,9 +97,7 @@ relying on these workflows for real releases. Recommended settings:
    ./.github/workflows/release-<area>.yml` references. Mobile splits
    (`mobile_android`, `mobile_ios`) join in this phase too; they were
    intentionally left in `release.yml` for Phase 1.
-3. **Phase 3 (follow-up PR):** flip npm SDK/CLI publishes from
-   NPM_TOKEN to the OIDC path by removing `NODE_AUTH_TOKEN` from the
-   reusable workflow callers. Requires Phase 2 + npm trusted-publisher
-   configuration to be live.
+3. **Phase 3 (done, #8933):** npm SDK/CLI publishes in `release.yml` use OIDC instead of NPM_TOKEN.
+   It landed ahead of Phase 2.
 
 Refs #3304.

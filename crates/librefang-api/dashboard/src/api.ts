@@ -1316,6 +1316,7 @@ async function fetchWithTimeout(
     if (error instanceof DOMException && (error.name === "TimeoutError" || error.name === "AbortError")) {
       throw new Error(
         `Request timeout after ${Math.round(timeoutMs / 1000)}s - operation may still be running`,
+        { cause: error },
       );
     }
     throw error;
@@ -1403,7 +1404,10 @@ async function post<T>(
       throw new DOMException("Aborted", "AbortError");
     }
     if (error instanceof Error && error.name === "AbortError") {
-      throw new Error(`Request timeout after ${Math.round(timeout / 1000)}s - operation may still be running`);
+      throw new Error(
+        `Request timeout after ${Math.round(timeout / 1000)}s - operation may still be running`,
+        { cause: error },
+      );
     }
     throw error;
   } finally {

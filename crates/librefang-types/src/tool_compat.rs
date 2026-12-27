@@ -31,9 +31,9 @@ pub fn map_tool_name(openclaw_name: &str) -> Option<&'static str> {
         "memory_recall" => Some("memory_recall"),
         "memory_save" | "memory_store" => Some("memory_store"),
         "memory_add" | "memory_remember" | "memory_semantic_add" => Some("memory_semantic_add"),
-        "memory_forget" | "memory_delete" | "memory_semantic_forget" => {
-            Some("memory_semantic_forget")
-        }
+        // #8910: the counterpart of `memory_store`, so it must not resolve to the semantic store.
+        "memory_delete" => Some("memory_delete"),
+        "memory_forget" | "memory_semantic_forget" => Some("memory_semantic_forget"),
         // #7808: the maintenance half of the semantic surface. These are the
         // names the REST-wrapping MCP bridges in the wild already expose, so a
         // model carried over from one reaches the in-process tool instead of a
@@ -86,6 +86,7 @@ pub fn is_known_librefang_tool(name: &str) -> bool {
             | "memory_list"
             | "memory_recall"
             | "memory_store"
+            | "memory_delete"
             | "memory_semantic_search"
             | "memory_semantic_add"
             | "memory_semantic_forget"
@@ -156,6 +157,8 @@ mod tests {
             map_tool_name("memory_forget"),
             Some("memory_semantic_forget")
         );
+        // #8910: deleting a key must reach the store that `memory_store` writes to.
+        assert_eq!(map_tool_name("memory_delete"), Some("memory_delete"));
         // #7808: the maintenance names an MCP-bridge-trained model reaches for.
         assert_eq!(
             map_tool_name("memory_consolidate"),
@@ -238,6 +241,7 @@ mod tests {
             "memory_list",
             "memory_recall",
             "memory_store",
+            "memory_delete",
             "agent_send",
             "agent_list",
             "agent_spawn",

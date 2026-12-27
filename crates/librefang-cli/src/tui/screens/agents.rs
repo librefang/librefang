@@ -22,6 +22,7 @@ const TOOL_OPTIONS: &[(&str, &str)] = &[
     ("memory_store", "tui-agents-tool-memory-store-desc"),
     ("memory_recall", "tui-agents-tool-memory-recall-desc"),
     ("memory_list", "tui-agents-tool-memory-list-desc"),
+    ("memory_delete", "tui-agents-tool-memory-delete-desc"),
     ("web_fetch", "tui-agents-tool-web-fetch-desc"),
     ("shell_exec", "tui-agents-tool-shell-exec-desc"),
     ("agent_send", "tui-agents-tool-agent-send-desc"),

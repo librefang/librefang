@@ -107,7 +107,7 @@ class WorkflowReportHardeningTests(unittest.TestCase):
         workflow = CI.read_text(encoding="utf-8")
 
         for job, minutes in {
-            "quality": 30,
+            "quality": 45,
             "skills-wasm-sdk": 20,
             "rust-telegram-sidecar": 30,
             "security": 15,

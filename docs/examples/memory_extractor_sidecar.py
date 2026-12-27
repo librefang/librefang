@@ -13,6 +13,9 @@ and expects back:
                       "has_content": true}}
     {"id": N, "error": "<msg>"}
 
+Add `"save_declined": true` to the `ok` object when the user asked that nothing be saved from this turn.
+The daemon then stores nothing, including any memories listed next to it.
+
 The daemon assigns each memory a UUID, created_at, and source — you only return
 the simple shape `{content, category?, level?, metadata?}`. Restrict extracted
 memories to the supplied `categories`. Replace `extract` with your own logic

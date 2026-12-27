@@ -209,6 +209,33 @@ fn peer_visible_key(stored: &str, peer_id: Option<&str>) -> Option<String> {
     }
 }
 
+impl LibreFangKernel {
+    /// Publish a `MemoryUpdate` event so triggers can react to a committed key/value change.
+    fn publish_memory_update(&self, agent_id: AgentId, key: String, operation: MemoryOperation) {
+        let event = Event::new(
+            agent_id,
+            EventTarget::Broadcast,
+            EventPayload::MemoryUpdate(MemoryDelta {
+                operation,
+                key,
+                agent_id,
+            }),
+        );
+        let Some(kernel) = self.self_handle.get().and_then(|weak| weak.upgrade()) else {
+            return;
+        };
+        // Propagate trigger-chain depth across the spawn boundary (#3735).
+        // Without this, a memory change made from inside a triggered agent would publish into a fresh top-level depth=0 scope, defeating the depth cap on chains that travel through memory updates.
+        let parent_depth = PUBLISH_EVENT_DEPTH.try_with(|c| c.get()).unwrap_or(0);
+        spawn_logged(
+            "memory_event_publish",
+            PUBLISH_EVENT_DEPTH.scope(std::cell::Cell::new(parent_depth), async move {
+                kernel.publish_event(event).await;
+            }),
+        );
+    }
+}
+
 #[async_trait]
 impl kernel_handle::MemoryAccess for LibreFangKernel {
     fn memory_store(
@@ -251,37 +278,15 @@ impl kernel_handle::MemoryAccess for LibreFangKernel {
             "memory_store: wrote key to KV namespace"
         );
 
-        // Publish MemoryUpdate event so triggers can react
-        let operation = if had_old {
-            MemoryOperation::Updated
-        } else {
-            MemoryOperation::Created
-        };
-        let event = Event::new(
+        self.publish_memory_update(
             agent_id,
-            EventTarget::Broadcast,
-            EventPayload::MemoryUpdate(MemoryDelta {
-                operation,
-                key: scoped.clone(),
-                agent_id,
-            }),
+            scoped,
+            if had_old {
+                MemoryOperation::Updated
+            } else {
+                MemoryOperation::Created
+            },
         );
-        if let Some(weak) = self.self_handle.get() {
-            if let Some(kernel) = weak.upgrade() {
-                // Propagate trigger-chain depth across the spawn boundary
-                // (#3735). Without this, a memory_store invoked from inside
-                // a triggered agent would publish into a fresh top-level
-                // depth=0 scope, defeating the depth cap on chains that
-                // travel through memory updates.
-                let parent_depth = PUBLISH_EVENT_DEPTH.try_with(|c| c.get()).unwrap_or(0);
-                spawn_logged(
-                    "memory_event_publish",
-                    PUBLISH_EVENT_DEPTH.scope(std::cell::Cell::new(parent_depth), async move {
-                        kernel.publish_event(event).await;
-                    }),
-                );
-            }
-        }
         Ok(())
     }
 
@@ -340,6 +345,36 @@ impl kernel_handle::MemoryAccess for LibreFangKernel {
             .into_iter()
             .filter_map(|k| peer_visible_key(&k, peer_id))
             .collect())
+    }
+
+    fn memory_delete(
+        &self,
+        key: &str,
+        agent_id: Option<&str>,
+        peer_id: Option<&str>,
+    ) -> Result<bool, kernel_handle::KernelOpError> {
+        use kernel_handle::KernelOpError;
+        reject_empty_key(key)?;
+        reject_peer_prefix_in_key(key)?;
+        reject_compaction_prefix_in_key(key, peer_id)?;
+        reject_bad_peer_id(peer_id)?;
+        let agent_id = resolve_agent_id(agent_id)?;
+        let scoped = peer_scoped_key(key, peer_id)?;
+        let existed = self
+            .memory
+            .substrate
+            .structured_delete_returning_existed(agent_id, &scoped)
+            .map_err(|e| KernelOpError::Internal(format!("Memory delete failed: {e}")))?;
+        if existed {
+            tracing::debug!(
+                key = %scoped,
+                agent_id = %agent_id,
+                peer_id = ?peer_id,
+                "memory_delete: removed key from KV namespace"
+            );
+            self.publish_memory_update(agent_id, scoped, MemoryOperation::Deleted);
+        }
+        Ok(existed)
     }
 
     fn memory_keys_with_prefix(
