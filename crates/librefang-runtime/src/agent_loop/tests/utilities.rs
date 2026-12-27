@@ -2682,6 +2682,113 @@ async fn test_incognito_does_not_report_a_removal_it_dropped() {
     }
 }
 
+/// Reports that the user declined, as the LLM extractor does for an English wording the pattern check does not know.
+struct DecliningExtractor;
+
+#[async_trait]
+impl librefang_types::memory::MemoryExtractor for DecliningExtractor {
+    async fn extract_memories(
+        &self,
+        _messages: &[serde_json::Value],
+        _categories: &[String],
+    ) -> librefang_types::error::LibreFangResult<librefang_types::memory::ExtractionResult> {
+        Ok(librefang_types::memory::ExtractionResult {
+            memories: Vec::new(),
+            relations: Vec::new(),
+            has_content: false,
+            trigger: "test".to_string(),
+            conflicts: Vec::new(),
+            memory_declined: true,
+        })
+    }
+
+    fn format_context(&self, _memories: &[librefang_types::memory::MemoryItem]) -> String {
+        String::new()
+    }
+}
+
+/// #8913: neither extracted facts nor the verbatim exchange may be saved when the user asks to leave memory unchanged.
+#[tokio::test]
+async fn test_declined_turn_writes_no_memory_at_all() {
+    use librefang_memory::ProactiveMemoryStore;
+
+    let preview =
+        "I prefer dark mode. Show me what you would save, but leave saved memory unchanged.";
+    for (message, extractor_declines, expect_rows) in [
+        (preview, false, false),
+        ("Could you give me a preview while leaving retention to me?", true, false),
+        ("I prefer dark mode for all my editors", false, true),
+    ] {
+        let memory = Arc::new(librefang_memory::MemorySubstrate::open_in_memory(0.01).unwrap());
+        let agent_id = librefang_types::agent::AgentId::new();
+        let mut session = librefang_memory::session::Session {
+            id: librefang_types::agent::SessionId::new(),
+            agent_id,
+            parent_session_id: None,
+            messages: Vec::new(),
+            context_window_tokens: 0,
+            label: None,
+            model_override: None,
+            reasoning_effort: None,
+            messages_generation: 0,
+            last_repaired_generation: None,
+            peer_id: None,
+        };
+        let manifest = test_manifest();
+        let driver: Arc<dyn LlmDriver> = Arc::new(NormalDriver);
+        let proactive_memory = Arc::new(if extractor_declines {
+            ProactiveMemoryStore::with_extractor(
+                Arc::clone(&memory),
+                Default::default(),
+                Arc::new(DecliningExtractor),
+            )
+        } else {
+            ProactiveMemoryStore::with_default_config(Arc::clone(&memory))
+        });
+
+        let result = run_agent_loop(
+            &manifest,
+            message,
+            &mut session,
+            memory.as_ref(),
+            driver,
+            &[],
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(proactive_memory),
+            None,
+            None,
+            &LoopOptions::default(),
+        )
+        .await
+        .expect("loop should complete");
+
+        assert_eq!(result.response, "Hello from the agent!");
+        assert_eq!(!result.memories_saved.is_empty(), expect_rows, "{message}");
+        let rows = memory
+            .recall("", 50, None)
+            .await
+            .expect("recall must not error");
+        assert_eq!(!rows.is_empty(), expect_rows, "{message}: {rows:?}");
+    }
+}
+
 // --- #6010: redact_images_for_text_only ---
 
 #[test]
