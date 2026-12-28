@@ -282,7 +282,7 @@ tempfile = "3"
 criterion = { version = "0.8", features = ["html_reports"] }
 
 # Performance
-smallvec = "1"
+smallvec = "2"
 
 # Build-script helpers — used by `crates/librefang-api/build.rs` and
 # `crates/librefang-cli/build.rs` to resolve `git` via PATH instead of
