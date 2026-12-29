@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: alstr/todo-to-issue-action@37bb7b56e58569ef273b60678048030a7f0c261a # v5
+      - uses: alstr/todo-to-issue-action@b099e8a0fad177c640ba0dddff790b21e18e1fbe # v5
         with:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IDENTIFIERS: '[{"name":"TODO","labels":["good first issue","help wanted"]}]'
