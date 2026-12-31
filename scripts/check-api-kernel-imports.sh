@@ -67,19 +67,24 @@ echo
 
 # Prefer ripgrep when available; fall back to grep -R.
 if command -v rg >/dev/null 2>&1; then
-    SCAN=(rg --path-separator / -n --type rust 'librefang_kernel::' "${SRC_DIR}")
-    SCAN_LFK=(rg --path-separator / -n --type rust 'LibreFangKernel' "${SRC_DIR}")
+    # Git Bash expands a bare slash to the installation directory on Windows.
+    # Let ripgrep decode the separator after argument conversion.
+    SCAN=(rg --path-separator '\x2f' -n --type rust 'librefang_kernel::' "${SRC_DIR}")
+    SCAN_LFK=(rg --path-separator '\x2f' -n --type rust 'LibreFangKernel' "${SRC_DIR}")
 else
     SCAN=(grep -RIn 'librefang_kernel::' "${SRC_DIR}" --include='*.rs')
     SCAN_LFK=(grep -RIn 'LibreFangKernel' "${SRC_DIR}" --include='*.rs')
 fi
 
-# Strip line-comment tails, then retain only code that still contains the
-# internal path. Both the scanner and grep legitimately return 1 when the
-# migration reaches zero references; those empty stages are success.
-{ "${SCAN[@]}" || true; } \
+# Both search tools return 1 for no matches. Propagate actual errors so
+# a failed scan cannot make the allowlist check pass.
+search_or_empty() {
+    "$@" || { local status=$?; [[ $status == 1 ]] || return "$status"; }
+}
+
+search_or_empty "${SCAN[@]}" \
     | sed 's|//.*$||' \
-    | { grep 'librefang_kernel::' || true; } \
+    | search_or_empty grep 'librefang_kernel::' \
     | sort \
     | tee "${TMP_IMPORTS}"
 
@@ -125,10 +130,10 @@ fail=0
 # scan.  Standard caveat: `//` inside string literals would be stripped
 # too, but no such literal currently mentions `LibreFangKernel` and
 # adding one would deserve a code review anyway.
-"${SCAN_LFK[@]}" \
+search_or_empty "${SCAN_LFK[@]}" \
     | sed 's|//.*$||' \
-    | grep 'LibreFangKernel' \
-    > "${TMP_LFK}" 2>/dev/null || true
+    | search_or_empty grep 'LibreFangKernel' \
+    > "${TMP_LFK}"
 
 while IFS= read -r line; do
     # Extract filename relative to SRC_DIR.
