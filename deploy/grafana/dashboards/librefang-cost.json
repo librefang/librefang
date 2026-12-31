@@ -233,7 +233,6 @@
     {
       "title": "Global Cost Trend",
       "description": "Global daily cost gauge over time; Agent, Provider, and Model filters do not apply.",
-      "description": "Today's estimated cost over time",
       "type": "timeseries",
       "gridPos": {
         "h": 8,
