@@ -42,7 +42,8 @@ set -euo pipefail
 
 # Resolve repo root regardless of where the script is invoked from.
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC_DIR="${REPO_ROOT}/crates/librefang-api/src"
+cd -- "$REPO_ROOT"
+SRC_DIR="crates/librefang-api/src"
 
 if [[ ! -d "${SRC_DIR}" ]]; then
     echo "error: ${SRC_DIR} not found — run from within the repo" >&2
@@ -66,8 +67,8 @@ echo
 
 # Prefer ripgrep when available; fall back to grep -R.
 if command -v rg >/dev/null 2>&1; then
-    SCAN=(rg -n --type rust 'librefang_kernel::' "${SRC_DIR}")
-    SCAN_LFK=(rg -n --type rust 'LibreFangKernel' "${SRC_DIR}")
+    SCAN=(rg --path-separator / -n --type rust 'librefang_kernel::' "${SRC_DIR}")
+    SCAN_LFK=(rg --path-separator / -n --type rust 'LibreFangKernel' "${SRC_DIR}")
 else
     SCAN=(grep -RIn 'librefang_kernel::' "${SRC_DIR}" --include='*.rs')
     SCAN_LFK=(grep -RIn 'LibreFangKernel' "${SRC_DIR}" --include='*.rs')

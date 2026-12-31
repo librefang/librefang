@@ -606,11 +606,8 @@ pub(crate) fn resolve_attachment_session_id(
     }
     if let Some(ctx) = sender_context {
         if !ctx.channel.is_empty() && !ctx.use_canonical_session {
-            // The channel branch now goes through the kernel's centralized
-            // resolver, not an inline `for_sender_scope`: the reserved-name
-            // guard (`resolve_scope_channel`) lives in one place, so this
-            // fourth site cannot drift from the other three (#7701 review).
-            return librefang_kernel::LibreFangKernel::channel_session_id(
+            // Dispatch, resets and attachments must use the same reserved-name guard.
+            return librefang_channels::types::channel_session_id(
                 agent_id,
                 &ctx.channel,
                 ctx.chat_id.as_deref(),
