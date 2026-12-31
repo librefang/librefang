@@ -29463,3 +29463,45 @@ fn artifact_capture_writes_through_the_attached_store() {
     );
     kernel.shutdown();
 }
+
+/// `[artifacts] retention_days` is enforced by the daily retention sweep: an expired version goes, row and blob, and a recent one stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn retention_sweep_prunes_expired_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = KernelConfig {
+        home_dir: dir.path().to_path_buf(),
+        data_dir: dir.path().join("data"),
+        ..KernelConfig::default()
+    };
+    config.artifacts.retention_days = 1;
+    let kernel = LibreFangKernel::boot_with_config(config).expect("kernel should boot");
+    let store = kernel.memory.substrate.artifacts().expect("store attached");
+    let blobs = || {
+        std::fs::read_dir(dir.path().join("artifacts/blobs"))
+            .unwrap()
+            .flat_map(|prefix| std::fs::read_dir(prefix.unwrap().path()).unwrap())
+            .count()
+    };
+    let old = store.put("s1", None, "a.txt", b"old", None).unwrap();
+    store.put("s1", None, "a.txt", b"new", None).unwrap();
+    assert_eq!(blobs(), 2);
+    kernel
+        .memory
+        .substrate
+        .pool()
+        .get()
+        .unwrap()
+        .execute(
+            "UPDATE artifacts SET created_at = datetime('now', '-2 days') WHERE id = ?1",
+            [&old.id],
+        )
+        .unwrap();
+
+    kernel.run_db_retention_sweep_once().await;
+
+    let left = store.versions("s1", "a.txt").unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].version, 2);
+    assert_eq!(blobs(), 1, "the expired blob goes with its row");
+    kernel.shutdown();
+}

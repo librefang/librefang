@@ -8,7 +8,7 @@
 //!    (or just wrote) the bytes, so this costs one hash + blob write.
 //! 2. **End-of-turn sweep.** If any shell/command tool was *dispatched*
 //!    during the turn, the agent loop asks the kernel to walk the workspace
-//!    for files modified at or after the turn start. That catches
+//!    for files modified since the first such dispatch. That catches
 //!    `echo > f`, `curl -o`, and anything a script wrote. Turns that ran no
 //!    command skip the walk entirely, which keeps the common path cheap.
 //!
@@ -17,16 +17,15 @@
 
 use crate::kernel_handle::prelude::*;
 use librefang_types::agent::SessionId;
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime};
 
-/// mtime slack subtracted from the turn start before comparing.
+/// mtime slack subtracted from the dispatch time before comparing.
 ///
-/// Filesystem timestamp granularity (and a file written microseconds before
-/// the loop's own `SystemTime::now`) can put a genuinely new file just short
-/// of the boundary; two seconds covers that without reaching a previous turn.
+/// Filesystem timestamp granularity can put a genuinely new file just short
+/// of the boundary; two seconds covers that.
 const SWEEP_SLACK: Duration = Duration::from_secs(2);
 
 /// Largest file the immediate path records.
@@ -36,22 +35,16 @@ const SWEEP_SLACK: Duration = Duration::from_secs(2);
 /// turning into a second large allocation in the store.
 const MAX_IMMEDIATE_CAPTURE_BYTES: u64 = 50 * 1024 * 1024;
 
-/// Sessions whose current turn dispatched a shell/command tool.
+/// When each session first dispatched a shell/command tool that no sweep has covered yet.
 ///
 /// Keyed by session rather than carried as a task-local because wrapping the
 /// whole agent-loop future in another `.scope()` pushed a downstream test's
-/// async-block layout past rustc's recursion limit. The kernel serialises
-/// turns per agent/session, so one flag per session is enough to answer "did
-/// this turn run a command?"; an overlapping turn on the same session can at
-/// worst cause one extra (idempotent) sweep.
+/// async-block layout past rustc's recursion limit.
 ///
-/// Fork hazard: a forked child that shares the parent's session id can
-/// consume — or be observed by — the parent's flag. Low likelihood in practice
-/// because the sweep is the only consumer, and a sweep is idempotent; both
-/// parents and children only need *a* sweep after a command, not their own.
-fn shell_turns() -> &'static Mutex<HashSet<SessionId>> {
-    static REG: OnceLock<Mutex<HashSet<SessionId>>> = OnceLock::new();
-    REG.get_or_init(|| Mutex::new(HashSet::new()))
+/// The time matters because turns on one session can overlap (a fork shares its parent's session id) and because a deferred approval runs its command between turns: whoever sweeps next has to reach back to the command, not to its own start.
+fn shell_dispatches() -> &'static Mutex<HashMap<SessionId, SystemTime>> {
+    static REG: OnceLock<Mutex<HashMap<SessionId, SystemTime>>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn recover_lock<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -66,34 +59,37 @@ fn recover_lock<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
-/// Mark the current turn as having run a command.
+/// Note that a command was dispatched, keeping the earliest time no sweep has covered yet.
 ///
 /// Called on *dispatch*, not success: a command that failed may still have
 /// written a file before failing, and the sweep is the only thing that sees
 /// it. A tool call with no session id (the MCP bridge) is ignored.
 ///
-/// A deferred-approval resume restores the originating session id, so it *does*
-/// set this flag — but no agent-loop end follows that dispatch, so nothing
-/// consumes it until the next turn on that session. That turn sweeps from its
-/// own start, which is later than the resume, so files the approved command
-/// wrote are not seen.
-///
-/// shortcut: shell writes from a deferred resume are not captured; carry a
-/// turn id alongside the flag if that ever matters.
+/// A deferred-approval resume restores the originating session id, so it is noted here as well.
+/// No agent-loop end follows that dispatch; the next turn on the session sweeps from it.
 ///
 /// Incognito turns never reach this function: dispatch passes
 /// `capture_artifacts = false` for them.
 pub fn note_shell_tool(session_id: Option<SessionId>) {
     if let Some(session_id) = session_id {
-        recover_lock(shell_turns()).insert(session_id);
+        recover_lock(shell_dispatches())
+            .entry(session_id)
+            .or_insert_with(SystemTime::now);
     }
 }
 
-/// Consume the "a command ran" flag for `session_id`.
+/// When the first command to sweep for was dispatched on `session_id`, or `None` when there was none.
 ///
-/// Called once at end of turn; the flag does not leak into the next one.
-pub fn take_shell_ran(session_id: SessionId) -> bool {
-    recover_lock(shell_turns()).remove(&session_id)
+/// Called once at the end of a turn, which clears the entry.
+/// A fork (`is_fork`) leaves it in place: a command of its parent may still be writing, and only the parent's own later sweep sees that.
+/// Sweeping the same files twice records nothing new.
+pub fn pending_sweep_start(session_id: SessionId, is_fork: bool) -> Option<SystemTime> {
+    let mut dispatches = recover_lock(shell_dispatches());
+    if is_fork {
+        dispatches.get(&session_id).copied()
+    } else {
+        dispatches.remove(&session_id)
+    }
 }
 
 /// Tools whose dispatch means "a command may have written into the workspace".
@@ -101,7 +97,7 @@ pub fn is_shell_tool(tool_name: &str) -> bool {
     matches!(tool_name, "shell_exec" | "process_start" | "docker_exec")
 }
 
-/// End-of-turn sweep, when the turn ran a command.
+/// End-of-turn sweep, when [`pending_sweep_start`] found a command to sweep for.
 ///
 /// Runs the blocking kernel-side walk on a blocking thread so a large
 /// workspace does not park an async worker.
@@ -109,15 +105,14 @@ pub async fn sweep_turn_artifacts(
     kernel: &Arc<dyn KernelHandle>,
     session_id: SessionId,
     workspace_root: &Path,
-    turn_started: SystemTime,
-    shell_ran: bool,
+    first_dispatch: Option<SystemTime>,
 ) {
-    if !shell_ran {
+    let Some(first_dispatch) = first_dispatch else {
         return;
-    }
-    let since = turn_started
+    };
+    let since = first_dispatch
         .checked_sub(SWEEP_SLACK)
-        .unwrap_or(turn_started);
+        .unwrap_or(first_dispatch);
     let kernel = Arc::clone(kernel);
     let root = workspace_root.to_path_buf();
     let joined = tokio::task::spawn_blocking(move || {
@@ -133,6 +128,83 @@ pub async fn sweep_turn_artifacts(
     }
 }
 
+/// Where an immediate capture records, owned so that it can move to a blocking thread.
+struct CaptureTarget {
+    kernel: Arc<dyn KernelHandle>,
+    session_id: SessionId,
+    root: PathBuf,
+    additional_roots: Vec<PathBuf>,
+}
+
+impl CaptureTarget {
+    fn new(
+        kernel: Option<&Arc<dyn KernelHandle>>,
+        session_id: Option<SessionId>,
+        workspace_root: Option<&Path>,
+        additional_roots: &[&Path],
+    ) -> Option<Self> {
+        Some(Self {
+            kernel: Arc::clone(kernel?),
+            session_id: session_id?,
+            root: workspace_root?.to_path_buf(),
+            additional_roots: additional_roots.iter().map(|p| p.to_path_buf()).collect(),
+        })
+    }
+
+    /// Hashing, the blob write, and the wait for the store's process-wide lock all block, so they stay off the async workers.
+    /// Awaited by the caller, which keeps the versions of one path in the order the tools wrote them.
+    async fn run(self, capture: impl FnOnce(&Self) + Send + 'static) {
+        if let Err(e) = tokio::task::spawn_blocking(move || capture(&self)).await {
+            tracing::warn!(error = %e, "artifact capture task failed");
+        }
+    }
+
+    fn resolve(&self, raw_path: &str) -> Option<PathBuf> {
+        let additional_roots: Vec<&Path> =
+            self.additional_roots.iter().map(PathBuf::as_path).collect();
+        crate::workspace_sandbox::resolve_sandbox_path_ext(raw_path, &self.root, &additional_roots)
+            .ok()
+    }
+
+    /// Record a file by reading it back from disk.
+    ///
+    /// A file that was deleted, is not a regular file, or exceeds the immediate cap is skipped silently.
+    fn record_from_disk(&self, raw_path: &str) {
+        let Some(resolved) = self.resolve(raw_path) else {
+            return;
+        };
+        let Ok(metadata) = std::fs::metadata(&resolved) else {
+            return;
+        };
+        if !metadata.is_file() || metadata.len() > MAX_IMMEDIATE_CAPTURE_BYTES {
+            return;
+        }
+        if let Ok(bytes) = std::fs::read(&resolved) {
+            self.record(&resolved, &bytes);
+        }
+    }
+
+    fn record(&self, resolved: &Path, bytes: &[u8]) {
+        if bytes.len() as u64 > MAX_IMMEDIATE_CAPTURE_BYTES {
+            return;
+        }
+        let Some(relative) = librefang_memory::artifact_store::workspace_relative_path_for_resolved(
+            &self.root, resolved,
+        ) else {
+            // shortcut: only paths under the primary workspace root have a stable
+            // workspace-relative spelling. A write into a named workspace is
+            // skipped until artifact paths grow a mount-qualified form.
+            return;
+        };
+        if let Err(e) = self
+            .kernel
+            .record_artifact(self.session_id, &relative, bytes, None)
+        {
+            tracing::warn!(path = %relative, error = %e, "failed to record session artifact");
+        }
+    }
+}
+
 /// Record bytes a file tool just wrote.
 ///
 /// `raw_path` is the model-supplied path; it is resolved through the same
@@ -140,7 +212,7 @@ pub async fn sweep_turn_artifacts(
 /// into a named workspace outside the primary root, which has no
 /// workspace-relative spelling) is skipped rather than recorded under a
 /// misleading path.
-pub fn capture_written_bytes(
+pub async fn capture_written_bytes(
     kernel: Option<&Arc<dyn KernelHandle>>,
     session_id: Option<SessionId>,
     workspace_root: Option<&Path>,
@@ -148,51 +220,47 @@ pub fn capture_written_bytes(
     additional_roots: &[&Path],
     bytes: &[u8],
 ) {
-    let (Some(kernel), Some(session_id), Some(root), Some(raw_path)) =
-        (kernel, session_id, workspace_root, raw_path)
-    else {
+    let (Some(target), Some(raw_path)) = (
+        CaptureTarget::new(kernel, session_id, workspace_root, additional_roots),
+        raw_path,
+    ) else {
         return;
     };
-    let Ok(resolved) =
-        crate::workspace_sandbox::resolve_sandbox_path_ext(raw_path, root, additional_roots)
-    else {
+    // Checked before the copy that moving the bytes to another thread needs.
+    if bytes.len() as u64 > MAX_IMMEDIATE_CAPTURE_BYTES {
         return;
-    };
-    record_resolved(kernel, session_id, root, &resolved, bytes);
+    }
+    let raw_path = raw_path.to_string();
+    let bytes = bytes.to_vec();
+    target
+        .run(move |target| {
+            if let Some(resolved) = target.resolve(&raw_path) {
+                target.record(&resolved, &bytes);
+            }
+        })
+        .await;
 }
 
 /// Record a file tool's target by reading it back from disk.
 ///
-/// Used where the tool only returns a summary (`apply_patch`,
-/// `web_fetch_to_file`). A file that was deleted, is not a regular file, or
-/// exceeds the immediate cap is skipped silently.
-pub fn capture_file_from_disk(
+/// Used where the tool only returns a summary (`web_fetch_to_file`).
+pub async fn capture_file_from_disk(
     kernel: Option<&Arc<dyn KernelHandle>>,
     session_id: Option<SessionId>,
     workspace_root: Option<&Path>,
     raw_path: Option<&str>,
     additional_roots: &[&Path],
 ) {
-    let (Some(kernel), Some(session_id), Some(root), Some(raw_path)) =
-        (kernel, session_id, workspace_root, raw_path)
-    else {
+    let (Some(target), Some(raw_path)) = (
+        CaptureTarget::new(kernel, session_id, workspace_root, additional_roots),
+        raw_path,
+    ) else {
         return;
     };
-    let Ok(resolved) =
-        crate::workspace_sandbox::resolve_sandbox_path_ext(raw_path, root, additional_roots)
-    else {
-        return;
-    };
-    let Ok(metadata) = std::fs::metadata(&resolved) else {
-        return;
-    };
-    if !metadata.is_file() || metadata.len() > MAX_IMMEDIATE_CAPTURE_BYTES {
-        return;
-    }
-    let Ok(bytes) = std::fs::read(&resolved) else {
-        return;
-    };
-    record_resolved(kernel, session_id, root, &resolved, &bytes);
+    let raw_path = raw_path.to_string();
+    target
+        .run(move |target| target.record_from_disk(&raw_path))
+        .await;
 }
 
 /// Record the files an `apply_patch` run touched, after it succeeded.
@@ -202,68 +270,35 @@ pub fn capture_file_from_disk(
 /// `DeleteFile` has no bytes left to record. `UpdateFile` with a `move_to`
 /// is recorded at its destination; the old path no longer exists and its
 /// previous content is already in the store if it had been captured before.
-pub fn capture_patch_ops(
+pub async fn capture_patch_ops(
     kernel: Option<&Arc<dyn KernelHandle>>,
     session_id: Option<SessionId>,
     workspace_root: Option<&Path>,
     ops: &[crate::apply_patch::PatchOp],
     additional_roots: &[&Path],
 ) {
-    for op in ops {
-        match op {
-            crate::apply_patch::PatchOp::AddFile { path, .. } => capture_file_from_disk(
-                kernel,
-                session_id,
-                workspace_root,
-                Some(path.as_str()),
-                additional_roots,
-            ),
-            crate::apply_patch::PatchOp::UpdateFile { path, move_to, .. } => {
-                if let Some(dest) = move_to {
-                    capture_file_from_disk(
-                        kernel,
-                        session_id,
-                        workspace_root,
-                        Some(dest.as_str()),
-                        additional_roots,
-                    );
-                } else {
-                    capture_file_from_disk(
-                        kernel,
-                        session_id,
-                        workspace_root,
-                        Some(path.as_str()),
-                        additional_roots,
-                    );
-                }
-            }
-            crate::apply_patch::PatchOp::DeleteFile { .. } => {}
-        }
-    }
-}
-
-fn record_resolved(
-    kernel: &Arc<dyn KernelHandle>,
-    session_id: SessionId,
-    workspace_root: &Path,
-    resolved: &Path,
-    bytes: &[u8],
-) {
-    if bytes.len() as u64 > MAX_IMMEDIATE_CAPTURE_BYTES {
-        return;
-    }
-    let Some(relative) = librefang_memory::artifact_store::workspace_relative_path_for_resolved(
-        workspace_root,
-        resolved,
-    ) else {
-        // shortcut: only paths under the primary workspace root have a stable
-        // workspace-relative spelling. A write into a named workspace is
-        // skipped until artifact paths grow a mount-qualified form.
+    use crate::apply_patch::PatchOp;
+    let Some(target) = CaptureTarget::new(kernel, session_id, workspace_root, additional_roots)
+    else {
         return;
     };
-    if let Err(e) = kernel.record_artifact(session_id, &relative, bytes, None) {
-        tracing::warn!(path = %relative, error = %e, "failed to record session artifact");
-    }
+    let written: Vec<String> = ops
+        .iter()
+        .filter_map(|op| match op {
+            PatchOp::AddFile { path, .. } => Some(path.to_string()),
+            PatchOp::UpdateFile { path, move_to, .. } => {
+                Some(move_to.as_ref().unwrap_or(path).to_string())
+            }
+            PatchOp::DeleteFile { .. } => None,
+        })
+        .collect();
+    target
+        .run(move |target| {
+            for path in &written {
+                target.record_from_disk(path);
+            }
+        })
+        .await;
 }
 
 #[cfg(test)]
@@ -281,21 +316,39 @@ mod tests {
     }
 
     #[test]
-    fn shell_flag_is_per_session_and_consumed_once() {
+    fn the_first_dispatch_is_kept_per_session_and_taken_once() {
         let first = SessionId::new();
         let second = SessionId::new();
 
-        assert!(!take_shell_ran(first), "a fresh session has no flag");
+        assert_eq!(pending_sweep_start(first, false), None);
+        let before = SystemTime::now();
         note_shell_tool(Some(first));
-        assert!(take_shell_ran(first), "the turn's own flag must be seen");
+        let after = SystemTime::now();
+        std::thread::sleep(Duration::from_millis(5));
+        note_shell_tool(Some(first));
+
+        assert_eq!(pending_sweep_start(second, false), None);
+        let start = pending_sweep_start(first, false).expect("a command was dispatched");
         assert!(
-            !take_shell_ran(first),
-            "taking the flag must clear it so the next turn does not sweep"
+            before <= start && start <= after,
+            "a later command must not move the start past the first one"
         );
-        assert!(
-            !take_shell_ran(second),
-            "another session's flag must not leak"
+        assert_eq!(
+            pending_sweep_start(first, false),
+            None,
+            "the next turn must not sweep again"
         );
+    }
+
+    /// A fork that ends first must reach back to its parent's command and still leave the parent its own sweep.
+    #[test]
+    fn a_fork_does_not_take_the_sweep_from_its_parent() {
+        let session = SessionId::new();
+        note_shell_tool(Some(session));
+
+        let fork = pending_sweep_start(session, true);
+        assert!(fork.is_some());
+        assert_eq!(pending_sweep_start(session, false), fork);
     }
 
     #[test]

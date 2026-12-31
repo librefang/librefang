@@ -5,7 +5,7 @@
 //! asked to walk a workspace.
 
 use super::*;
-use crate::artifact_capture::{sweep_turn_artifacts, take_shell_ran};
+use crate::artifact_capture::{pending_sweep_start, sweep_turn_artifacts};
 use librefang_types::agent::SessionId;
 use librefang_types::tool::ToolResult;
 use std::path::Path;
@@ -214,7 +214,6 @@ async fn sweep_is_not_requested_when_no_shell_tool_ran() {
     let capture = Arc::new(DispatchCapture::default());
     let kernel: Arc<dyn KernelHandle> = capture.clone();
     let session = SessionId::new();
-    let started = SystemTime::now();
 
     let result = call_tool(
         "file_write",
@@ -227,12 +226,12 @@ async fn sweep_is_not_requested_when_no_shell_tool_ran() {
     .await;
     assert!(!result.is_error, "{}", result.content);
 
-    let shell_ran = take_shell_ran(session);
+    let first_dispatch = pending_sweep_start(session, false);
     assert!(
-        !shell_ran,
+        first_dispatch.is_none(),
         "a non-command tool must not arm the end-of-turn sweep"
     );
-    sweep_turn_artifacts(&kernel, session, workspace.path(), started, shell_ran).await;
+    sweep_turn_artifacts(&kernel, session, workspace.path(), first_dispatch).await;
     assert!(
         capture.sweeps.lock().unwrap().is_empty(),
         "no command ran, so the workspace must not be walked"
@@ -264,13 +263,16 @@ async fn shell_exec_marks_the_turn_and_requests_the_sweep() {
     .await;
     assert!(!result.is_error, "{}", result.content);
 
-    let shell_ran = take_shell_ran(session);
-    assert!(shell_ran, "a dispatched shell tool must arm the sweep");
+    let first_dispatch = pending_sweep_start(session, false);
+    assert!(
+        first_dispatch.is_some_and(|at| at >= started),
+        "a dispatched shell tool must arm the sweep"
+    );
     assert!(
         workspace.path().join("made.txt").exists(),
         "the shell command must actually have written its file"
     );
-    sweep_turn_artifacts(&kernel, session, workspace.path(), started, shell_ran).await;
+    sweep_turn_artifacts(&kernel, session, workspace.path(), first_dispatch).await;
     assert_eq!(
         capture.sweeps.lock().unwrap().as_slice(),
         &[session],

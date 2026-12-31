@@ -792,7 +792,8 @@ async fn dispatch_tool_call(
                                     Some(path_str),
                                     &extra_refs,
                                     content.as_bytes(),
-                                );
+                                )
+                                .await;
                             }
                             return ToolResult::ok(
                                 tool_use_id.to_string(),
@@ -826,7 +827,8 @@ async fn dispatch_tool_call(
                         .and_then(|v| v.as_str())
                         .unwrap_or_default()
                         .as_bytes(),
-                );
+                )
+                .await;
             }
             result
         }
@@ -928,7 +930,8 @@ async fn dispatch_tool_call(
                     *workspace_root,
                     &ops,
                     &extra_refs,
-                );
+                )
+                .await;
             }
             result
         }
@@ -1028,7 +1031,8 @@ async fn dispatch_tool_call(
                     *workspace_root,
                     input.get("dest_path").and_then(|v| v.as_str()),
                     &extra_refs,
-                );
+                )
+                .await;
             }
             result
         }

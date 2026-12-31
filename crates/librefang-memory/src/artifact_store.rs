@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -54,7 +55,7 @@ pub struct PruneReport {
 pub struct SweepReport {
     /// Files whose current bytes were recorded.
     pub recorded: usize,
-    /// True when the sweep stopped at the file cap before walking the whole tree.
+    /// True when the sweep left something out because it reached one of its [`SweepLimits`].
     pub truncated: bool,
 }
 
@@ -68,10 +69,49 @@ pub const SWEEP_MAX_FILES: usize = 500;
 /// to be captured.
 pub const SWEEP_MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 
+/// Cap on the bytes one workspace sweep reads, hashes and stores in total.
+///
+/// The turn waits for its sweep, so this is what keeps a command that unpacked or built something large from holding the answer back.
+pub const SWEEP_MAX_TOTAL_BYTES: u64 = 200 * 1024 * 1024;
+
+/// Cap on directories one workspace sweep opens.
+pub const SWEEP_MAX_DIRS: usize = 10_000;
+
+/// Budgets of one [`ArtifactStore::record_workspace_sweep`] run.
+#[derive(Debug, Clone, Copy)]
+pub struct SweepLimits {
+    /// Files recorded.
+    pub max_files: usize,
+    /// Size of a single file; larger ones are skipped.
+    pub max_file_bytes: u64,
+    /// Bytes read across all files.
+    pub max_total_bytes: u64,
+    /// Directories opened.
+    pub max_dirs: usize,
+}
+
+impl Default for SweepLimits {
+    fn default() -> Self {
+        Self {
+            max_files: SWEEP_MAX_FILES,
+            max_file_bytes: SWEEP_MAX_FILE_BYTES,
+            max_total_bytes: SWEEP_MAX_TOTAL_BYTES,
+            max_dirs: SWEEP_MAX_DIRS,
+        }
+    }
+}
+
 /// Directories never walked by [`ArtifactStore::record_workspace_sweep`].
 ///
 /// shortcut: name-matched at any depth, not an ignore-file implementation.
-const SWEEP_IGNORED_DIRS: &[&str] = &[".git", "target", "node_modules"];
+const SWEEP_IGNORED_DIRS: &[&str] = &[
+    ".git",
+    ".identity",
+    ".venv",
+    "__pycache__",
+    "node_modules",
+    "target",
+];
 
 /// Workspace-relative, `/`-separated path for `path`, or `None` when it is
 /// not a regular file inside `root` after canonicalisation.
@@ -162,6 +202,28 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ArtifactRecord> {
 
 fn hex_sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Delete the artifact rows of the sessions that `session_ids_sql` selects, inside the transaction that deletes those sessions.
+///
+/// Must run before the `sessions` rows go, because the selector usually reads them.
+/// Returns the content hashes the rows named; once the transaction has committed, pass them to [`ArtifactStore::reclaim_blobs`].
+pub(crate) fn delete_session_rows_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    session_ids_sql: &str,
+    params: impl rusqlite::Params,
+) -> LibreFangResult<HashSet<String>> {
+    let mut stmt = tx
+        .prepare(&format!(
+            "DELETE FROM artifacts WHERE session_id IN ({session_ids_sql}) RETURNING content_hash"
+        ))
+        .map_err(LibreFangError::memory)?;
+    let hashes = stmt
+        .query_map(params, |row| row.get(0))
+        .map_err(LibreFangError::memory)?
+        .collect::<Result<_, _>>()
+        .map_err(LibreFangError::memory)?;
+    Ok(hashes)
 }
 
 impl ArtifactStore {
@@ -339,7 +401,60 @@ impl ArtifactStore {
         let rows_deleted = conn
             .execute("DELETE FROM artifacts WHERE created_at < ?1", [&cutoff])
             .map_err(LibreFangError::memory)?;
+        drop(conn);
 
+        let blobs_deleted = self.sweep_unreferenced_blobs_locked()?;
+        Ok(PruneReport {
+            rows_deleted,
+            blobs_deleted,
+        })
+    }
+
+    /// Delete every blob no row references, whatever the retention.
+    ///
+    /// Catches what [`Self::reclaim_blobs`] could not remove after a session was deleted, which [`Self::prune`] never sees when `retention_days` is 0.
+    pub fn sweep_unreferenced_blobs(&self) -> LibreFangResult<usize> {
+        let _guard = OP_LOCK.lock().expect("artifact op lock poisoned");
+        self.sweep_unreferenced_blobs_locked()
+    }
+
+    /// Delete the blobs in `hashes` that no row references any more.
+    ///
+    /// Called with what [`delete_session_rows_in_tx`] returned, after that transaction committed.
+    /// The rows are already gone, so a failure is logged rather than returned: the daily retention sweep removes what is left.
+    pub fn reclaim_blobs(&self, hashes: &HashSet<String>) {
+        if hashes.is_empty() {
+            return;
+        }
+        let _guard = OP_LOCK.lock().expect("artifact op lock poisoned");
+        for hash in hashes {
+            if let Err(e) = self.reclaim_blob_locked(hash) {
+                tracing::warn!(hash, error = %e, "failed to remove the blob of a deleted session artifact");
+            }
+        }
+    }
+
+    fn reclaim_blob_locked(&self, hash: &str) -> LibreFangResult<()> {
+        let conn = self.pool.get().map_err(LibreFangError::memory)?;
+        let referenced: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM artifacts WHERE content_hash = ?1)",
+                [hash],
+                |row| row.get(0),
+            )
+            .map_err(LibreFangError::memory)?;
+        if referenced {
+            return Ok(());
+        }
+        match fs::remove_file(self.blob_path(hash)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(LibreFangError::memory(e)),
+            _ => Ok(()),
+        }
+    }
+
+    /// The caller must hold `OP_LOCK`.
+    fn sweep_unreferenced_blobs_locked(&self) -> LibreFangResult<usize> {
+        let conn = self.pool.get().map_err(LibreFangError::memory)?;
         let mut stmt = conn
             .prepare("SELECT DISTINCT content_hash FROM artifacts")
             .map_err(LibreFangError::memory)?;
@@ -351,16 +466,12 @@ impl ArtifactStore {
         drop(stmt);
         drop(conn);
 
-        let blobs_deleted = self.delete_unreferenced_blobs(&referenced)?;
-        Ok(PruneReport {
-            rows_deleted,
-            blobs_deleted,
-        })
+        self.delete_unreferenced_blobs(&referenced)
     }
 
     /// Record every regular file under `workspace_root` whose mtime is at or
     /// after `since`, skipping [`SWEEP_IGNORED_DIRS`] and files larger than
-    /// `max_file_bytes`, stopping after `max_files` recorded files.
+    /// `limits.max_file_bytes`, within the other budgets of `limits`.
     ///
     /// Symlinks are never followed: a directory symlink is not traversed and
     /// a file symlink is not recorded, so a link planted inside the workspace
@@ -371,9 +482,14 @@ impl ArtifactStore {
         session_id: &str,
         workspace_root: &std::path::Path,
         since: SystemTime,
-        max_files: usize,
-        max_file_bytes: u64,
+        limits: SweepLimits,
     ) -> LibreFangResult<SweepReport> {
+        let SweepLimits {
+            max_files,
+            max_file_bytes,
+            max_total_bytes,
+            max_dirs,
+        } = limits;
         if max_files == 0 {
             return Ok(SweepReport::default());
         }
@@ -392,8 +508,15 @@ impl ArtifactStore {
         let mut stack = vec![canon_root.clone()];
         // At most `max_files + 1` paths: enough to record the cap and know
         // whether one more candidate was left out.
-        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+        let mut candidates: Vec<(std::path::PathBuf, u64)> = Vec::new();
+        let mut dirs_opened = 0usize;
+        let mut truncated = false;
         'walk: while let Some(dir) = stack.pop() {
+            if dirs_opened >= max_dirs {
+                truncated = true;
+                break;
+            }
+            dirs_opened += 1;
             let entries = match fs::read_dir(&dir) {
                 Ok(entries) => entries,
                 Err(e) => {
@@ -439,34 +562,45 @@ impl ArtifactStore {
                     continue;
                 }
 
-                candidates.push(path);
+                candidates.push((path, metadata.len()));
                 if candidates.len() > max_files {
+                    truncated = true;
                     break 'walk;
                 }
             }
         }
 
-        let truncated = candidates.len() > max_files;
         candidates.sort();
         let mut report = SweepReport::default();
-        for path in candidates.iter().take(max_files) {
+        let mut remaining_bytes = max_total_bytes;
+        for (path, size) in candidates.iter().take(max_files) {
+            // A smaller file further on may still fit, so skip rather than stop.
+            if *size > remaining_bytes {
+                truncated = true;
+                continue;
+            }
             let Some(relative) = relative_below(&canon_root, path) else {
                 continue;
             };
-            let bytes = match fs::read(path) {
-                Ok(bytes) => bytes,
+            // The file can grow between the metadata check and the read, so the read itself is bounded, one byte past the limit to notice it.
+            let limit = max_file_bytes.min(remaining_bytes);
+            let mut bytes = Vec::new();
+            let read = fs::File::open(path)
+                .and_then(|file| file.take(limit.saturating_add(1)).read_to_end(&mut bytes));
+            match read {
+                Ok(_) => {}
                 Err(e) => {
                     tracing::debug!(path = %path.display(), error = %e, "artifact sweep: unreadable file");
                     continue;
                 }
-            };
-            // The file can grow between the metadata check and the read.
-            if bytes.len() as u64 > max_file_bytes {
+            }
+            remaining_bytes = remaining_bytes.saturating_sub(bytes.len() as u64);
+            if bytes.len() as u64 > limit {
+                truncated = true;
                 tracing::info!(
                     path = %path.display(),
-                    size_bytes = bytes.len(),
-                    max_file_bytes,
-                    "artifact sweep: skipping oversized file"
+                    limit,
+                    "artifact sweep: skipping a file that grew past the limit"
                 );
                 continue;
             }
@@ -483,7 +617,9 @@ impl ArtifactStore {
             tracing::warn!(
                 session_id,
                 max_files,
-                "artifact sweep stopped at the per-turn file cap; remaining files were not recorded"
+                max_total_bytes,
+                max_dirs,
+                "artifact sweep reached a per-turn limit; some files were not recorded"
             );
         }
         Ok(report)
@@ -848,7 +984,15 @@ mod tests {
         let since = SystemTime::now() - std::time::Duration::from_secs(3600);
         let report = h
             .store
-            .record_workspace_sweep("s1", &ws, since, SWEEP_MAX_FILES, 8)
+            .record_workspace_sweep(
+                "s1",
+                &ws,
+                since,
+                SweepLimits {
+                    max_file_bytes: 8,
+                    ..Default::default()
+                },
+            )
             .unwrap();
 
         assert_eq!(report.recorded, 2, "{report:?}");
@@ -884,7 +1028,7 @@ mod tests {
         let since = SystemTime::now() - std::time::Duration::from_secs(60);
         let report = h
             .store
-            .record_workspace_sweep("s1", &ws, since, SWEEP_MAX_FILES, SWEEP_MAX_FILE_BYTES)
+            .record_workspace_sweep("s1", &ws, since, SweepLimits::default())
             .unwrap();
 
         assert_eq!(report.recorded, 1, "{report:?}");
@@ -904,7 +1048,15 @@ mod tests {
         let since = SystemTime::now() - std::time::Duration::from_secs(3600);
         let report = h
             .store
-            .record_workspace_sweep("s1", &ws, since, 2, SWEEP_MAX_FILE_BYTES)
+            .record_workspace_sweep(
+                "s1",
+                &ws,
+                since,
+                SweepLimits {
+                    max_files: 2,
+                    ..Default::default()
+                },
+            )
             .unwrap();
 
         assert_eq!(report.recorded, 2);
@@ -924,7 +1076,15 @@ mod tests {
         let since = SystemTime::now() - std::time::Duration::from_secs(3600);
         let report = h
             .store
-            .record_workspace_sweep("s1", &ws, since, 2, SWEEP_MAX_FILE_BYTES)
+            .record_workspace_sweep(
+                "s1",
+                &ws,
+                since,
+                SweepLimits {
+                    max_files: 2,
+                    ..Default::default()
+                },
+            )
             .unwrap();
 
         assert_eq!(report.recorded, 2);
@@ -944,10 +1104,85 @@ mod tests {
                 "s1",
                 &missing,
                 SystemTime::UNIX_EPOCH,
-                SWEEP_MAX_FILES,
-                SWEEP_MAX_FILE_BYTES,
+                SweepLimits::default(),
             )
             .unwrap();
         assert_eq!(report, SweepReport::default());
+    }
+
+    #[test]
+    fn sweep_stops_at_the_total_byte_budget_and_reports_truncation() {
+        let h = harness();
+        let ws = h._tmp.path().join("ws");
+        fs::create_dir_all(&ws).unwrap();
+        fs::write(ws.join("a.bin"), [b'a'; 60]).unwrap();
+        fs::write(ws.join("b.bin"), [b'b'; 60]).unwrap();
+        fs::write(ws.join("c.bin"), [b'c'; 40]).unwrap();
+
+        let since = SystemTime::now() - std::time::Duration::from_secs(3600);
+        let limits = SweepLimits {
+            max_total_bytes: 100,
+            ..Default::default()
+        };
+        let report = h
+            .store
+            .record_workspace_sweep("s1", &ws, since, limits)
+            .unwrap();
+
+        assert!(report.truncated);
+        let mut paths: Vec<String> = h
+            .store
+            .list("s1")
+            .unwrap()
+            .into_iter()
+            .map(|row| row.path)
+            .collect();
+        paths.sort();
+        assert_eq!(paths, ["a.bin", "c.bin"], "b.bin is what did not fit");
+    }
+
+    #[test]
+    fn sweep_stops_at_the_directory_budget_and_reports_truncation() {
+        let h = harness();
+        let ws = h._tmp.path().join("ws");
+        for i in 0..3 {
+            let dir = ws.join(format!("d{i}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("f.txt"), b"x").unwrap();
+        }
+        let since = SystemTime::now() - std::time::Duration::from_secs(3600);
+        // The root counts too.
+        for (max_dirs, recorded, truncated) in [(3, 2, true), (4, 3, false)] {
+            let limits = SweepLimits {
+                max_dirs,
+                ..Default::default()
+            };
+            let report = h
+                .store
+                .record_workspace_sweep(&format!("s{max_dirs}"), &ws, since, limits)
+                .unwrap();
+            assert_eq!(report.recorded, recorded, "{max_dirs}");
+            assert_eq!(report.truncated, truncated, "{max_dirs}");
+        }
+    }
+
+    #[test]
+    fn reclaim_keeps_a_blob_another_session_still_references() {
+        let h = harness();
+        let shared = h.store.put("s1", None, "a.txt", b"shared", None).unwrap();
+        h.store.put("s2", None, "b.txt", b"shared", None).unwrap();
+        let own = h.store.put("s1", None, "c.txt", b"own", None).unwrap();
+
+        let mut conn = rusqlite::Connection::open(&h.db).unwrap();
+        let tx = conn.transaction().unwrap();
+        let hashes = delete_session_rows_in_tx(&tx, "SELECT ?1", ["s1"]).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(hashes.len(), 2);
+        h.store.reclaim_blobs(&hashes);
+
+        assert!(h.store.list("s1").unwrap().is_empty());
+        assert!(!h.store.blob_path(&own.content_hash).exists());
+        assert!(h.store.blob_path(&shared.content_hash).exists());
+        assert!(h.store.read("s2", "b.txt", 1).unwrap().is_some());
     }
 }

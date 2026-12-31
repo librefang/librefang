@@ -5,7 +5,7 @@
 //! kernels, embedders that never call `attach_artifact_store`) capture is a
 //! silent no-op rather than an error.
 
-use librefang_memory::artifact_store::{SWEEP_MAX_FILES, SWEEP_MAX_FILE_BYTES};
+use librefang_memory::artifact_store::SweepLimits;
 use librefang_runtime::kernel_handle;
 use librefang_types::agent::SessionId;
 use std::path::Path;
@@ -43,8 +43,7 @@ impl kernel_handle::ArtifactRecorder for LibreFangKernel {
             &session_id.0.to_string(),
             workspace_root,
             since,
-            SWEEP_MAX_FILES,
-            SWEEP_MAX_FILE_BYTES,
+            SweepLimits::default(),
         )?;
         Ok(report.recorded)
     }
