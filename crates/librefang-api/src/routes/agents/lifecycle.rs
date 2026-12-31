@@ -1530,7 +1530,7 @@ pub async fn patch_agent(
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(
-                        serde_json::json!({"error": t.t_args("api-error-agent-invalid-manifest", &[("error", &e.to_string())])}),
+                        serde_json::json!({"error": t.t_args("api-error-manifest-invalid", &[("error", &e.to_string())])}),
                     ),
                 );
             }

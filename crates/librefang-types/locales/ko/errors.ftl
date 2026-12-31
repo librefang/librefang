@@ -327,3 +327,11 @@ api-error-rate-limited = 요청 제한을 초과했습니다. 나중에 다시 �
 # call returns the literal key as the response body and `$error` interpolation never runs.
 api-error-generic = 오류: { $error }
 api-error-agent-manifest-conflict = 매니페스트가 오래되었습니다. 로드한 뒤 다른 사용자가 이 에이전트를 저장했습니다. 다시 로드한 뒤 변경 사항을 다시 적용하세요.
+
+api-error-agent-name-empty = 에이전트 이름은 비워 둘 수 없습니다
+api-error-agent-name-too-long = 에이전트 이름이 { $max }바이트를 초과합니다
+api-error-agent-desc-too-long = 에이전트 설명이 { $max }바이트를 초과합니다
+api-error-agent-prompt-too-long = 에이전트 프롬프트가 { $max }바이트를 초과합니다
+api-error-agent-missing-tools = 업데이트할 도구를 지정하세요
+api-error-webhook-invalid-token = 웹훅 토큰이 없거나 유효하지 않습니다
+api-error-webhook-url-unsafe = 웹훅 URL이 거부되었습니다. 사유는 { $error }입니다

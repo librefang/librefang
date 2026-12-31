@@ -46,7 +46,28 @@ def expect(condition, label):
         raise AssertionError(f"FAIL [{label}]")
 
 
+def check_error_translations():
+    """Check actual API call sites even when every locale lacks the same key."""
+    source = ROOT / "crates/librefang-api/src"
+    pattern = re.compile(r'\.t(?:_args)?\(\s*"(api-error-[\w-]+)"')
+    keys = set()
+    for path in source.rglob("*.rs"):
+        if "tests" in path.parts or path.stem.endswith("tests"):
+            continue
+        text = re.sub(r"(?m)^\s*//.*$", "", path.read_text(encoding="utf-8"))
+        keys.update(pattern.findall(text))
+    expect(keys, "no API translation keys found")
+    locales = ROOT / "crates/librefang-types/locales"
+    files = sorted(locales.glob("*/errors.ftl"))
+    expect(locales / "en/errors.ftl" in files, "missing default error catalog")
+    for path in files:
+        declared = set(re.findall(r"(?m)^(api-error-[\w-]+)\s*=", path.read_text(encoding="utf-8")))
+        missing = sorted(keys - declared)
+        expect(not missing, f"{path}: missing error messages {missing}")
+
+
 def main():
+    check_error_translations()
     mod = load_codegen_module()
     tag_ops = mod.load_ops()
 

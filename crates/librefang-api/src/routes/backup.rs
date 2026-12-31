@@ -449,14 +449,14 @@ pub async fn create_backup(
         Ok(Err(BackupBuildError::CreateDir(msg))) => {
             let t = ErrorTranslator::new(super::resolve_lang(lang.as_ref()));
             return ApiErrorResponse::internal(
-                t.t_args("api-error-backup-create-dir-failed", &[("error", &msg)]),
+                t.t_args("api-error-backup-dir-create-failed", &[("error", &msg)]),
             )
             .into_json_tuple();
         }
         Ok(Err(BackupBuildError::CreateFile(msg))) => {
             let t = ErrorTranslator::new(super::resolve_lang(lang.as_ref()));
             return ApiErrorResponse::internal(
-                t.t_args("api-error-backup-create-file-failed", &[("error", &msg)]),
+                t.t_args("api-error-backup-file-create-failed", &[("error", &msg)]),
             )
             .into_json_tuple();
         }
@@ -630,7 +630,7 @@ pub async fn delete_backup(
     }
     if !filename.ends_with(".zip") {
         let t = ErrorTranslator::new(super::resolve_lang(lang.as_ref()));
-        return ApiErrorResponse::bad_request(t.t("api-error-backup-must-be-zip"))
+        return ApiErrorResponse::bad_request(t.t("api-error-backup-invalid-filename-zip"))
             .into_json_tuple()
             .into_response();
     }
@@ -1052,7 +1052,7 @@ pub async fn restore_backup(
     let filename = match req.get("filename").and_then(|v| v.as_str()) {
         Some(f) => f.to_string(),
         None => {
-            return ApiErrorResponse::bad_request(t.t("api-error-backup-missing-filename"))
+            return ApiErrorResponse::bad_request(t.t("api-error-file-missing-filename"))
                 .into_json_tuple();
         }
     };
@@ -1063,7 +1063,7 @@ pub async fn restore_backup(
             .into_json_tuple();
     }
     if !filename.ends_with(".zip") {
-        return ApiErrorResponse::bad_request(t.t("api-error-backup-must-be-zip"))
+        return ApiErrorResponse::bad_request(t.t("api-error-backup-invalid-filename-zip"))
             .into_json_tuple();
     }
 

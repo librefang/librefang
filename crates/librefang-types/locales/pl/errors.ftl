@@ -327,3 +327,11 @@ api-error-rate-limited = Przekroczono limit żądań. Spróbuj ponownie późnie
 # call returns the literal key as the response body and `$error` interpolation never runs.
 api-error-generic = Błąd: { $error }
 api-error-agent-manifest-conflict = Nieaktualny manifest: ktoś zapisał tego agenta po jego wczytaniu. Wczytaj ponownie i zastosuj zmianę jeszcze raz.
+
+api-error-agent-name-empty = Nazwa agenta nie może być pusta
+api-error-agent-name-too-long = Nazwa agenta przekracza { $max } bajtów
+api-error-agent-desc-too-long = Opis agenta przekracza { $max } bajtów
+api-error-agent-prompt-too-long = Prompt agenta przekracza { $max } bajtów
+api-error-agent-missing-tools = Wskaż narzędzia do zaktualizowania
+api-error-webhook-invalid-token = Brak tokenu webhooka lub token jest nieprawidłowy
+api-error-webhook-url-unsafe = Odrzucono adres URL webhooka z powodu błędu: { $error }

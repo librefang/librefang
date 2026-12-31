@@ -422,7 +422,7 @@ pub async fn pairing_notify(
         let t = ErrorTranslator::new(super::resolve_lang(lang.as_ref()));
         (
             t.t("api-error-pairing-not-enabled"),
-            t.t("api-error-pairing-message-required"),
+            t.t("api-error-message-required"),
         )
     };
     if !state.kernel.config_ref().pairing.enabled {
