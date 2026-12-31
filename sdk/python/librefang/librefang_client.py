@@ -131,10 +131,13 @@ class LibreFang:
             raise LibreFangError(f"Connection error: {e.reason}") from e
 
         try:
+            # HTTPResponse.read(n) can wait for further HTTP chunks to fill n
+            # bytes. Deliver each available SSE chunk without waiting for EOF.
+            read_chunk = getattr(resp, "read1", resp.read)
             buffer = b""
             data_lines = []
             while True:
-                chunk = resp.read(4096)
+                chunk = read_chunk(4096)
                 if not chunk:
                     break
                 buffer += chunk

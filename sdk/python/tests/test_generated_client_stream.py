@@ -1,9 +1,37 @@
 from __future__ import annotations
 
+from http.client import HTTPResponse
+from io import BytesIO
+
 import pytest
 
 from librefang import librefang_client as client_module
 from librefang.librefang_client import LibreFang
+
+
+def test_short_event_is_delivered_before_next_http_chunk(monkeypatch):
+    event = b'data: {"content":"hi"}\n\ndata: [DONE]\n\n'
+
+    class PendingStream(BytesIO):
+        def readline(self, *args):
+            line = super().readline(*args)
+            if not line:
+                raise TimeoutError("the server is keeping the HTTP connection open")
+            return line
+
+    class Socket:
+        def makefile(self, mode):
+            return PendingStream(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                + b"%x\r\n" % len(event) + event + b"\r\n"
+            )
+
+    response = HTTPResponse(Socket())
+    response.begin()
+    monkeypatch.setattr(client_module, "urlopen", lambda *args, **kwargs: response)
+    client = LibreFang("http://example.test")
+    assert list(client.agents.send_message_stream("agent", message="hi")) == [{"content": "hi"}]
+    assert response.closed
 
 
 class FakeStreamResponse:
