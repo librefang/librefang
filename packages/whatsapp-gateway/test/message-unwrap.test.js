@@ -15,15 +15,11 @@
 //       wrapper.
 
 const assert = require('node:assert/strict');
-const { describe, it, after } = require('node:test');
+const { describe, it } = require('node:test');
 
-// index.js performs work at require-time (DB init); point it at a temp DB
-// and a port nothing is listening on so the http server is created but the
-// require.main guard keeps it from actually starting.
-process.env.WHATSAPP_DB_PATH = '/tmp/test-wa-unwrap-' + process.pid + '.db';
 process.env.LIBREFANG_URL = 'http://127.0.0.1:24599';
 
-const { unwrapMessageWrappers, MAX_UNWRAP_DEPTH } = require('../index.js');
+const { unwrapMessageWrappers, MAX_UNWRAP_DEPTH } = require('../test-support/gateway.js');
 
 // Synthetic inner payload — what handlers actually want to read.
 function makeText(text, quotedText) {
@@ -228,20 +224,4 @@ describe('unwrapMessageWrappers — contextInfo resolves after unwrap (f)', () =
       'quoted via deep nesting',
     );
   });
-});
-
-// Force exit — index.js leaves the SQLite handle + reconnect/catchup
-// setInterval timers attached to the event loop. Without this hook the test
-// process hangs after all assertions pass. Pattern mirrors index.test.js:1277.
-after(() => {
-  try {
-    const fs = require('node:fs');
-    const dbPath = process.env.WHATSAPP_DB_PATH;
-    if (dbPath && fs.existsSync(dbPath)) {
-      fs.unlinkSync(dbPath);
-      try { fs.unlinkSync(dbPath + '-wal'); } catch {}
-      try { fs.unlinkSync(dbPath + '-shm'); } catch {}
-    }
-  } catch {}
-  setTimeout(() => process.exit(0), 100);
 });

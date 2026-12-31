@@ -8,15 +8,11 @@
 const assert = require('node:assert/strict');
 const { describe, it, beforeEach } = require('node:test');
 
-// Override DB path before requiring the module — same pattern as index.test.js.
-process.env.WHATSAPP_DB_PATH =
-  '/tmp/test-wa-gateway-roster-' + process.pid + '.db';
-
 const {
   getGroupParticipants,
   invalidateGroupRoster,
   groupMetadataCache,
-} = require('../index.js');
+} = require('../test-support/gateway.js');
 
 const GROUP_JID = '120363000000000000@g.us';
 
