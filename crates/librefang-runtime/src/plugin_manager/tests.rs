@@ -231,24 +231,38 @@ async fn test_list_registry_plugins_enriched() {
 
 /// Integration test: install from GitHub registry, run hook, then remove.
 /// Ignored by default — requires network access.
-#[tokio::test]
-#[ignore]
-async fn test_registry_install_run_remove() {
-    // 1. Install echo-memory from registry
+#[test]
+#[ignore = "requires the public plugin registry and python3"]
+fn test_registry_install_run_remove() {
+    // Never install over (or remove) an operator's plugin of the same name.
+    let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let mut guard = RegistryEnvGuard::default();
+    guard.set("LIBREFANG_HOME", Some(home.path().to_str().unwrap()));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(registry_install_run_remove());
+}
+
+async fn registry_install_run_remove() {
+    const NAME: &str = "keyword-memory";
+    // 1. Install keyword-memory from registry
     let source = PluginSource::Registry {
-        name: "echo-memory".to_string(),
+        name: NAME.to_string(),
         github_repo: None,
     };
     let info = install_plugin(&source)
         .await
         .expect("registry install failed");
-    assert_eq!(info.manifest.name, "echo-memory");
-    assert_eq!(info.manifest.version, "0.1.0");
+    assert_eq!(info.manifest.name, NAME);
+    assert!(!info.manifest.version.is_empty());
     assert!(info.hooks_valid);
 
     // 2. List should include it
     let plugins = list_plugins();
-    assert!(plugins.iter().any(|p| p.manifest.name == "echo-memory"));
+    assert!(plugins.iter().any(|p| p.manifest.name == "keyword-memory"));
 
     // 3. Run ingest hook
     let ingest_path = info.path.join("hooks/ingest.py");
@@ -265,19 +279,31 @@ async fn test_registry_install_run_remove() {
         use tokio::io::AsyncWriteExt;
         let stdin = child.stdin.as_mut().unwrap();
         stdin
-            .write_all(br#"{"type":"ingest","agent_id":"test-001","message":"Hello world"}"#)
+            .write_all(
+                br#"{"type":"ingest","agent_id":"test-001","message":"Testing librefangkeyword"}"#,
+            )
             .await
             .unwrap();
     }
     child.stdin.take(); // close stdin
     let out = child.wait_with_output().await.unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("ingest_result"), "got: {stdout}");
-    assert!(stdout.contains("echo-memory"), "got: {stdout}");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["type"], "ingest_result");
+    assert!(
+        result["memories"][0]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("librefangkeyword")),
+        "got: {result}"
+    );
 
     // 4. Remove
-    remove_plugin("echo-memory").expect("remove failed");
-    assert!(get_plugin_info("echo-memory").is_err());
+    remove_plugin(NAME).expect("remove failed");
+    assert!(get_plugin_info(NAME).is_err());
 }
 
 /// Sanity: a manifest with no `[i18n.*]` tables yields an empty map,
@@ -576,17 +602,14 @@ fn embedded_pubkeys_slot0_has_no_expiry() {
     );
 }
 
-/// Official registry defaults to the worker-signed mirror — the GitHub
-/// repo has no committed `index.json`, so any other choice would lose
-/// the only end-to-end Ed25519-verifiable path.
 #[test]
-fn registry_index_urls_official_defaults_to_worker_mirror() {
+fn registry_index_urls_official_use_signed_plugin_index() {
     let (idx, sig) = registry_index_urls("librefang/librefang-registry", None, None);
-    assert_eq!(idx, "https://stats.librefang.ai/api/registry/index.json");
     assert_eq!(
-        sig,
-        "https://stats.librefang.ai/api/registry/index.json.sig"
+        idx,
+        "https://raw.githubusercontent.com/librefang/librefang-registry/main/plugins-index.json"
     );
+    assert_eq!(sig, format!("{idx}.sig"));
 }
 
 /// Self-hosted forks fall back to GitHub raw — keeps the existing path
