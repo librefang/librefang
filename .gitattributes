@@ -1,3 +1,20 @@
+# These files are hashed byte-for-byte by xtask and manifest validators.
+openapi.json text eol=lf
+librefang.toml.example text eol=lf
+examples/custom-agent/agent.toml text eol=lf
+deploy/helm/librefang/files/*.toml text eol=lf
+deploy/kubernetes/overlays/managed-config/**/*.toml text eol=lf
+
+# Tauri writes these schemas with LF even on Windows.
+crates/librefang-desktop/gen/schemas/desktop-schema.json text eol=lf
+crates/librefang-desktop/gen/schemas/windows-schema.json text eol=lf
+
+# Biome formats the docs source with LF, including on Windows.
+docs/src/**/*.ts text eol=lf
+docs/src/**/*.tsx text eol=lf
+docs/src/**/*.mjs text eol=lf
+docs/src/**/*.css text eol=lf
+
 # Force LF line endings on golden fixtures and embedded comparison data so
 # Windows checkouts preserve the bytes used by tests. The API JSON test also
 # normalizes CRLF, but the attribute remains defense in depth for new fixtures.
