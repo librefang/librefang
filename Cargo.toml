@@ -114,7 +114,7 @@ r2d2_sqlite = "0.36"
 # SurrealDB 4.0 removed `kv-rocksdb`; the embedded engine is `kv-surrealkv`.
 surrealdb = { version = "=4.1.0", default-features = false, features = ["kv-surrealkv", "protocol-ws", "protocol-http"] }
 surrealdb-core = { version = "=4.1.0", default-features = false }
-surrealdb-types = { version = "=4.1.0", default-features = false }
+surrealdb-types = { version = "=4.1.5", default-features = false }
 
 # CLI
 clap = { version = "4", features = ["derive"] }
@@ -159,7 +159,7 @@ rmcp = { version = "3.9", default-features = false, features = ["client", "trans
 # marked breaking by upstream, so a caret bump (5.x) could change
 # wire-format expectations between minor releases without warning.
 # Bumping this pin is an explicit, reviewed change.
-agent-client-protocol = { version = "=5.9.0", features = ["unstable", "stdio"] }
+agent-client-protocol = { version = "=5.10.0", features = ["unstable", "stdio"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 
 # WebSocket client (for Discord/Slack gateway)
