@@ -29398,3 +29398,110 @@ fn unowned_recall_follows_the_agents_live_manifest() {
     );
     kernel.shutdown();
 }
+
+/// The recorder is the first writer into the session artifact store, which
+/// landed upstream without one. So this drives the real path rather than a
+/// fake: a booted kernel with the store attached exactly as `boot_with_config`
+/// does it, a record through the `ArtifactRecorder` trait, and the bytes back
+/// out of the store. The sweep is here too because it is the half that walks
+/// disk.
+#[test]
+fn artifact_capture_writes_through_the_attached_store() {
+    use librefang_runtime::kernel_handle::ArtifactRecorder;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = KernelConfig {
+        home_dir: dir.path().to_path_buf(),
+        data_dir: dir.path().join("data"),
+        ..KernelConfig::default()
+    };
+    let kernel = LibreFangKernel::boot_with_config(config).expect("kernel should boot");
+    let store = kernel
+        .memory
+        .substrate
+        .artifacts()
+        .expect("boot attaches the artifact store");
+
+    let session = librefang_types::agent::SessionId(uuid::Uuid::new_v4());
+    kernel
+        .record_artifact(session, "notes/a.txt", b"first\n", None)
+        .expect("record ok");
+    let rows = store.list(&session.0.to_string()).expect("list ok");
+    assert_eq!(rows.len(), 1, "one version recorded for the session");
+    assert_eq!(rows[0].path, "notes/a.txt");
+    assert_eq!(
+        rows[0].message_id, None,
+        "the tool-dispatch boundary has no message id to attribute, and inventing one would read as real attribution later"
+    );
+    let (_, bytes) = store
+        .read(&session.0.to_string(), "notes/a.txt", rows[0].version)
+        .expect("read ok")
+        .expect("the blob reads back");
+    assert_eq!(bytes, b"first\n");
+
+    // The end-of-turn sweep is what catches files a command wrote: it takes
+    // anything modified since the turn began and nothing older.
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("built.txt"), b"from a command\n").unwrap();
+    let now = std::time::SystemTime::now();
+    let swept = kernel
+        .sweep_workspace_artifacts(session, &ws, now - std::time::Duration::from_secs(5))
+        .expect("sweep ok");
+    assert_eq!(swept, 1, "a file modified inside the window is recorded");
+    let beyond_turn_start = kernel
+        .sweep_workspace_artifacts(session, &ws, now + std::time::Duration::from_secs(60))
+        .expect("sweep ok");
+    assert_eq!(
+        beyond_turn_start, 0,
+        "the sweep never reaches past the turn start"
+    );
+    assert_eq!(
+        store.list(&session.0.to_string()).expect("list ok").len(),
+        2,
+        "the sweep wrote its own row alongside the recorded one"
+    );
+    kernel.shutdown();
+}
+
+/// `[artifacts] retention_days` is enforced by the daily retention sweep: an expired version goes, row and blob, and a recent one stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn retention_sweep_prunes_expired_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = KernelConfig {
+        home_dir: dir.path().to_path_buf(),
+        data_dir: dir.path().join("data"),
+        ..KernelConfig::default()
+    };
+    config.artifacts.retention_days = 1;
+    let kernel = LibreFangKernel::boot_with_config(config).expect("kernel should boot");
+    let store = kernel.memory.substrate.artifacts().expect("store attached");
+    let blobs = || {
+        std::fs::read_dir(dir.path().join("artifacts/blobs"))
+            .unwrap()
+            .flat_map(|prefix| std::fs::read_dir(prefix.unwrap().path()).unwrap())
+            .count()
+    };
+    let old = store.put("s1", None, "a.txt", b"old", None).unwrap();
+    store.put("s1", None, "a.txt", b"new", None).unwrap();
+    assert_eq!(blobs(), 2);
+    kernel
+        .memory
+        .substrate
+        .pool()
+        .get()
+        .unwrap()
+        .execute(
+            "UPDATE artifacts SET created_at = datetime('now', '-2 days') WHERE id = ?1",
+            [&old.id],
+        )
+        .unwrap();
+
+    kernel.run_db_retention_sweep_once().await;
+
+    let left = store.versions("s1", "a.txt").unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].version, 2);
+    assert_eq!(blobs(), 1, "the expired blob goes with its row");
+    kernel.shutdown();
+}

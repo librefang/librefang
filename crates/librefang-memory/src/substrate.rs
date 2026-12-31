@@ -27,7 +27,7 @@ use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::Connection;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -75,6 +75,10 @@ pub struct MemorySubstrate {
     roster: RosterStore,
     channel_bindings: ChannelBindingStore,
     workflow_store: WorkflowStore,
+    /// Session artifact store. `None` until the kernel boot path attaches it
+    /// with `[artifacts] blob_dir` (or `<home>/artifacts`); test substrates
+    /// that never attach one make artifact capture a no-op.
+    artifacts: Option<crate::artifact_store::ArtifactStore>,
     chunk_config: ChunkConfig,
     /// Upper bound, in characters, on the text of a single episodic memory row written by the agent loop's per-turn writer (#7911).
     /// Zero disables the cap.
@@ -336,6 +340,7 @@ impl MemorySubstrate {
             roster: RosterStore::new(pool.clone()),
             channel_bindings: ChannelBindingStore::new(pool.clone()),
             workflow_store: WorkflowStore::new(pool.clone()),
+            artifacts: None,
             consolidation: ConsolidationEngine::new(pool, decay_rate),
             chunk_config,
             max_episodic_chars: DEFAULT_MAX_EPISODIC_CHARS,
@@ -374,6 +379,7 @@ impl MemorySubstrate {
             roster: RosterStore::new(pool.clone()),
             channel_bindings: ChannelBindingStore::new(pool.clone()),
             workflow_store: WorkflowStore::new(pool.clone()),
+            artifacts: None,
             consolidation: ConsolidationEngine::new(pool, decay_rate),
             chunk_config,
             max_episodic_chars: DEFAULT_MAX_EPISODIC_CHARS,
@@ -403,6 +409,23 @@ impl MemorySubstrate {
     /// Get a reference to the workflow run store.
     pub fn workflow_store(&self) -> &WorkflowStore {
         &self.workflow_store
+    }
+
+    /// Attach the session artifact store, rooted at `blob_root`.
+    ///
+    /// Called once from the kernel boot path with `[artifacts] blob_dir` or
+    /// `<home>/artifacts`. Until it is called, [`Self::artifacts`] is `None`
+    /// and the runtime's artifact capture no-ops, which is what every test
+    /// substrate that does not ask for one gets.
+    pub fn attach_artifact_store(&mut self, blob_root: PathBuf) {
+        let store = crate::artifact_store::ArtifactStore::new(self.pool.clone(), blob_root);
+        self.sessions.attach_artifact_store(store.clone());
+        self.artifacts = Some(store);
+    }
+
+    /// The session artifact store, when the boot path attached one.
+    pub fn artifacts(&self) -> Option<&crate::artifact_store::ArtifactStore> {
+        self.artifacts.as_ref()
     }
 
     /// Force a WAL checkpoint on the shared connection pool.
@@ -544,8 +567,7 @@ impl MemorySubstrate {
     /// the deleted agent's content searchable, which is a privacy
     /// regression rather than a recoverable hygiene issue.
     pub fn remove_agent(&self, agent_id: AgentId) -> LibreFangResult<()> {
-        let conn = self.pool.get().map_err(LibreFangError::memory)?;
-        remove_agent_inner(&conn, agent_id)
+        remove_agent_inner(&self.pool, self.artifacts.as_ref(), agent_id)
     }
 
     /// Load all agent entries from persistent storage.
@@ -2058,13 +2080,11 @@ impl MemorySubstrate {
     /// strategy (e.g. adding a new per-agent table) only has to land in
     /// one place — the sync method and this wrapper both delegate.
     pub async fn remove_agent_async(&self, agent_id: AgentId) -> LibreFangResult<()> {
-        let conn = self.pool.clone();
-        tokio::task::spawn_blocking(move || {
-            let conn = conn.get().map_err(LibreFangError::memory)?;
-            remove_agent_inner(&conn, agent_id)
-        })
-        .await
-        .map_err(|e| LibreFangError::Internal(e.to_string()))?
+        let pool = self.pool.clone();
+        let artifacts = self.artifacts.clone();
+        tokio::task::spawn_blocking(move || remove_agent_inner(&pool, artifacts.as_ref(), agent_id))
+            .await
+            .map_err(|e| LibreFangError::Internal(e.to_string()))?
     }
 
     /// Async wrapper for [`Self::structured_get`].
@@ -2182,19 +2202,27 @@ impl MemorySubstrate {
 /// `*_agent` methods on the individual stores so a new agent-scoped table
 /// only has to be added in one place.
 ///
-/// The caller passes in an already-acquired `PooledConnection`; this
-/// function only owns the transaction lifecycle.
-fn remove_agent_inner(conn: &Connection, agent_id: AgentId) -> LibreFangResult<()> {
+/// Takes the pool rather than a connection, because the blobs of the agent's captured files are reclaimed after the commit, with the connection already returned.
+fn remove_agent_inner(
+    pool: &Pool<SqliteConnectionManager>,
+    artifacts: Option<&crate::artifact_store::ArtifactStore>,
+    agent_id: AgentId,
+) -> LibreFangResult<()> {
+    let conn = pool.get().map_err(LibreFangError::memory)?;
     let id = agent_id.0.to_string();
     let tx = conn
         .unchecked_transaction()
         .map_err(LibreFangError::memory)?;
-    crate::session::execute_session_agent_deletes(&tx, &id)?;
+    let artifact_hashes = crate::session::execute_session_agent_deletes(&tx, &id)?;
     crate::structured::execute_structured_agent_deletes(&tx, &id)?;
     // An ephemeral worker's run record is owned by the agent that spawned it (#7752).
     // Deleting the parent takes its workers with it in this same transaction — "retention follows the parent, no orphans by construction" is the entire claim `ephemeral_runs` makes.
     crate::ephemeral_run_store::execute_ephemeral_run_agent_deletes(&tx, &id)?;
     tx.commit().map_err(LibreFangError::memory)?;
+    drop(conn);
+    if let Some(store) = artifacts {
+        store.reclaim_blobs(&artifact_hashes);
+    }
     Ok(())
 }
 
@@ -2355,6 +2383,124 @@ impl Memory for MemorySubstrate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every path that deletes a session takes the files captured for it along, rows and blobs, and leaves other sessions' files alone (#3548, #8645).
+    #[tokio::test]
+    async fn deleting_a_session_deletes_its_captured_files() {
+        type Delete = fn(&MemorySubstrate, &Session, &Session);
+        let paths: [(&str, Delete); 7] = [
+            ("delete_session", |s, doomed, _| {
+                s.delete_session(doomed.id).unwrap();
+            }),
+            ("delete_session_only", |s, doomed, _| {
+                s.delete_session_only(doomed.id).unwrap();
+            }),
+            ("delete_agent_sessions", |s, doomed, _| {
+                s.delete_agent_sessions(doomed.agent_id).unwrap();
+            }),
+            ("remove_agent", |s, doomed, _| {
+                s.remove_agent(doomed.agent_id).unwrap();
+            }),
+            ("cleanup_expired_sessions", |s, doomed, _| {
+                backdate_session(s, doomed.id);
+                assert_eq!(s.cleanup_expired_sessions(30).unwrap(), [doomed.id]);
+            }),
+            ("cleanup_excess_sessions", |s, doomed, _| {
+                backdate_session(s, doomed.id);
+                s.create_session(doomed.agent_id).unwrap();
+                assert_eq!(s.cleanup_excess_sessions(1).unwrap(), [doomed.id]);
+            }),
+            ("cleanup_orphan_sessions", |s, _, kept| {
+                assert_eq!(s.cleanup_orphan_sessions(&[kept.agent_id]).unwrap(), 1);
+            }),
+        ];
+        for (name, delete) in paths {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut substrate = MemorySubstrate::open_in_memory(0.1).unwrap();
+            substrate.attach_artifact_store(tmp.path().join("artifacts"));
+            let doomed = substrate.create_session(AgentId::new()).unwrap();
+            let kept = substrate.create_session(AgentId::new()).unwrap();
+            let store = substrate.artifacts().unwrap().clone();
+            let (doomed_sid, kept_sid) = (doomed.id.0.to_string(), kept.id.0.to_string());
+            store
+                .put(&doomed_sid, None, "a.txt", b"secret", None)
+                .unwrap();
+            store
+                .put(&doomed_sid, None, "b.txt", b"shared", None)
+                .unwrap();
+            store
+                .put(&kept_sid, None, "b.txt", b"shared", None)
+                .unwrap();
+
+            delete(&substrate, &doomed, &kept);
+
+            assert!(store.list(&doomed_sid).unwrap().is_empty(), "{name}");
+            assert!(
+                store.read(&kept_sid, "b.txt", 1).unwrap().is_some(),
+                "{name}"
+            );
+            // Nothing is left for the full sweep: the secret blob went with the session.
+            assert_eq!(store.sweep_unreferenced_blobs().unwrap(), 0, "{name}");
+        }
+    }
+
+    fn backdate_session(substrate: &MemorySubstrate, id: SessionId) {
+        substrate
+            .pool
+            .get()
+            .unwrap()
+            .execute(
+                "UPDATE sessions SET updated_at = '2020-01-01T00:00:00+00:00' WHERE id = ?1",
+                [id.0.to_string()],
+            )
+            .unwrap();
+    }
+
+    /// `delete_session` cascades to child sessions, so their captured files go too.
+    #[test]
+    fn deleting_a_parent_session_deletes_the_files_of_its_children() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut substrate = MemorySubstrate::open_in_memory(0.1).unwrap();
+        substrate.attach_artifact_store(tmp.path().join("artifacts"));
+        let agent = AgentId::new();
+        let parent = substrate.create_session(agent).unwrap();
+        let child = substrate.create_session(agent).unwrap();
+        substrate
+            .pool
+            .get()
+            .unwrap()
+            .execute(
+                "UPDATE sessions SET parent_session_id = ?1 WHERE id = ?2",
+                [parent.id.0.to_string(), child.id.0.to_string()],
+            )
+            .unwrap();
+        let store = substrate.artifacts().unwrap().clone();
+        let child_sid = child.id.0.to_string();
+        store
+            .put(&child_sid, None, "a.txt", b"child", None)
+            .unwrap();
+
+        substrate.delete_session(parent.id).unwrap();
+
+        assert!(store.list(&child_sid).unwrap().is_empty());
+        assert_eq!(store.sweep_unreferenced_blobs().unwrap(), 0);
+    }
+
+    /// Artifact capture no-ops until the boot path attaches a store; once
+    /// attached, the shared pool backs it.
+    #[test]
+    fn artifact_store_is_absent_until_attached() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut substrate = MemorySubstrate::open_in_memory(0.1).unwrap();
+        assert!(substrate.artifacts().is_none());
+
+        substrate.attach_artifact_store(tmp.path().join("artifacts"));
+
+        let store = substrate.artifacts().expect("store attached");
+        let record = store.put("s1", None, "notes/a.md", b"hi", None).unwrap();
+        assert_eq!(record.size_bytes, 2);
+        assert_eq!(store.read("s1", "notes/a.md", 1).unwrap().unwrap().1, b"hi");
+    }
 
     /// #8645: a second conversation's compaction must not remove the first one's
     /// summary.
