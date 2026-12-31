@@ -55,7 +55,7 @@ pub struct LaneQuery {
     pub session_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct LaneBody {
     pub session_id: Option<String>,
 }
@@ -91,6 +91,20 @@ fn parse_session(raw: Option<&str>) -> Result<SessionId, String> {
 }
 
 /// GET `/agents/{id}/queue?session_id=…` — the lane as the operator sees it.
+#[utoipa::path(
+    get,
+    path = "/api/agents/{id}/queue",
+    tag = "agents",
+    summary = "Inspect the turn queue for an agent session",
+    operation_id = "get_agent_queue",
+    params(
+        ("id" = String, Path, description = "ID"),
+        ("session_id" = Option<String>, Query, description = "Session ID. Defaults to the main session"),
+    ),
+    responses(
+        (status = 200, description = "Inspect the turn queue for an agent session", body = crate::types::JsonObject),
+    )
+)]
 pub async fn get_lane(
     State(state): State<Arc<AppState>>,
     api_user: ApiUser,
@@ -131,6 +145,20 @@ pub async fn get_lane(
 }
 
 /// DELETE `/agents/{id}/queue/{admission_id}` — drop a queued or lost turn.
+#[utoipa::path(
+    delete,
+    path = "/api/agents/{id}/queue/{admission_id}",
+    tag = "agents",
+    summary = "Discard a queued turn by admission ID",
+    operation_id = "discard_agent_turn",
+    params(
+        ("id" = String, Path, description = "ID"),
+        ("admission_id" = String, Path, description = "Admission ID"),
+    ),
+    responses(
+        (status = 200, description = "Discard a queued turn by admission ID", body = crate::types::JsonObject),
+    )
+)]
 pub async fn discard(
     State(state): State<Arc<AppState>>,
     api_user: ApiUser,
@@ -152,6 +180,20 @@ pub async fn discard(
 }
 
 /// POST `/agents/{id}/queue/pause` — hold the lane; nothing is claimed.
+#[utoipa::path(
+    post,
+    path = "/api/agents/{id}/queue/pause",
+    tag = "agents",
+    summary = "Pause an agent session queue",
+    operation_id = "pause_agent_queue",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    request_body = LaneBody,
+    responses(
+        (status = 200, description = "Pause an agent session queue", body = crate::types::JsonObject),
+    )
+)]
 pub async fn pause(
     State(state): State<Arc<AppState>>,
     api_user: ApiUser,
@@ -162,6 +204,20 @@ pub async fn pause(
 }
 
 /// POST `/agents/{id}/queue/resume` — release the lane and start draining.
+#[utoipa::path(
+    post,
+    path = "/api/agents/{id}/queue/resume",
+    tag = "agents",
+    summary = "Resume an agent session queue",
+    operation_id = "resume_agent_queue",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    request_body = LaneBody,
+    responses(
+        (status = 200, description = "Resume an agent session queue", body = crate::types::JsonObject),
+    )
+)]
 pub async fn resume(
     State(state): State<Arc<AppState>>,
     api_user: ApiUser,

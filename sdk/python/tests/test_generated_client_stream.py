@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from http.client import HTTPResponse
+from io import BytesIO
+
 import pytest
 
 from librefang import librefang_client as client_module
@@ -112,3 +115,48 @@ def test_stream_consumer_close_ignores_response_close_error(monkeypatch):
     stream.close()
 
     assert response.closed
+
+@pytest.mark.parametrize("sep", [b"\r", b"\r\n", b"\n"])
+def test_split_bom_compact_and_multiline_data(monkeypatch, sep):
+    raw = b'\xef\xbb\xbfdata:{"text":' + sep + b'data: "ok"}' + sep + sep
+    response = FakeStreamResponse([bytes([b]) for b in raw] + [b""])
+    monkeypatch.setattr(client_module, "urlopen", lambda *args, **kwargs: response)
+    assert list(LibreFang("http://example.test").system.logs_stream()) == [{"text": "ok"}]
+
+
+def test_short_stream_preserves_complete_events_only(monkeypatch):
+    class Socket:
+        def makefile(self, mode):
+            return BytesIO(
+                b'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n'
+                b'data: {"text":"ok"}\n\ndata: {"text":"bad'
+            )
+
+    response = HTTPResponse(Socket())
+    response.begin()
+    monkeypatch.setattr(client_module, "urlopen", lambda *args, **kwargs: response)
+    stream = LibreFang("http://example.test").system.logs_stream()
+    assert next(stream) == {"text": "ok"}
+    with pytest.raises(client_module.LibreFangError, match="Content-Length"):
+        next(stream)
+
+
+def test_partial_error_body_keeps_status(monkeypatch):
+    from http.client import IncompleteRead
+    from urllib.error import HTTPError
+
+    class Broken(BytesIO):
+        def read(self, *args):
+            raise IncompleteRead(b"partial", 8)
+
+    def fail(*args, **kwargs):
+        raise HTTPError("http://example.test", 502, "Bad Gateway", {}, Broken())
+
+    monkeypatch.setattr(client_module, "urlopen", fail)
+    client = LibreFang("http://example.test")
+    for call in (client.system.health, lambda: list(client.system.logs_stream())):
+        with pytest.raises(client_module.LibreFangError) as caught:
+            call()
+        assert caught.value.status == 502
+        assert caught.value.body == "partial"
+        assert isinstance(caught.value.__cause__, IncompleteRead)

@@ -29,7 +29,7 @@ pub(crate) mod lifecycle;
 mod messaging;
 mod observability;
 mod sessions;
-mod turn_queue;
+pub(crate) mod turn_queue;
 mod uploads;
 
 pub use attachments::*;

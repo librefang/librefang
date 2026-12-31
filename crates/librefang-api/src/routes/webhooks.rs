@@ -514,6 +514,15 @@ fn redact_webhook_secret(webhook: &serde_json::Value) -> serde_json::Value {
 }
 
 /// GET /api/webhooks/events — List all event webhook subscriptions.
+#[utoipa::path(
+    get,
+    path = "/api/webhooks/events",
+    tag = "webhooks",
+    summary = "List event webhook subscriptions",
+    responses(
+        (status = 200, description = "List event webhook subscriptions", body = crate::types::JsonArray),
+    )
+)]
 pub async fn list_event_webhooks() -> impl IntoResponse {
     let store = EVENT_WEBHOOKS.read().await;
     let list: Vec<serde_json::Value> = store.values().map(redact_webhook_secret).collect();
@@ -521,6 +530,16 @@ pub async fn list_event_webhooks() -> impl IntoResponse {
 }
 
 /// POST /api/webhooks/events — Create a new event webhook subscription.
+#[utoipa::path(
+    post,
+    path = "/api/webhooks/events",
+    tag = "webhooks",
+    summary = "Create an event webhook subscription",
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 201, description = "Create an event webhook subscription", body = crate::types::JsonObject),
+    )
+)]
 pub async fn create_event_webhook(
     lang: Option<axum::Extension<RequestLanguage>>,
     Json(req): Json<serde_json::Value>,
@@ -598,6 +617,19 @@ pub async fn create_event_webhook(
 }
 
 /// PUT /api/webhooks/events/{id} — Update an event webhook subscription.
+#[utoipa::path(
+    put,
+    path = "/api/webhooks/events/{id}",
+    tag = "webhooks",
+    summary = "Update an event webhook subscription",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 200, description = "Update an event webhook subscription", body = crate::types::JsonObject),
+    )
+)]
 pub async fn update_event_webhook(
     Path(id): Path<String>,
     lang: Option<axum::Extension<RequestLanguage>>,
@@ -656,6 +688,18 @@ pub async fn update_event_webhook(
 }
 
 /// DELETE /api/webhooks/events/{id} — Remove an event webhook subscription.
+#[utoipa::path(
+    delete,
+    path = "/api/webhooks/events/{id}",
+    tag = "webhooks",
+    summary = "Delete an event webhook subscription",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 204, description = "Delete an event webhook subscription"),
+    )
+)]
 pub async fn delete_event_webhook(
     Path(id): Path<String>,
     lang: Option<axum::Extension<RequestLanguage>>,
@@ -679,6 +723,15 @@ pub async fn delete_event_webhook(
 // ---------------------------------------------------------------------------
 
 /// GET /api/webhooks — List all webhook subscriptions (secrets redacted).
+#[utoipa::path(
+    get,
+    path = "/api/webhooks",
+    tag = "webhooks",
+    summary = "List webhook subscriptions with secrets redacted",
+    responses(
+        (status = 200, description = "List webhook subscriptions with secrets redacted", body = crate::types::JsonObject),
+    )
+)]
 pub async fn list_webhooks(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let webhooks: Vec<_> = state
         .webhook_store
@@ -695,6 +748,18 @@ pub async fn list_webhooks(State(state): State<Arc<AppState>>) -> impl IntoRespo
 }
 
 /// GET /api/webhooks/{id} — Get a single webhook subscription (secret redacted).
+#[utoipa::path(
+    get,
+    path = "/api/webhooks/{id}",
+    tag = "webhooks",
+    summary = "Get a webhook subscription",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Get a webhook subscription", body = crate::types::JsonObject),
+    )
+)]
 pub async fn get_webhook(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -734,6 +799,16 @@ pub async fn get_webhook(
 /// with the same key + same body replays the cached response instead
 /// of creating a second subscription. A different body under the same
 /// key is rejected with 409 Conflict.
+#[utoipa::path(
+    post,
+    path = "/api/webhooks",
+    tag = "webhooks",
+    summary = "Create a webhook subscription",
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 201, description = "Create a webhook subscription", body = crate::types::JsonObject),
+    )
+)]
 pub async fn create_webhook(
     State(state): State<Arc<AppState>>,
     lang: Option<axum::Extension<RequestLanguage>>,
@@ -803,6 +878,19 @@ async fn create_webhook_inner(
 }
 
 /// PUT /api/webhooks/{id} — Update a webhook subscription.
+#[utoipa::path(
+    put,
+    path = "/api/webhooks/{id}",
+    tag = "webhooks",
+    summary = "Update a webhook subscription",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 200, description = "Update a webhook subscription", body = crate::types::JsonObject),
+    )
+)]
 pub async fn update_webhook(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -846,6 +934,18 @@ pub async fn update_webhook(
 }
 
 /// DELETE /api/webhooks/{id} — Delete a webhook subscription.
+#[utoipa::path(
+    delete,
+    path = "/api/webhooks/{id}",
+    tag = "webhooks",
+    summary = "Delete a webhook subscription",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 204, description = "Delete a webhook subscription"),
+    )
+)]
 pub async fn delete_webhook(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -881,6 +981,18 @@ pub async fn delete_webhook(
 ///
 /// Includes HMAC-SHA256 signature in `X-Webhook-Signature` header when
 /// the webhook has a secret configured.
+#[utoipa::path(
+    post,
+    path = "/api/webhooks/{id}/test",
+    tag = "webhooks",
+    summary = "Send a test event to a webhook",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Send a test event to a webhook", body = crate::types::JsonObject),
+    )
+)]
 pub async fn test_webhook(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,

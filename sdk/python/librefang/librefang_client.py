@@ -3,19 +3,20 @@ LibreFang Python Client — AUTO-GENERATED from openapi.json.
 Do not edit manually. Run: python3 scripts/codegen-sdks.py
 
 Usage:
-    from librefang_client import LibreFang
+    from librefang import Client
 
-    client = LibreFang("http://localhost:4545")
+    client = Client("http://localhost:4545")
     agents = client.agents.list_agents()
 
     for event in client.agents.send_message_stream(agent_id, message="Hello"):
-        if event.get("type") == "text_delta":
-            print(event["delta"], end="", flush=True)
+        if event.get("content"):
+            print(event["content"], end="", flush=True)
 """
 
 import json
 import socket
 import sys
+from http.client import HTTPException
 from typing import Any, Dict, Generator, Optional
 from urllib.request import urlopen, Request
 from urllib.error import HTTPError, URLError
@@ -29,6 +30,18 @@ class LibreFangError(Exception):
         super().__init__(message)
         self.status = status
         self.body = body
+
+
+def _raise_http_error(error: HTTPError):
+    try:
+        body = error.read() if error.fp else b""
+    except (HTTPException, OSError) as cause:
+        partial = getattr(cause, "partial", b"").decode("utf-8", errors="replace")
+        raise LibreFangError(f"HTTP {error.code}: {partial} (body read failed: {cause})", error.code, partial) from cause
+    finally:
+        error.close()
+    text = body.decode("utf-8", errors="replace")
+    raise LibreFangError(f"HTTP {error.code}: {text}", error.code, text) from error
 
 
 class _Resource:
@@ -66,10 +79,12 @@ class LibreFang:
         self.pairing = _PairingResource(self)
         self.plugins = _PluginsResource(self)
         self.proactive_memory = _ProactiveMemoryResource(self)
+        self.prompts = _PromptsResource(self)
         self.sessions = _SessionsResource(self)
         self.skills = _SkillsResource(self)
         self.system = _SystemResource(self)
         self.tasks = _TasksResource(self)
+        self.terminal = _TerminalResource(self)
         self.tools = _ToolsResource(self)
         self.users = _UsersResource(self)
         self.vault = _VaultResource(self)
@@ -77,7 +92,7 @@ class LibreFang:
         self.workflows = _WorkflowsResource(self)
 
 
-    def _request(self, method: str, path: str, body: Any = None, query: Optional[Dict[str, Any]] = None, content_type: Optional[str] = None) -> Any:
+    def _request(self, method: str, path: str, body: Any = None, query: Optional[Dict[str, Any]] = None, content_type: Optional[str] = None, *, binary: bool = False) -> Any:
         """Send a request. `content_type` sends `body` as raw bytes instead of JSON."""
         url = self.base_url + path
         if query:
@@ -95,14 +110,17 @@ class LibreFang:
         req = Request(url, data=data, headers=headers, method=method)
         try:
             with urlopen(req, timeout=self.timeout) as resp:
+                if binary:
+                    return resp.read()
+                if getattr(resp, "status", None) == 204:
+                    return None
                 ct = resp.headers.get("content-type", "")
                 text = resp.read().decode()
                 if "application/json" in ct:
                     return json.loads(text)
                 return text
         except HTTPError as e:
-            body_text = e.read().decode() if e.fp else ""
-            raise LibreFangError(f"HTTP {e.code}: {body_text}", e.code, body_text) from e
+            _raise_http_error(e)
         except socket.timeout as e:
             raise LibreFangError(f"Request timed out after {self.timeout}s") from e
         except URLError as e:
@@ -123,8 +141,7 @@ class LibreFang:
         try:
             resp = urlopen(req, timeout=self.timeout)
         except HTTPError as e:
-            body_text = e.read().decode() if e.fp else ""
-            raise LibreFangError(f"HTTP {e.code}: {body_text}", e.code, body_text) from e
+            _raise_http_error(e)
         except socket.timeout as e:
             raise LibreFangError(f"Request timed out after {self.timeout}s") from e
         except URLError as e:
@@ -133,15 +150,24 @@ class LibreFang:
         try:
             buffer = b""
             data_lines = []
+            first_line = True
+            after_cr = False
             while True:
                 chunk = resp.read(4096)
                 if not chunk:
+                    # HTTPResponse.read1() may silently return a short EOF.
+                    if getattr(resp, "length", None):
+                        raise LibreFangError("Stream ended before Content-Length bytes arrived")
                     break
-                buffer += chunk
+                if after_cr and chunk.startswith(b"\n"):
+                    chunk = chunk[1:]
+                after_cr = chunk.endswith(b"\r")
+                buffer += chunk.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
                 lines = buffer.split(b"\n")
                 buffer = lines.pop()
                 for raw_line in lines:
-                    line = raw_line.decode().removesuffix("\r")
+                    line = raw_line.decode("utf-8-sig" if first_line else "utf-8")
+                    first_line = False
                     if not line:
                         if not data_lines:
                             continue
@@ -161,7 +187,7 @@ class LibreFang:
             # A clean EOF can arrive without a trailing newline, leaving the last event in the buffer.
             # Parse it here rather than dropping it; the loop above only fires on a newline.
             if buffer:
-                line = buffer.decode().removesuffix("\r")
+                line = buffer.decode("utf-8-sig" if first_line else "utf-8")
                 if line.startswith("data:"):
                     value = line[5:]
                     if value.startswith(" "):
@@ -176,6 +202,8 @@ class LibreFang:
                         yield {"raw": data_str}
         except socket.timeout as e:
             raise LibreFangError(f"Request timed out after {self.timeout}s") from e
+        except HTTPException as e:
+            raise LibreFangError(f"Stream read failed: {e}") from e
         finally:
             active_error = sys.exc_info()[0] is not None
             try:
@@ -212,8 +240,8 @@ class _A2AResource(_Resource):
 
 class _AgentsResource(_Resource):
 
-    def list_agents(self, q: Any = None, status: Any = None, limit: Any = None, offset: Any = None, sort: Any = None, order: Any = None):
-        return self._c._request("GET", "/api/agents", None, query={"q": q, "status": status, "limit": limit, "offset": offset, "sort": sort, "order": order})
+    def list_agents(self, q: Any = None, status: Any = None, limit: Any = None, offset: Any = None, sort: Any = None, order: Any = None, include_hands: Any = None, owner: Any = None):
+        return self._c._request("GET", "/api/agents", None, query={"q": q, "status": status, "limit": limit, "offset": offset, "sort": sort, "order": order, "include_hands": include_hands, "owner": owner})
 
     def spawn_agent(self, **data):
         return self._c._request("POST", "/api/agents", data)
@@ -221,8 +249,8 @@ class _AgentsResource(_Resource):
     def bulk_create_agents(self, **data):
         return self._c._request("POST", "/api/agents/bulk", data)
 
-    def bulk_delete_agents(self):
-        return self._c._request("DELETE", "/api/agents/bulk")
+    def bulk_delete_agents(self, **data):
+        return self._c._request("DELETE", "/api/agents/bulk", data)
 
     def bulk_start_agents(self, **data):
         return self._c._request("POST", "/api/agents/bulk/start", data)
@@ -248,8 +276,8 @@ class _AgentsResource(_Resource):
     def patch_agent(self, id: str, **data):
         return self._c._request("PATCH", f"/api/agents/{quote(str(id), safe='')}", data)
 
-    def serve_agent_avatar(self, id: str):
-        return self._c._request("GET", f"/api/agents/{quote(str(id), safe='')}/avatar")
+    def serve_agent_avatar(self, id: str) -> bytes:
+        return self._c._request("GET", f"/api/agents/{quote(str(id), safe='')}/avatar", binary=True)
 
     def upload_agent_avatar(self, id: str, body: bytes, content_type: str = "application/octet-stream"):
         return self._c._request("POST", f"/api/agents/{quote(str(id), safe='')}/avatar", body, content_type=content_type)
@@ -269,8 +297,8 @@ class _AgentsResource(_Resource):
     def patch_agent_config(self, id: str, **data):
         return self._c._request("PATCH", f"/api/agents/{quote(str(id), safe='')}/config", data)
 
-    def get_agent_deliveries(self, id: str):
-        return self._c._request("GET", f"/api/agents/{quote(str(id), safe='')}/deliveries")
+    def get_agent_deliveries(self, id: str, limit: Any = None):
+        return self._c._request("GET", f"/api/agents/{quote(str(id), safe='')}/deliveries", None, query={"limit": limit})
 
     def list_agent_ephemeral_runs(self, id: str, limit: Any = None):
         return self._c._request("GET", f"/api/agents/{quote(str(id), safe='')}/ephemeral-runs", None, query={"limit": limit})
@@ -347,6 +375,18 @@ class _AgentsResource(_Resource):
     def push_message(self, id: str, **data):
         return self._c._request("POST", f"/api/agents/{quote(str(id), safe='')}/push", data)
 
+    def get_agent_queue(self, id: str, session_id: Any = None):
+        return self._c._request("GET", f"/api/agents/{quote(str(id), safe='')}/queue", None, query={"session_id": session_id})
+
+    def pause_agent_queue(self, id: str, **data):
+        return self._c._request("POST", f"/api/agents/{quote(str(id), safe='')}/queue/pause", data)
+
+    def resume_agent_queue(self, id: str, **data):
+        return self._c._request("POST", f"/api/agents/{quote(str(id), safe='')}/queue/resume", data)
+
+    def discard_agent_turn(self, id: str, admission_id: str):
+        return self._c._request("DELETE", f"/api/agents/{quote(str(id), safe='')}/queue/{quote(str(admission_id), safe='')}")
+
     def reload_agent_manifest(self, id: str):
         return self._c._request("POST", f"/api/agents/{quote(str(id), safe='')}/reload")
 
@@ -422,11 +462,14 @@ class _AgentsResource(_Resource):
     def get_agent_traces(self, id: str):
         return self._c._request("GET", f"/api/agents/{quote(str(id), safe='')}/traces")
 
-    def upload_file(self, id: str, body: bytes, content_type: str = "application/octet-stream"):
+    def upload_file(self, id: str, body: bytes, content_type: str):
+        mime = content_type.partition(";")[0].strip().lower() if isinstance(content_type, str) else ""
+        if not mime or mime == "application/octet-stream":
+            raise ValueError("Set content_type to the file MIME type, e.g. image/png")
         return self._c._request("POST", f"/api/agents/{quote(str(id), safe='')}/upload", body, content_type=content_type)
 
-    def serve_upload(self, file_id: str):
-        return self._c._request("GET", f"/api/uploads/{quote(str(file_id), safe='')}")
+    def serve_upload(self, file_id: str) -> bytes:
+        return self._c._request("GET", f"/api/uploads/{quote(str(file_id), safe='')}", binary=True)
 
 
 # ── Approvals Resource ─────────────────────────────────────────
@@ -457,6 +500,18 @@ class _ApprovalsResource(_Resource):
     def reject_all_for_session(self, session_id: str):
         return self._c._request("POST", f"/api/approvals/session/{quote(str(session_id), safe='')}/reject_all")
 
+    def totp_confirm(self, **data):
+        return self._c._request("POST", "/api/approvals/totp/confirm", data)
+
+    def totp_revoke(self, **data):
+        return self._c._request("POST", "/api/approvals/totp/revoke", data)
+
+    def totp_setup(self, **data):
+        return self._c._request("POST", "/api/approvals/totp/setup", data)
+
+    def totp_status(self):
+        return self._c._request("GET", "/api/approvals/totp/status")
+
     def get_approval(self, id: str):
         return self._c._request("GET", f"/api/approvals/{quote(str(id), safe='')}")
 
@@ -474,8 +529,8 @@ class _ApprovalsResource(_Resource):
 
 class _AuthResource(_Resource):
 
-    def auth_callback(self):
-        return self._c._request("GET", "/api/auth/callback")
+    def auth_callback(self, code: Any = None, state: Any = None, error: Any = None, error_description: Any = None):
+        return self._c._request("GET", "/api/auth/callback", None, query={"code": code, "state": state, "error": error, "error_description": error_description})
 
     def auth_callback_post(self, **data):
         return self._c._request("POST", "/api/auth/callback", data)
@@ -646,8 +701,41 @@ class _ExtensionsResource(_Resource):
 
 class _GoalsResource(_Resource):
 
+    def list_goals(self):
+        return self._c._request("GET", "/api/goals")
+
+    def create_goal(self, **data):
+        return self._c._request("POST", "/api/goals", data)
+
     def list_goal_templates(self):
         return self._c._request("GET", "/api/goals/templates")
+
+    def get_goal(self, id: str):
+        return self._c._request("GET", f"/api/goals/{quote(str(id), safe='')}")
+
+    def update_goal_by_id(self, id: str, **data):
+        return self._c._request("PUT", f"/api/goals/{quote(str(id), safe='')}", data)
+
+    def delete_goal(self, id: str):
+        return self._c._request("DELETE", f"/api/goals/{quote(str(id), safe='')}")
+
+    def get_goal_children(self, id: str):
+        return self._c._request("GET", f"/api/goals/{quote(str(id), safe='')}/children")
+
+    def pause_goal_run(self, id: str):
+        return self._c._request("POST", f"/api/goals/{quote(str(id), safe='')}/pause")
+
+    def resume_goal_run(self, id: str, **data):
+        return self._c._request("POST", f"/api/goals/{quote(str(id), safe='')}/resume", data)
+
+    def get_goal_run(self, id: str):
+        return self._c._request("GET", f"/api/goals/{quote(str(id), safe='')}/run")
+
+    def start_goal_run(self, id: str, **data):
+        return self._c._request("POST", f"/api/goals/{quote(str(id), safe='')}/start", data)
+
+    def stop_goal_run(self, id: str):
+        return self._c._request("POST", f"/api/goals/{quote(str(id), safe='')}/stop")
 
 
 # ── Groups Resource ────────────────────────────────────────────
@@ -663,8 +751,13 @@ class _GroupsResource(_Resource):
     def get_group(self, name: str):
         return self._c._request("GET", f"/api/groups/{quote(str(name), safe='')}")
 
-    def update_group(self, name: str, **data):
-        return self._c._request("PUT", f"/api/groups/{quote(str(name), safe='')}", data)
+    def update_group(self, current_name: Optional[str] = None, **data):
+        if current_name is None:
+            current_name = data.get("name")
+        if current_name is None:
+            raise TypeError("current_name or name is required")
+        data.setdefault("name", current_name)
+        return self._c._request("PUT", f"/api/groups/{quote(str(current_name), safe='')}", data)
 
     def delete_group(self, name: str):
         return self._c._request("DELETE", f"/api/groups/{quote(str(name), safe='')}")
@@ -698,14 +791,23 @@ class _HandsResource(_Resource):
     def hand_instance_browser(self, id: str):
         return self._c._request("GET", f"/api/hands/instances/{quote(str(id), safe='')}/browser")
 
+    def hand_send_message(self, id: str, **data):
+        return self._c._request("POST", f"/api/hands/instances/{quote(str(id), safe='')}/message", data)
+
     def pause_hand(self, id: str):
         return self._c._request("POST", f"/api/hands/instances/{quote(str(id), safe='')}/pause")
 
     def resume_hand(self, id: str):
         return self._c._request("POST", f"/api/hands/instances/{quote(str(id), safe='')}/resume")
 
+    def hand_get_session(self, id: str):
+        return self._c._request("GET", f"/api/hands/instances/{quote(str(id), safe='')}/session")
+
     def hand_stats(self, id: str):
         return self._c._request("GET", f"/api/hands/instances/{quote(str(id), safe='')}/stats")
+
+    def hand_instance_status(self, id: str):
+        return self._c._request("GET", f"/api/hands/instances/{quote(str(id), safe='')}/status")
 
     def install_hand_from_marketplace(self, **data):
         return self._c._request("POST", "/api/hands/marketplace/install", data)
@@ -899,8 +1001,8 @@ class _ModelsResource(_Resource):
     def list_model_router_profiles(self):
         return self._c._request("GET", "/api/model-router/profiles")
 
-    def list_all_models(self):
-        return self._c._request("GET", "/api/models")
+    def list_all_models(self, provider: Any = None, tier: Any = None, available: Any = None):
+        return self._c._request("GET", "/api/models", None, query={"provider": provider, "tier": tier, "available": available})
 
     def list_aliases(self):
         return self._c._request("GET", "/api/models/aliases")
@@ -937,6 +1039,9 @@ class _ModelsResource(_Resource):
 
     def copilot_oauth_start(self):
         return self._c._request("POST", "/api/providers/github-copilot/oauth/start")
+
+    def detect_ollama(self):
+        return self._c._request("GET", "/api/providers/ollama/detect")
 
     def get_provider(self, name: str):
         return self._c._request("GET", f"/api/providers/{quote(str(name), safe='')}")
@@ -1031,14 +1136,32 @@ class _PluginsResource(_Resource):
     def context_engine_metrics(self):
         return self._c._request("GET", "/api/context-engine/metrics")
 
+    def context_engine_per_agent_metrics(self):
+        return self._c._request("GET", "/api/context-engine/metrics/per-agent")
+
+    def context_engine_metrics_prometheus(self):
+        return self._c._request("GET", "/api/context-engine/metrics/prometheus")
+
+    def context_engine_metrics_summary(self):
+        return self._c._request("GET", "/api/context-engine/metrics/summary")
+
     def context_engine_sandbox_policy(self):
         return self._c._request("GET", "/api/context-engine/sandbox-policy")
 
     def context_engine_traces(self):
         return self._c._request("GET", "/api/context-engine/traces")
 
-    def list_plugins(self):
-        return self._c._request("GET", "/api/plugins")
+    def context_engine_trace_history(self, plugin: Any = None, hook: Any = None, limit: Any = None, failures_only: Any = None):
+        return self._c._request("GET", "/api/context-engine/traces/history", None, query={"plugin": plugin, "hook": hook, "limit": limit, "failures_only": failures_only})
+
+    def get_trace_by_id(self, trace_id: str):
+        return self._c._request("GET", f"/api/context-engine/traces/{quote(str(trace_id), safe='')}")
+
+    def list_plugins(self, enabled: Any = None, has_errors: Any = None):
+        return self._c._request("GET", "/api/plugins", None, query={"enabled": enabled, "has_errors": has_errors})
+
+    def batch_plugin_operation(self, **data):
+        return self._c._request("POST", "/api/plugins/batch", data)
 
     def plugin_doctor(self):
         return self._c._request("GET", "/api/plugins/doctor")
@@ -1046,8 +1169,17 @@ class _PluginsResource(_Resource):
     def install_plugin(self, **data):
         return self._c._request("POST", "/api/plugins/install", data)
 
+    def install_plugin_with_deps_handler(self, **data):
+        return self._c._request("POST", "/api/plugins/install-with-deps", data)
+
+    def prewarm_plugins(self, **data):
+        return self._c._request("POST", "/api/plugins/prewarm", data)
+
     def list_plugin_registries(self):
         return self._c._request("GET", "/api/plugins/registries")
+
+    def plugin_registry_search(self, q: Any = None, registry: Any = None):
+        return self._c._request("GET", "/api/plugins/registry/search", None, query={"q": q, "registry": registry})
 
     def scaffold_plugin(self, **data):
         return self._c._request("POST", "/api/plugins/scaffold", data)
@@ -1061,6 +1193,9 @@ class _PluginsResource(_Resource):
     def plugin_advanced_config(self, name: str):
         return self._c._request("GET", f"/api/plugins/{quote(str(name), safe='')}/advanced-config")
 
+    def benchmark_plugin_hook(self, name: str, **data):
+        return self._c._request("POST", f"/api/plugins/{quote(str(name), safe='')}/benchmark", data)
+
     def disable_plugin(self, name: str):
         return self._c._request("POST", f"/api/plugins/{quote(str(name), safe='')}/disable")
 
@@ -1069,6 +1204,12 @@ class _PluginsResource(_Resource):
 
     def plugin_env(self, name: str):
         return self._c._request("GET", f"/api/plugins/{quote(str(name), safe='')}/env")
+
+    def export_plugin(self, name: str) -> bytes:
+        return self._c._request("GET", f"/api/plugins/{quote(str(name), safe='')}/export", binary=True)
+
+    def plugin_health(self, name: str):
+        return self._c._request("GET", f"/api/plugins/{quote(str(name), safe='')}/health")
 
     def install_plugin_deps(self, name: str):
         return self._c._request("POST", f"/api/plugins/{quote(str(name), safe='')}/install-deps")
@@ -1085,11 +1226,20 @@ class _PluginsResource(_Resource):
     def sign_plugin(self, name: str):
         return self._c._request("POST", f"/api/plugins/{quote(str(name), safe='')}/sign")
 
+    def get_plugin_state(self, name: str):
+        return self._c._request("GET", f"/api/plugins/{quote(str(name), safe='')}/state")
+
+    def reset_plugin_state(self, name: str):
+        return self._c._request("DELETE", f"/api/plugins/{quote(str(name), safe='')}/state")
+
     def plugin_status(self, name: str):
         return self._c._request("GET", f"/api/plugins/{quote(str(name), safe='')}/status")
 
     def test_plugin_hook(self, name: str, **data):
         return self._c._request("POST", f"/api/plugins/{quote(str(name), safe='')}/test-hook", data)
+
+    def plugin_update_check(self, name: str):
+        return self._c._request("GET", f"/api/plugins/{quote(str(name), safe='')}/update-check")
 
     def upgrade_plugin(self, name: str, **data):
         return self._c._request("POST", f"/api/plugins/{quote(str(name), safe='')}/upgrade", data)
@@ -1129,8 +1279,8 @@ class _ProactiveMemoryResource(_Resource):
     def memory_clear_level(self, id: str, level: str):
         return self._c._request("DELETE", f"/api/memory/agents/{quote(str(id), safe='')}/level/{quote(str(level), safe='')}")
 
-    def memory_query_relations(self, id: str, source: Any = None, relation: Any = None, target: Any = None):
-        return self._c._request("GET", f"/api/memory/agents/{quote(str(id), safe='')}/relations", None, query={"source": source, "relation": relation, "target": target})
+    def memory_query_relations(self, id: str, source: Any = None, relation: Any = None, target: Any = None, peer_id: Any = None):
+        return self._c._request("GET", f"/api/memory/agents/{quote(str(id), safe='')}/relations", None, query={"source": source, "relation": relation, "target": target, "peer_id": peer_id})
 
     def memory_store_relations(self, id: str, **data):
         return self._c._request("POST", f"/api/memory/agents/{quote(str(id), safe='')}/relations", data)
@@ -1169,6 +1319,50 @@ class _ProactiveMemoryResource(_Resource):
         return self._c._request("GET", f"/api/memory/user/{quote(str(user_id), safe='')}")
 
 
+# ── Prompts Resource ───────────────────────────────────────────
+
+class _PromptsResource(_Resource):
+
+    def list_experiments(self, agent_id: str):
+        return self._c._request("GET", f"/api/agents/{quote(str(agent_id), safe='')}/prompts/experiments")
+
+    def create_experiment(self, agent_id: str, **data):
+        return self._c._request("POST", f"/api/agents/{quote(str(agent_id), safe='')}/prompts/experiments", data)
+
+    def list_prompt_versions(self, agent_id: str):
+        return self._c._request("GET", f"/api/agents/{quote(str(agent_id), safe='')}/prompts/versions")
+
+    def create_prompt_version(self, agent_id: str, **data):
+        return self._c._request("POST", f"/api/agents/{quote(str(agent_id), safe='')}/prompts/versions", data)
+
+    def get_experiment(self, id: str):
+        return self._c._request("GET", f"/api/prompts/experiments/{quote(str(id), safe='')}")
+
+    def complete_experiment(self, id: str):
+        return self._c._request("POST", f"/api/prompts/experiments/{quote(str(id), safe='')}/complete")
+
+    def get_experiment_metrics(self, id: str):
+        return self._c._request("GET", f"/api/prompts/experiments/{quote(str(id), safe='')}/metrics")
+
+    def pause_experiment(self, id: str):
+        return self._c._request("POST", f"/api/prompts/experiments/{quote(str(id), safe='')}/pause")
+
+    def start_experiment(self, id: str):
+        return self._c._request("POST", f"/api/prompts/experiments/{quote(str(id), safe='')}/start")
+
+    def list_prompts_overview(self):
+        return self._c._request("GET", "/api/prompts/overview")
+
+    def get_prompt_version(self, id: str):
+        return self._c._request("GET", f"/api/prompts/versions/{quote(str(id), safe='')}")
+
+    def delete_prompt_version(self, id: str):
+        return self._c._request("DELETE", f"/api/prompts/versions/{quote(str(id), safe='')}")
+
+    def activate_prompt_version(self, id: str, **data):
+        return self._c._request("POST", f"/api/prompts/versions/{quote(str(id), safe='')}/activate", data)
+
+
 # ── Sessions Resource ──────────────────────────────────────────
 
 class _SessionsResource(_Resource):
@@ -1205,14 +1399,29 @@ class _SessionsResource(_Resource):
 
 class _SkillsResource(_Resource):
 
-    def clawhub_browse(self, q: Any = None):
-        return self._c._request("GET", "/api/clawhub/browse", None, query={"q": q})
+    def clawhub_cn_browse(self, sort: Any = None, limit: Any = None, cursor: Any = None):
+        return self._c._request("GET", "/api/clawhub-cn/browse", None, query={"sort": sort, "limit": limit, "cursor": cursor})
+
+    def clawhub_cn_install(self, **data):
+        return self._c._request("POST", "/api/clawhub-cn/install", data)
+
+    def clawhub_cn_search(self, q: Any = None, limit: Any = None):
+        return self._c._request("GET", "/api/clawhub-cn/search", None, query={"q": q, "limit": limit})
+
+    def clawhub_cn_skill_detail(self, slug: str):
+        return self._c._request("GET", f"/api/clawhub-cn/skill/{quote(str(slug), safe='')}")
+
+    def clawhub_cn_skill_code(self, slug: str):
+        return self._c._request("GET", f"/api/clawhub-cn/skill/{quote(str(slug), safe='')}/code")
+
+    def clawhub_browse(self, q: Any = None, *, sort: Any = None, limit: Any = None, cursor: Any = None):
+        return self._c._request("GET", "/api/clawhub/browse", None, query={"sort": sort, "limit": limit, "cursor": cursor})
 
     def clawhub_install(self, **data):
         return self._c._request("POST", "/api/clawhub/install", data)
 
-    def clawhub_search(self, q: Any = None):
-        return self._c._request("GET", "/api/clawhub/search", None, query={"q": q})
+    def clawhub_search(self, q: Any = None, limit: Any = None):
+        return self._c._request("GET", "/api/clawhub/search", None, query={"q": q, "limit": limit})
 
     def clawhub_skill_detail(self, slug: str):
         return self._c._request("GET", f"/api/clawhub/skill/{quote(str(slug), safe='')}")
@@ -1223,8 +1432,20 @@ class _SkillsResource(_Resource):
     def marketplace_search(self, q: Any = None):
         return self._c._request("GET", "/api/marketplace/search", None, query={"q": q})
 
-    def list_skills(self):
-        return self._c._request("GET", "/api/skills")
+    def skillhub_browse(self, sort: Any = None, limit: Any = None):
+        return self._c._request("GET", "/api/skillhub/browse", None, query={"sort": sort, "limit": limit})
+
+    def skillhub_install(self, **data):
+        return self._c._request("POST", "/api/skillhub/install", data)
+
+    def skillhub_search(self, q: Any = None, limit: Any = None):
+        return self._c._request("GET", "/api/skillhub/search", None, query={"q": q, "limit": limit})
+
+    def skillhub_skill_detail(self, slug: str):
+        return self._c._request("GET", f"/api/skillhub/skill/{quote(str(slug), safe='')}")
+
+    def list_skills(self, category: Any = None, offset: Any = None, limit: Any = None):
+        return self._c._request("GET", "/api/skills", None, query={"category": category, "offset": offset, "limit": limit})
 
     def create_skill(self, **data):
         return self._c._request("POST", "/api/skills/create", data)
@@ -1306,8 +1527,8 @@ class _SystemResource(_Resource):
     def audit_query(self, user: Any = None, action: Any = None, agent: Any = None, channel: Any = None, from_: Any = None, to: Any = None, limit: Any = None):
         return self._c._request("GET", "/api/audit/query", None, query={"user": user, "action": action, "agent": agent, "channel": channel, "from": from_, "to": to, "limit": limit})
 
-    def audit_recent(self):
-        return self._c._request("GET", "/api/audit/recent")
+    def audit_recent(self, n: Any = None):
+        return self._c._request("GET", "/api/audit/recent", None, query={"n": n})
 
     def audit_verify(self):
         return self._c._request("GET", "/api/audit/verify")
@@ -1363,6 +1584,9 @@ class _SystemResource(_Resource):
     def config_status(self):
         return self._c._request("GET", "/api/config/status")
 
+    def dashboard_snapshot(self):
+        return self._c._request("GET", "/api/dashboard/snapshot")
+
     def health(self):
         return self._c._request("GET", "/api/health")
 
@@ -1372,8 +1596,8 @@ class _SystemResource(_Resource):
     def quick_init(self):
         return self._c._request("POST", "/api/init")
 
-    def logs_stream(self) -> Generator[Dict, None, None]:
-        return self._c._stream("GET", "/api/logs/stream")
+    def logs_stream(self, level: Any = None, filter: Any = None) -> Generator[Dict, None, None]:
+        return self._c._stream("GET", "/api/logs/stream", None, query={"level": level, "filter": filter})
 
     def prometheus_metrics(self):
         return self._c._request("GET", "/api/metrics")
@@ -1401,6 +1625,18 @@ class _SystemResource(_Resource):
 
     def ready(self):
         return self._c._request("GET", "/api/ready")
+
+    def update_registry_content(self, content_type: str, **data):
+        return self._c._request("PUT", f"/api/registry/content/{quote(str(content_type), safe='')}", data)
+
+    def create_registry_content(self, content_type: str, allow_overwrite: Any = None, **data):
+        return self._c._request("POST", f"/api/registry/content/{quote(str(content_type), safe='')}", data, query={"allow_overwrite": allow_overwrite})
+
+    def registry_schema(self):
+        return self._c._request("GET", "/api/registry/schema")
+
+    def registry_schema_by_type(self, content_type: str):
+        return self._c._request("GET", f"/api/registry/schema/{quote(str(content_type), safe='')}")
 
     def restore_backup(self, **data):
         return self._c._request("POST", "/api/restore", data)
@@ -1464,8 +1700,49 @@ class _SystemResource(_Resource):
 
 class _TasksResource(_Resource):
 
+    def task_queue_list_root(self, status: Any = None, assigned_to: Any = None, limit: Any = None, offset: Any = None):
+        return self._c._request("GET", "/api/tasks", None, query={"status": status, "assigned_to": assigned_to, "limit": limit, "offset": offset})
+
     def task_queue_post_root(self, **data):
         return self._c._request("POST", "/api/tasks", data)
+
+    def task_queue_list(self, status: Any = None, limit: Any = None, offset: Any = None):
+        return self._c._request("GET", "/api/tasks/list", None, query={"status": status, "limit": limit, "offset": offset})
+
+    def task_queue_status(self):
+        return self._c._request("GET", "/api/tasks/status")
+
+    def task_queue_get(self, id: str):
+        return self._c._request("GET", f"/api/tasks/{quote(str(id), safe='')}")
+
+    def task_queue_delete(self, id: str):
+        return self._c._request("DELETE", f"/api/tasks/{quote(str(id), safe='')}")
+
+    def task_queue_patch(self, id: str, **data):
+        return self._c._request("PATCH", f"/api/tasks/{quote(str(id), safe='')}", data)
+
+    def task_queue_retry(self, id: str):
+        return self._c._request("POST", f"/api/tasks/{quote(str(id), safe='')}/retry")
+
+
+# ── Terminal Resource ──────────────────────────────────────────
+
+class _TerminalResource(_Resource):
+
+    def terminal_health(self):
+        return self._c._request("GET", "/api/terminal/health")
+
+    def list_terminal_windows(self):
+        return self._c._request("GET", "/api/terminal/windows")
+
+    def create_terminal_window(self, **data):
+        return self._c._request("POST", "/api/terminal/windows", data)
+
+    def delete_terminal_window(self, window_id: str):
+        return self._c._request("DELETE", f"/api/terminal/windows/{quote(str(window_id), safe='')}")
+
+    def rename_terminal_window(self, window_id: str, **data):
+        return self._c._request("PATCH", f"/api/terminal/windows/{quote(str(window_id), safe='')}", data)
 
 
 # ── Tools Resource ─────────────────────────────────────────────
@@ -1489,20 +1766,25 @@ class _UsersResource(_Resource):
     def import_users(self, **data):
         return self._c._request("POST", "/api/users/import", data)
 
-    def serve_my_avatar(self):
-        return self._c._request("GET", "/api/users/me/avatar")
+    def serve_my_avatar(self) -> bytes:
+        return self._c._request("GET", "/api/users/me/avatar", binary=True)
 
     def get_user(self, name: str):
         return self._c._request("GET", f"/api/users/{quote(str(name), safe='')}")
 
-    def update_user(self, name: str, **data):
-        return self._c._request("PUT", f"/api/users/{quote(str(name), safe='')}", data)
+    def update_user(self, current_name: Optional[str] = None, **data):
+        if current_name is None:
+            current_name = data.get("name")
+        if current_name is None:
+            raise TypeError("current_name or name is required")
+        data.setdefault("name", current_name)
+        return self._c._request("PUT", f"/api/users/{quote(str(current_name), safe='')}", data)
 
     def delete_user(self, name: str):
         return self._c._request("DELETE", f"/api/users/{quote(str(name), safe='')}")
 
-    def serve_user_avatar(self, name: str):
-        return self._c._request("GET", f"/api/users/{quote(str(name), safe='')}/avatar")
+    def serve_user_avatar(self, name: str) -> bytes:
+        return self._c._request("GET", f"/api/users/{quote(str(name), safe='')}/avatar", binary=True)
 
     def upload_user_avatar(self, name: str, body: bytes, content_type: str = "application/octet-stream"):
         return self._c._request("POST", f"/api/users/{quote(str(name), safe='')}/avatar", body, content_type=content_type)
@@ -1556,13 +1838,43 @@ class _WebhooksResource(_Resource):
     def webhook_wake(self, **data):
         return self._c._request("POST", "/api/hooks/wake", data)
 
+    def list_webhooks(self):
+        return self._c._request("GET", "/api/webhooks")
+
+    def create_webhook(self, **data):
+        return self._c._request("POST", "/api/webhooks", data)
+
+    def list_event_webhooks(self):
+        return self._c._request("GET", "/api/webhooks/events")
+
+    def create_event_webhook(self, **data):
+        return self._c._request("POST", "/api/webhooks/events", data)
+
+    def update_event_webhook(self, id: str, **data):
+        return self._c._request("PUT", f"/api/webhooks/events/{quote(str(id), safe='')}", data)
+
+    def delete_event_webhook(self, id: str):
+        return self._c._request("DELETE", f"/api/webhooks/events/{quote(str(id), safe='')}")
+
+    def get_webhook(self, id: str):
+        return self._c._request("GET", f"/api/webhooks/{quote(str(id), safe='')}")
+
+    def update_webhook(self, id: str, **data):
+        return self._c._request("PUT", f"/api/webhooks/{quote(str(id), safe='')}", data)
+
+    def delete_webhook(self, id: str):
+        return self._c._request("DELETE", f"/api/webhooks/{quote(str(id), safe='')}")
+
+    def test_webhook(self, id: str):
+        return self._c._request("POST", f"/api/webhooks/{quote(str(id), safe='')}/test")
+
 
 # ── Workflows Resource ─────────────────────────────────────────
 
 class _WorkflowsResource(_Resource):
 
-    def list_cron_jobs(self):
-        return self._c._request("GET", "/api/cron/jobs")
+    def list_cron_jobs(self, agent_id: Any = None):
+        return self._c._request("GET", "/api/cron/jobs", None, query={"agent_id": agent_id})
 
     def create_cron_job(self, **data):
         return self._c._request("POST", "/api/cron/jobs", data)
@@ -1630,11 +1942,17 @@ class _WorkflowsResource(_Resource):
     def create_workflow(self, **data):
         return self._c._request("POST", "/api/workflows", data)
 
+    def list_pending_operator_workflow_runs(self):
+        return self._c._request("GET", "/api/workflows/operator/pending")
+
     def get_workflow_run(self, run_id: str):
         return self._c._request("GET", f"/api/workflows/runs/{quote(str(run_id), safe='')}")
 
     def cancel_workflow_run(self, run_id: str):
         return self._c._request("POST", f"/api/workflows/runs/{quote(str(run_id), safe='')}/cancel")
+
+    def inspect_workflow_operator_pause(self, run_id: str):
+        return self._c._request("GET", f"/api/workflows/runs/{quote(str(run_id), safe='')}/operator")
 
     def operator_action_workflow_run(self, run_id: str, **data):
         return self._c._request("POST", f"/api/workflows/runs/{quote(str(run_id), safe='')}/operator", data)
@@ -1660,8 +1978,8 @@ class _WorkflowsResource(_Resource):
     def dry_run_workflow(self, id: str, **data):
         return self._c._request("POST", f"/api/workflows/{quote(str(id), safe='')}/dry-run", data)
 
-    def run_workflow(self, id: str, **data):
-        return self._c._request("POST", f"/api/workflows/{quote(str(id), safe='')}/run", data)
+    def run_workflow(self, id: str, wait: Any = None, timeout_ms: Any = None, **data):
+        return self._c._request("POST", f"/api/workflows/{quote(str(id), safe='')}/run", data, query={"wait": wait, "timeout_ms": timeout_ms})
 
     def list_workflow_runs(self, id: str):
         return self._c._request("GET", f"/api/workflows/{quote(str(id), safe='')}/runs")

@@ -20,7 +20,10 @@ type LibreFangError struct {
 	Message string
 	Status  int
 	Body    string
+	Cause   error
 }
+
+func (e *LibreFangError) Unwrap() error { return e.Cause }
 
 func (e *LibreFangError) Error() string {
 	return fmt.Sprintf("HTTP %d: %s", e.Status, e.Message)
@@ -53,10 +56,12 @@ type Client struct {
 	Pairing *PairingResource
 	Plugins *PluginsResource
 	ProactiveMemory *ProactiveMemoryResource
+	Prompts *PromptsResource
 	Sessions *SessionsResource
 	Skills *SkillsResource
 	System *SystemResource
 	Tasks *TasksResource
+	Terminal *TerminalResource
 	Tools *ToolsResource
 	Users *UsersResource
 	Vault *VaultResource
@@ -93,10 +98,12 @@ func New(baseURL string) *Client {
 		c.Pairing = &PairingResource{client: c}
 		c.Plugins = &PluginsResource{client: c}
 		c.ProactiveMemory = &ProactiveMemoryResource{client: c}
+		c.Prompts = &PromptsResource{client: c}
 		c.Sessions = &SessionsResource{client: c}
 		c.Skills = &SkillsResource{client: c}
 		c.System = &SystemResource{client: c}
 		c.Tasks = &TasksResource{client: c}
+		c.Terminal = &TerminalResource{client: c}
 		c.Tools = &ToolsResource{client: c}
 		c.Users = &UsersResource{client: c}
 		c.Vault = &VaultResource{client: c}
@@ -135,16 +142,16 @@ func (c *Client) request(method, path string, body interface{}, query map[string
 		}
 		bodyBytes = b
 	}
-	return c.do(method, c.withQuery(path, query), bodyBytes, "")
+	return c.do(method, c.withQuery(path, query), bodyBytes, "", false)
 }
 
 // requestRaw sends body verbatim under contentType, for endpoints that read
 // the request body as bytes and reject application/json.
 func (c *Client) requestRaw(method, path string, body []byte, contentType string) (interface{}, error) {
-	return c.do(method, path, body, contentType)
+	return c.do(method, path, body, contentType, false)
 }
 
-func (c *Client) do(method, path string, bodyBytes []byte, contentType string) (interface{}, error) {
+func (c *Client) do(method, path string, bodyBytes []byte, contentType string, download bool) (interface{}, error) {
 	urlStr := c.BaseURL + path
 	req, err := http.NewRequest(method, urlStr, bytes.NewReader(bodyBytes))
 	if err != nil {
@@ -161,9 +168,15 @@ func (c *Client) do(method, path string, bodyBytes []byte, contentType string) (
 		return nil, err
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, readErr := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
-		return nil, &LibreFangError{Message: string(respBody), Status: resp.StatusCode, Body: string(respBody)}
+		return nil, responseError(resp.StatusCode, respBody, readErr)
+	}
+	if readErr != nil {
+		return nil, fmt.Errorf("read response: %w", readErr)
+	}
+	if download {
+		return respBody, nil
 	}
 	var arr []json.RawMessage
 	if err := json.Unmarshal(respBody, &arr); err == nil {
@@ -174,6 +187,14 @@ func (c *Client) do(method, path string, bodyBytes []byte, contentType string) (
 		return string(respBody), nil
 	}
 	return result, nil
+}
+
+func responseError(status int, data []byte, cause error) *LibreFangError {
+	message := string(data)
+	if cause != nil {
+		message += fmt.Sprintf(" (body read failed: %v)", cause)
+	}
+	return &LibreFangError{Message: message, Status: status, Body: string(data), Cause: cause}
 }
 
 func (c *Client) stream(method, path string, body interface{}, query map[string]string) <-chan map[string]interface{} {
@@ -206,43 +227,82 @@ func (c *Client) stream(method, path string, body interface{}, query map[string]
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode >= 400 {
-			body, _ := io.ReadAll(resp.Body)
+			body, readErr := io.ReadAll(resp.Body)
 			ch <- map[string]interface{}{
-				"error":  fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(body)),
+				"error":  responseError(resp.StatusCode, body, readErr).Error(),
 				"status": resp.StatusCode,
 			}
 			return
 		}
-		// Accumulate partial lines across reads; SSE events can span chunks.
-		// bufio.Reader grows its internal buffer without bound on unterminated
-		// input; a limited reader plus explicit size checks cap memory use.
+		// A blank line dispatches an SSE event. Never flush pending data
+		// on a transport failure, even if the partial JSON looks valid.
 		const maxSSELine = 8 * 1024 * 1024
 		reader := bufio.NewReaderSize(resp.Body, 64*1024)
+		var line []byte
+		var fields []string
+		size := 0
+		dispatch := func() bool {
+			if len(fields) == 0 {
+				return true
+			}
+			data := strings.Join(fields, "\n")
+			fields, size = nil, 0
+			if data == "[DONE]" {
+				return false
+			}
+			var event map[string]interface{}
+			if json.Unmarshal([]byte(data), &event) != nil {
+				event = map[string]interface{}{"raw": data}
+			}
+			ch <- event
+			return true
+		}
+		first, afterCR := true, false
 		for {
-			line, err := reader.ReadString('\n')
-			if len(line) > maxSSELine {
-				ch <- map[string]interface{}{
-					"error":  fmt.Sprintf("SSE line exceeded %d bytes", maxSSELine),
-					"status": 0,
-				}
+			b, err := reader.ReadByte()
+			if err != nil && err != io.EOF {
+				ch <- map[string]interface{}{"error": fmt.Sprintf("stream error: %v", err), "status": 0}
 				return
 			}
-			if line != "" {
-				trimmed := strings.TrimSpace(line)
-				if strings.HasPrefix(trimmed, "data: ") {
-					data := strings.TrimPrefix(trimmed, "data: ")
-					if data == "[DONE]" {
+			if err == nil {
+				if afterCR && b == '\n' {
+					afterCR = false
+					continue
+				}
+				afterCR = b == '\r'
+				if !afterCR && b != '\n' {
+					if len(line)+size >= maxSSELine {
+						ch <- map[string]interface{}{"error": "SSE event too large", "status": 0}
 						return
 					}
-					var event map[string]interface{}
-					if jerr := json.Unmarshal([]byte(data), &event); jerr != nil {
-						ch <- map[string]interface{}{"raw": data}
-					} else {
-						ch <- event
+					line = append(line, b)
+					continue
+				}
+			}
+			text := string(line)
+			line = line[:0]
+			if first {
+				text = strings.TrimPrefix(text, "\uFEFF")
+				first = false
+			}
+			if text == "" {
+				if !dispatch() {
+					return
+				}
+			} else if text == "data" || strings.HasPrefix(text, "data:") {
+				_, value, _ := strings.Cut(text, ":")
+				fields = append(fields, strings.TrimPrefix(value, " "))
+				size += len(text) + 1
+				// Legacy streams delimit complete JSON objects with one newline.
+				if len(fields) == 1 && (fields[0] == "[DONE]" ||
+					(strings.HasPrefix(strings.TrimSpace(value), "{") && json.Valid([]byte(value)))) {
+					if !dispatch() {
+						return
 					}
 				}
 			}
-			if err != nil {
+			if err == io.EOF {
+				dispatch()
 				return
 			}
 		}
@@ -323,8 +383,8 @@ func (r *AgentsResource) BulkCreateAgents(data map[string]interface{}) (interfac
 	return r.client.request("POST", "/api/agents/bulk", data, nil)
 }
 
-func (r *AgentsResource) BulkDeleteAgents() (interface{}, error) {
-	return r.client.request("DELETE", "/api/agents/bulk", nil, nil)
+func (r *AgentsResource) BulkDeleteAgents(data map[string]interface{}) (interface{}, error) {
+	return r.client.request("DELETE", "/api/agents/bulk", data, nil)
 }
 
 func (r *AgentsResource) BulkStartAgents(data map[string]interface{}) (interface{}, error) {
@@ -360,7 +420,7 @@ func (r *AgentsResource) PatchAgent(id string, data map[string]interface{}) (int
 }
 
 func (r *AgentsResource) ServeAgentAvatar(id string) (interface{}, error) {
-	return r.client.request("GET", fmt.Sprintf("/api/agents/%s/avatar", url.PathEscape(id)), nil, nil)
+	return r.client.do("GET", fmt.Sprintf("/api/agents/%s/avatar", url.PathEscape(id)), nil, "", true)
 }
 
 // UploadAgentAvatar sends a raw application/octet-stream body. An empty contentType defaults to it.
@@ -392,7 +452,11 @@ func (r *AgentsResource) PatchAgentConfig(id string, data map[string]interface{}
 }
 
 func (r *AgentsResource) GetAgentDeliveries(id string) (interface{}, error) {
-	return r.client.request("GET", fmt.Sprintf("/api/agents/%s/deliveries", url.PathEscape(id)), nil, nil)
+	return r.GetAgentDeliveriesWithQuery(id, nil)
+}
+
+func (r *AgentsResource) GetAgentDeliveriesWithQuery(id string, query map[string]string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/agents/%s/deliveries", url.PathEscape(id)), nil, query)
 }
 
 func (r *AgentsResource) ListAgentEphemeralRuns(id string, query map[string]string) (interface{}, error) {
@@ -495,6 +559,22 @@ func (r *AgentsResource) PushMessage(id string, data map[string]interface{}) (in
 	return r.client.request("POST", fmt.Sprintf("/api/agents/%s/push", url.PathEscape(id)), data, nil)
 }
 
+func (r *AgentsResource) GetAgentQueue(id string, query map[string]string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/agents/%s/queue", url.PathEscape(id)), nil, query)
+}
+
+func (r *AgentsResource) PauseAgentQueue(id string, data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/agents/%s/queue/pause", url.PathEscape(id)), data, nil)
+}
+
+func (r *AgentsResource) ResumeAgentQueue(id string, data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/agents/%s/queue/resume", url.PathEscape(id)), data, nil)
+}
+
+func (r *AgentsResource) DiscardAgentTurn(id string, admission_id string) (interface{}, error) {
+	return r.client.request("DELETE", fmt.Sprintf("/api/agents/%s/queue/%s", url.PathEscape(id), url.PathEscape(admission_id)), nil, nil)
+}
+
 func (r *AgentsResource) ReloadAgentManifest(id string) (interface{}, error) {
 	return r.client.request("POST", fmt.Sprintf("/api/agents/%s/reload", url.PathEscape(id)), nil, nil)
 }
@@ -595,16 +675,18 @@ func (r *AgentsResource) GetAgentTraces(id string) (interface{}, error) {
 	return r.client.request("GET", fmt.Sprintf("/api/agents/%s/traces", url.PathEscape(id)), nil, nil)
 }
 
-// UploadFile sends a raw application/octet-stream body. An empty contentType defaults to it.
+// UploadFile requires the file MIME type, e.g. image/png.
 func (r *AgentsResource) UploadFile(id string, body []byte, contentType string) (interface{}, error) {
-	if contentType == "" {
-		contentType = "application/octet-stream"
+	mime, _, _ := strings.Cut(contentType, ";")
+	mime = strings.TrimSpace(mime)
+	if mime == "" || strings.EqualFold(mime, "application/octet-stream") {
+		return nil, fmt.Errorf("set contentType to the file MIME type, e.g. image/png")
 	}
 	return r.client.requestRaw("POST", fmt.Sprintf("/api/agents/%s/upload", url.PathEscape(id)), body, contentType)
 }
 
 func (r *AgentsResource) ServeUpload(file_id string) (interface{}, error) {
-	return r.client.request("GET", fmt.Sprintf("/api/uploads/%s", url.PathEscape(file_id)), nil, nil)
+	return r.client.do("GET", fmt.Sprintf("/api/uploads/%s", url.PathEscape(file_id)), nil, "", true)
 }
 
 // ── Approvals Resource
@@ -643,6 +725,22 @@ func (r *ApprovalsResource) RejectAllForSession(session_id string) (interface{},
 	return r.client.request("POST", fmt.Sprintf("/api/approvals/session/%s/reject_all", url.PathEscape(session_id)), nil, nil)
 }
 
+func (r *ApprovalsResource) TotpConfirm(data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", "/api/approvals/totp/confirm", data, nil)
+}
+
+func (r *ApprovalsResource) TotpRevoke(data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", "/api/approvals/totp/revoke", data, nil)
+}
+
+func (r *ApprovalsResource) TotpSetup(data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", "/api/approvals/totp/setup", data, nil)
+}
+
+func (r *ApprovalsResource) TotpStatus() (interface{}, error) {
+	return r.client.request("GET", "/api/approvals/totp/status", nil, nil)
+}
+
 func (r *ApprovalsResource) GetApproval(id string) (interface{}, error) {
 	return r.client.request("GET", fmt.Sprintf("/api/approvals/%s", url.PathEscape(id)), nil, nil)
 }
@@ -664,7 +762,11 @@ func (r *ApprovalsResource) RejectRequest(id string) (interface{}, error) {
 type AuthResource struct{ client *Client }
 
 func (r *AuthResource) AuthCallback() (interface{}, error) {
-	return r.client.request("GET", "/api/auth/callback", nil, nil)
+	return r.AuthCallbackWithQuery(nil)
+}
+
+func (r *AuthResource) AuthCallbackWithQuery(query map[string]string) (interface{}, error) {
+	return r.client.request("GET", "/api/auth/callback", nil, query)
 }
 
 func (r *AuthResource) AuthCallbackPost(data map[string]interface{}) (interface{}, error) {
@@ -879,8 +981,52 @@ func (r *ExtensionsResource) GetExtension(name string) (interface{}, error) {
 
 type GoalsResource struct{ client *Client }
 
+func (r *GoalsResource) ListGoals() (interface{}, error) {
+	return r.client.request("GET", "/api/goals", nil, nil)
+}
+
+func (r *GoalsResource) CreateGoal(data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", "/api/goals", data, nil)
+}
+
 func (r *GoalsResource) ListGoalTemplates() (interface{}, error) {
 	return r.client.request("GET", "/api/goals/templates", nil, nil)
+}
+
+func (r *GoalsResource) GetGoal(id string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/goals/%s", url.PathEscape(id)), nil, nil)
+}
+
+func (r *GoalsResource) UpdateGoalById(id string, data map[string]interface{}) (interface{}, error) {
+	return r.client.request("PUT", fmt.Sprintf("/api/goals/%s", url.PathEscape(id)), data, nil)
+}
+
+func (r *GoalsResource) DeleteGoal(id string) (interface{}, error) {
+	return r.client.request("DELETE", fmt.Sprintf("/api/goals/%s", url.PathEscape(id)), nil, nil)
+}
+
+func (r *GoalsResource) GetGoalChildren(id string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/goals/%s/children", url.PathEscape(id)), nil, nil)
+}
+
+func (r *GoalsResource) PauseGoalRun(id string) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/goals/%s/pause", url.PathEscape(id)), nil, nil)
+}
+
+func (r *GoalsResource) ResumeGoalRun(id string, data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/goals/%s/resume", url.PathEscape(id)), data, nil)
+}
+
+func (r *GoalsResource) GetGoalRun(id string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/goals/%s/run", url.PathEscape(id)), nil, nil)
+}
+
+func (r *GoalsResource) StartGoalRun(id string, data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/goals/%s/start", url.PathEscape(id)), data, nil)
+}
+
+func (r *GoalsResource) StopGoalRun(id string) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/goals/%s/stop", url.PathEscape(id)), nil, nil)
 }
 
 // ── Groups Resource
@@ -943,6 +1089,10 @@ func (r *HandsResource) HandInstanceBrowser(id string) (interface{}, error) {
 	return r.client.request("GET", fmt.Sprintf("/api/hands/instances/%s/browser", url.PathEscape(id)), nil, nil)
 }
 
+func (r *HandsResource) HandSendMessage(id string, data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/hands/instances/%s/message", url.PathEscape(id)), data, nil)
+}
+
 func (r *HandsResource) PauseHand(id string) (interface{}, error) {
 	return r.client.request("POST", fmt.Sprintf("/api/hands/instances/%s/pause", url.PathEscape(id)), nil, nil)
 }
@@ -951,8 +1101,16 @@ func (r *HandsResource) ResumeHand(id string) (interface{}, error) {
 	return r.client.request("POST", fmt.Sprintf("/api/hands/instances/%s/resume", url.PathEscape(id)), nil, nil)
 }
 
+func (r *HandsResource) HandGetSession(id string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/hands/instances/%s/session", url.PathEscape(id)), nil, nil)
+}
+
 func (r *HandsResource) HandStats(id string) (interface{}, error) {
 	return r.client.request("GET", fmt.Sprintf("/api/hands/instances/%s/stats", url.PathEscape(id)), nil, nil)
+}
+
+func (r *HandsResource) HandInstanceStatus(id string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/hands/instances/%s/status", url.PathEscape(id)), nil, nil)
 }
 
 func (r *HandsResource) InstallHandFromMarketplace(data map[string]interface{}) (interface{}, error) {
@@ -1204,7 +1362,11 @@ func (r *ModelsResource) ListModelRouterProfiles() (interface{}, error) {
 }
 
 func (r *ModelsResource) ListAllModels() (interface{}, error) {
-	return r.client.request("GET", "/api/models", nil, nil)
+	return r.ListAllModelsWithQuery(nil)
+}
+
+func (r *ModelsResource) ListAllModelsWithQuery(query map[string]string) (interface{}, error) {
+	return r.client.request("GET", "/api/models", nil, query)
 }
 
 func (r *ModelsResource) ListAliases() (interface{}, error) {
@@ -1253,6 +1415,10 @@ func (r *ModelsResource) CopilotOauthPoll(poll_id string) (interface{}, error) {
 
 func (r *ModelsResource) CopilotOauthStart() (interface{}, error) {
 	return r.client.request("POST", "/api/providers/github-copilot/oauth/start", nil, nil)
+}
+
+func (r *ModelsResource) DetectOllama() (interface{}, error) {
+	return r.client.request("GET", "/api/providers/ollama/detect", nil, nil)
 }
 
 func (r *ModelsResource) GetProvider(name string) (interface{}, error) {
@@ -1371,6 +1537,18 @@ func (r *PluginsResource) ContextEngineMetrics() (interface{}, error) {
 	return r.client.request("GET", "/api/context-engine/metrics", nil, nil)
 }
 
+func (r *PluginsResource) ContextEnginePerAgentMetrics() (interface{}, error) {
+	return r.client.request("GET", "/api/context-engine/metrics/per-agent", nil, nil)
+}
+
+func (r *PluginsResource) ContextEngineMetricsPrometheus() (interface{}, error) {
+	return r.client.request("GET", "/api/context-engine/metrics/prometheus", nil, nil)
+}
+
+func (r *PluginsResource) ContextEngineMetricsSummary() (interface{}, error) {
+	return r.client.request("GET", "/api/context-engine/metrics/summary", nil, nil)
+}
+
 func (r *PluginsResource) ContextEngineSandboxPolicy() (interface{}, error) {
 	return r.client.request("GET", "/api/context-engine/sandbox-policy", nil, nil)
 }
@@ -1379,8 +1557,24 @@ func (r *PluginsResource) ContextEngineTraces() (interface{}, error) {
 	return r.client.request("GET", "/api/context-engine/traces", nil, nil)
 }
 
+func (r *PluginsResource) ContextEngineTraceHistory(query map[string]string) (interface{}, error) {
+	return r.client.request("GET", "/api/context-engine/traces/history", nil, query)
+}
+
+func (r *PluginsResource) GetTraceById(trace_id string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/context-engine/traces/%s", url.PathEscape(trace_id)), nil, nil)
+}
+
 func (r *PluginsResource) ListPlugins() (interface{}, error) {
-	return r.client.request("GET", "/api/plugins", nil, nil)
+	return r.ListPluginsWithQuery(nil)
+}
+
+func (r *PluginsResource) ListPluginsWithQuery(query map[string]string) (interface{}, error) {
+	return r.client.request("GET", "/api/plugins", nil, query)
+}
+
+func (r *PluginsResource) BatchPluginOperation(data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", "/api/plugins/batch", data, nil)
 }
 
 func (r *PluginsResource) PluginDoctor() (interface{}, error) {
@@ -1391,8 +1585,20 @@ func (r *PluginsResource) InstallPlugin(data map[string]interface{}) (interface{
 	return r.client.request("POST", "/api/plugins/install", data, nil)
 }
 
+func (r *PluginsResource) InstallPluginWithDepsHandler(data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", "/api/plugins/install-with-deps", data, nil)
+}
+
+func (r *PluginsResource) PrewarmPlugins(data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", "/api/plugins/prewarm", data, nil)
+}
+
 func (r *PluginsResource) ListPluginRegistries() (interface{}, error) {
 	return r.client.request("GET", "/api/plugins/registries", nil, nil)
+}
+
+func (r *PluginsResource) PluginRegistrySearch(query map[string]string) (interface{}, error) {
+	return r.client.request("GET", "/api/plugins/registry/search", nil, query)
 }
 
 func (r *PluginsResource) ScaffoldPlugin(data map[string]interface{}) (interface{}, error) {
@@ -1411,6 +1617,10 @@ func (r *PluginsResource) PluginAdvancedConfig(name string) (interface{}, error)
 	return r.client.request("GET", fmt.Sprintf("/api/plugins/%s/advanced-config", url.PathEscape(name)), nil, nil)
 }
 
+func (r *PluginsResource) BenchmarkPluginHook(name string, data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/plugins/%s/benchmark", url.PathEscape(name)), data, nil)
+}
+
 func (r *PluginsResource) DisablePlugin(name string) (interface{}, error) {
 	return r.client.request("POST", fmt.Sprintf("/api/plugins/%s/disable", url.PathEscape(name)), nil, nil)
 }
@@ -1421,6 +1631,14 @@ func (r *PluginsResource) EnablePlugin(name string) (interface{}, error) {
 
 func (r *PluginsResource) PluginEnv(name string) (interface{}, error) {
 	return r.client.request("GET", fmt.Sprintf("/api/plugins/%s/env", url.PathEscape(name)), nil, nil)
+}
+
+func (r *PluginsResource) ExportPlugin(name string) (interface{}, error) {
+	return r.client.do("GET", fmt.Sprintf("/api/plugins/%s/export", url.PathEscape(name)), nil, "", true)
+}
+
+func (r *PluginsResource) PluginHealth(name string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/plugins/%s/health", url.PathEscape(name)), nil, nil)
 }
 
 func (r *PluginsResource) InstallPluginDeps(name string) (interface{}, error) {
@@ -1443,12 +1661,24 @@ func (r *PluginsResource) SignPlugin(name string) (interface{}, error) {
 	return r.client.request("POST", fmt.Sprintf("/api/plugins/%s/sign", url.PathEscape(name)), nil, nil)
 }
 
+func (r *PluginsResource) GetPluginState(name string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/plugins/%s/state", url.PathEscape(name)), nil, nil)
+}
+
+func (r *PluginsResource) ResetPluginState(name string) (interface{}, error) {
+	return r.client.request("DELETE", fmt.Sprintf("/api/plugins/%s/state", url.PathEscape(name)), nil, nil)
+}
+
 func (r *PluginsResource) PluginStatus(name string) (interface{}, error) {
 	return r.client.request("GET", fmt.Sprintf("/api/plugins/%s/status", url.PathEscape(name)), nil, nil)
 }
 
 func (r *PluginsResource) TestPluginHook(name string, data map[string]interface{}) (interface{}, error) {
 	return r.client.request("POST", fmt.Sprintf("/api/plugins/%s/test-hook", url.PathEscape(name)), data, nil)
+}
+
+func (r *PluginsResource) PluginUpdateCheck(name string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/plugins/%s/update-check", url.PathEscape(name)), nil, nil)
 }
 
 func (r *PluginsResource) UpgradePlugin(name string, data map[string]interface{}) (interface{}, error) {
@@ -1551,6 +1781,62 @@ func (r *ProactiveMemoryResource) MemoryGetUser(user_id string) (interface{}, er
 	return r.client.request("GET", fmt.Sprintf("/api/memory/user/%s", url.PathEscape(user_id)), nil, nil)
 }
 
+// ── Prompts Resource
+
+type PromptsResource struct{ client *Client }
+
+func (r *PromptsResource) ListExperiments(agent_id string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/agents/%s/prompts/experiments", url.PathEscape(agent_id)), nil, nil)
+}
+
+func (r *PromptsResource) CreateExperiment(agent_id string, data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/agents/%s/prompts/experiments", url.PathEscape(agent_id)), data, nil)
+}
+
+func (r *PromptsResource) ListPromptVersions(agent_id string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/agents/%s/prompts/versions", url.PathEscape(agent_id)), nil, nil)
+}
+
+func (r *PromptsResource) CreatePromptVersion(agent_id string, data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/agents/%s/prompts/versions", url.PathEscape(agent_id)), data, nil)
+}
+
+func (r *PromptsResource) GetExperiment(id string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/prompts/experiments/%s", url.PathEscape(id)), nil, nil)
+}
+
+func (r *PromptsResource) CompleteExperiment(id string) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/prompts/experiments/%s/complete", url.PathEscape(id)), nil, nil)
+}
+
+func (r *PromptsResource) GetExperimentMetrics(id string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/prompts/experiments/%s/metrics", url.PathEscape(id)), nil, nil)
+}
+
+func (r *PromptsResource) PauseExperiment(id string) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/prompts/experiments/%s/pause", url.PathEscape(id)), nil, nil)
+}
+
+func (r *PromptsResource) StartExperiment(id string) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/prompts/experiments/%s/start", url.PathEscape(id)), nil, nil)
+}
+
+func (r *PromptsResource) ListPromptsOverview() (interface{}, error) {
+	return r.client.request("GET", "/api/prompts/overview", nil, nil)
+}
+
+func (r *PromptsResource) GetPromptVersion(id string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/prompts/versions/%s", url.PathEscape(id)), nil, nil)
+}
+
+func (r *PromptsResource) DeletePromptVersion(id string) (interface{}, error) {
+	return r.client.request("DELETE", fmt.Sprintf("/api/prompts/versions/%s", url.PathEscape(id)), nil, nil)
+}
+
+func (r *PromptsResource) ActivatePromptVersion(id string, data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/prompts/versions/%s/activate", url.PathEscape(id)), data, nil)
+}
+
 // ── Sessions Resource
 
 type SessionsResource struct{ client *Client }
@@ -1595,6 +1881,26 @@ func (r *SessionsResource) PatchSessionReasoning(id string, data map[string]inte
 
 type SkillsResource struct{ client *Client }
 
+func (r *SkillsResource) ClawhubCnBrowse(query map[string]string) (interface{}, error) {
+	return r.client.request("GET", "/api/clawhub-cn/browse", nil, query)
+}
+
+func (r *SkillsResource) ClawhubCnInstall(data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", "/api/clawhub-cn/install", data, nil)
+}
+
+func (r *SkillsResource) ClawhubCnSearch(query map[string]string) (interface{}, error) {
+	return r.client.request("GET", "/api/clawhub-cn/search", nil, query)
+}
+
+func (r *SkillsResource) ClawhubCnSkillDetail(slug string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/clawhub-cn/skill/%s", url.PathEscape(slug)), nil, nil)
+}
+
+func (r *SkillsResource) ClawhubCnSkillCode(slug string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/clawhub-cn/skill/%s/code", url.PathEscape(slug)), nil, nil)
+}
+
 func (r *SkillsResource) ClawhubBrowse(query map[string]string) (interface{}, error) {
 	return r.client.request("GET", "/api/clawhub/browse", nil, query)
 }
@@ -1619,8 +1925,28 @@ func (r *SkillsResource) MarketplaceSearch(query map[string]string) (interface{}
 	return r.client.request("GET", "/api/marketplace/search", nil, query)
 }
 
+func (r *SkillsResource) SkillhubBrowse(query map[string]string) (interface{}, error) {
+	return r.client.request("GET", "/api/skillhub/browse", nil, query)
+}
+
+func (r *SkillsResource) SkillhubInstall(data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", "/api/skillhub/install", data, nil)
+}
+
+func (r *SkillsResource) SkillhubSearch(query map[string]string) (interface{}, error) {
+	return r.client.request("GET", "/api/skillhub/search", nil, query)
+}
+
+func (r *SkillsResource) SkillhubSkillDetail(slug string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/skillhub/skill/%s", url.PathEscape(slug)), nil, nil)
+}
+
 func (r *SkillsResource) ListSkills() (interface{}, error) {
-	return r.client.request("GET", "/api/skills", nil, nil)
+	return r.ListSkillsWithQuery(nil)
+}
+
+func (r *SkillsResource) ListSkillsWithQuery(query map[string]string) (interface{}, error) {
+	return r.client.request("GET", "/api/skills", nil, query)
 }
 
 func (r *SkillsResource) CreateSkill(data map[string]interface{}) (interface{}, error) {
@@ -1728,7 +2054,11 @@ func (r *SystemResource) AuditQuery(query map[string]string) (interface{}, error
 }
 
 func (r *SystemResource) AuditRecent() (interface{}, error) {
-	return r.client.request("GET", "/api/audit/recent", nil, nil)
+	return r.AuditRecentWithQuery(nil)
+}
+
+func (r *SystemResource) AuditRecentWithQuery(query map[string]string) (interface{}, error) {
+	return r.client.request("GET", "/api/audit/recent", nil, query)
 }
 
 func (r *SystemResource) AuditVerify() (interface{}, error) {
@@ -1803,6 +2133,10 @@ func (r *SystemResource) ConfigStatus() (interface{}, error) {
 	return r.client.request("GET", "/api/config/status", nil, nil)
 }
 
+func (r *SystemResource) DashboardSnapshot() (interface{}, error) {
+	return r.client.request("GET", "/api/dashboard/snapshot", nil, nil)
+}
+
 func (r *SystemResource) Health() (interface{}, error) {
 	return r.client.request("GET", "/api/health", nil, nil)
 }
@@ -1816,7 +2150,11 @@ func (r *SystemResource) QuickInit() (interface{}, error) {
 }
 
 func (r *SystemResource) LogsStream() <-chan map[string]interface{} {
-	return r.client.stream("GET", "/api/logs/stream", nil, nil)
+	return r.LogsStreamWithQuery(nil)
+}
+
+func (r *SystemResource) LogsStreamWithQuery(query map[string]string) <-chan map[string]interface{} {
+	return r.client.stream("GET", "/api/logs/stream", nil, query)
 }
 
 func (r *SystemResource) PrometheusMetrics() (interface{}, error) {
@@ -1853,6 +2191,22 @@ func (r *SystemResource) QueueStatus() (interface{}, error) {
 
 func (r *SystemResource) Ready() (interface{}, error) {
 	return r.client.request("GET", "/api/ready", nil, nil)
+}
+
+func (r *SystemResource) UpdateRegistryContent(content_type string, data map[string]interface{}) (interface{}, error) {
+	return r.client.request("PUT", fmt.Sprintf("/api/registry/content/%s", url.PathEscape(content_type)), data, nil)
+}
+
+func (r *SystemResource) CreateRegistryContent(content_type string, data map[string]interface{}, query map[string]string) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/registry/content/%s", url.PathEscape(content_type)), data, query)
+}
+
+func (r *SystemResource) RegistrySchema() (interface{}, error) {
+	return r.client.request("GET", "/api/registry/schema", nil, nil)
+}
+
+func (r *SystemResource) RegistrySchemaByType(content_type string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/registry/schema/%s", url.PathEscape(content_type)), nil, nil)
 }
 
 func (r *SystemResource) RestoreBackup(data map[string]interface{}) (interface{}, error) {
@@ -1943,8 +2297,60 @@ func (r *SystemResource) ApiVersions() (interface{}, error) {
 
 type TasksResource struct{ client *Client }
 
+func (r *TasksResource) TaskQueueListRoot(query map[string]string) (interface{}, error) {
+	return r.client.request("GET", "/api/tasks", nil, query)
+}
+
 func (r *TasksResource) TaskQueuePostRoot(data map[string]interface{}) (interface{}, error) {
 	return r.client.request("POST", "/api/tasks", data, nil)
+}
+
+func (r *TasksResource) TaskQueueList(query map[string]string) (interface{}, error) {
+	return r.client.request("GET", "/api/tasks/list", nil, query)
+}
+
+func (r *TasksResource) TaskQueueStatus() (interface{}, error) {
+	return r.client.request("GET", "/api/tasks/status", nil, nil)
+}
+
+func (r *TasksResource) TaskQueueGet(id string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/tasks/%s", url.PathEscape(id)), nil, nil)
+}
+
+func (r *TasksResource) TaskQueueDelete(id string) (interface{}, error) {
+	return r.client.request("DELETE", fmt.Sprintf("/api/tasks/%s", url.PathEscape(id)), nil, nil)
+}
+
+func (r *TasksResource) TaskQueuePatch(id string, data map[string]interface{}) (interface{}, error) {
+	return r.client.request("PATCH", fmt.Sprintf("/api/tasks/%s", url.PathEscape(id)), data, nil)
+}
+
+func (r *TasksResource) TaskQueueRetry(id string) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/tasks/%s/retry", url.PathEscape(id)), nil, nil)
+}
+
+// ── Terminal Resource
+
+type TerminalResource struct{ client *Client }
+
+func (r *TerminalResource) TerminalHealth() (interface{}, error) {
+	return r.client.request("GET", "/api/terminal/health", nil, nil)
+}
+
+func (r *TerminalResource) ListTerminalWindows() (interface{}, error) {
+	return r.client.request("GET", "/api/terminal/windows", nil, nil)
+}
+
+func (r *TerminalResource) CreateTerminalWindow(data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", "/api/terminal/windows", data, nil)
+}
+
+func (r *TerminalResource) DeleteTerminalWindow(window_id string) (interface{}, error) {
+	return r.client.request("DELETE", fmt.Sprintf("/api/terminal/windows/%s", url.PathEscape(window_id)), nil, nil)
+}
+
+func (r *TerminalResource) RenameTerminalWindow(window_id string, data map[string]interface{}) (interface{}, error) {
+	return r.client.request("PATCH", fmt.Sprintf("/api/terminal/windows/%s", url.PathEscape(window_id)), data, nil)
 }
 
 // ── Tools Resource
@@ -1972,7 +2378,7 @@ func (r *UsersResource) ImportUsers(data map[string]interface{}) (interface{}, e
 }
 
 func (r *UsersResource) ServeMyAvatar() (interface{}, error) {
-	return r.client.request("GET", "/api/users/me/avatar", nil, nil)
+	return r.client.do("GET", "/api/users/me/avatar", nil, "", true)
 }
 
 func (r *UsersResource) GetUser(name string) (interface{}, error) {
@@ -1988,7 +2394,7 @@ func (r *UsersResource) DeleteUser(name string) (interface{}, error) {
 }
 
 func (r *UsersResource) ServeUserAvatar(name string) (interface{}, error) {
-	return r.client.request("GET", fmt.Sprintf("/api/users/%s/avatar", url.PathEscape(name)), nil, nil)
+	return r.client.do("GET", fmt.Sprintf("/api/users/%s/avatar", url.PathEscape(name)), nil, "", true)
 }
 
 // UploadUserAvatar sends a raw application/octet-stream body. An empty contentType defaults to it.
@@ -2059,12 +2465,56 @@ func (r *WebhooksResource) WebhookWake(data map[string]interface{}) (interface{}
 	return r.client.request("POST", "/api/hooks/wake", data, nil)
 }
 
+func (r *WebhooksResource) ListWebhooks() (interface{}, error) {
+	return r.client.request("GET", "/api/webhooks", nil, nil)
+}
+
+func (r *WebhooksResource) CreateWebhook(data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", "/api/webhooks", data, nil)
+}
+
+func (r *WebhooksResource) ListEventWebhooks() (interface{}, error) {
+	return r.client.request("GET", "/api/webhooks/events", nil, nil)
+}
+
+func (r *WebhooksResource) CreateEventWebhook(data map[string]interface{}) (interface{}, error) {
+	return r.client.request("POST", "/api/webhooks/events", data, nil)
+}
+
+func (r *WebhooksResource) UpdateEventWebhook(id string, data map[string]interface{}) (interface{}, error) {
+	return r.client.request("PUT", fmt.Sprintf("/api/webhooks/events/%s", url.PathEscape(id)), data, nil)
+}
+
+func (r *WebhooksResource) DeleteEventWebhook(id string) (interface{}, error) {
+	return r.client.request("DELETE", fmt.Sprintf("/api/webhooks/events/%s", url.PathEscape(id)), nil, nil)
+}
+
+func (r *WebhooksResource) GetWebhook(id string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/webhooks/%s", url.PathEscape(id)), nil, nil)
+}
+
+func (r *WebhooksResource) UpdateWebhook(id string, data map[string]interface{}) (interface{}, error) {
+	return r.client.request("PUT", fmt.Sprintf("/api/webhooks/%s", url.PathEscape(id)), data, nil)
+}
+
+func (r *WebhooksResource) DeleteWebhook(id string) (interface{}, error) {
+	return r.client.request("DELETE", fmt.Sprintf("/api/webhooks/%s", url.PathEscape(id)), nil, nil)
+}
+
+func (r *WebhooksResource) TestWebhook(id string) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/webhooks/%s/test", url.PathEscape(id)), nil, nil)
+}
+
 // ── Workflows Resource
 
 type WorkflowsResource struct{ client *Client }
 
 func (r *WorkflowsResource) ListCronJobs() (interface{}, error) {
-	return r.client.request("GET", "/api/cron/jobs", nil, nil)
+	return r.ListCronJobsWithQuery(nil)
+}
+
+func (r *WorkflowsResource) ListCronJobsWithQuery(query map[string]string) (interface{}, error) {
+	return r.client.request("GET", "/api/cron/jobs", nil, query)
 }
 
 func (r *WorkflowsResource) CreateCronJob(data map[string]interface{}) (interface{}, error) {
@@ -2155,12 +2605,20 @@ func (r *WorkflowsResource) CreateWorkflow(data map[string]interface{}) (interfa
 	return r.client.request("POST", "/api/workflows", data, nil)
 }
 
+func (r *WorkflowsResource) ListPendingOperatorWorkflowRuns() (interface{}, error) {
+	return r.client.request("GET", "/api/workflows/operator/pending", nil, nil)
+}
+
 func (r *WorkflowsResource) GetWorkflowRun(run_id string) (interface{}, error) {
 	return r.client.request("GET", fmt.Sprintf("/api/workflows/runs/%s", url.PathEscape(run_id)), nil, nil)
 }
 
 func (r *WorkflowsResource) CancelWorkflowRun(run_id string) (interface{}, error) {
 	return r.client.request("POST", fmt.Sprintf("/api/workflows/runs/%s/cancel", url.PathEscape(run_id)), nil, nil)
+}
+
+func (r *WorkflowsResource) InspectWorkflowOperatorPause(run_id string) (interface{}, error) {
+	return r.client.request("GET", fmt.Sprintf("/api/workflows/runs/%s/operator", url.PathEscape(run_id)), nil, nil)
 }
 
 func (r *WorkflowsResource) OperatorActionWorkflowRun(run_id string, data map[string]interface{}) (interface{}, error) {
@@ -2196,7 +2654,11 @@ func (r *WorkflowsResource) DryRunWorkflow(id string, data map[string]interface{
 }
 
 func (r *WorkflowsResource) RunWorkflow(id string, data map[string]interface{}) (interface{}, error) {
-	return r.client.request("POST", fmt.Sprintf("/api/workflows/%s/run", url.PathEscape(id)), data, nil)
+	return r.RunWorkflowWithQuery(id, data, nil)
+}
+
+func (r *WorkflowsResource) RunWorkflowWithQuery(id string, data map[string]interface{}, query map[string]string) (interface{}, error) {
+	return r.client.request("POST", fmt.Sprintf("/api/workflows/%s/run", url.PathEscape(id)), data, query)
 }
 
 func (r *WorkflowsResource) ListWorkflowRuns(id string) (interface{}, error) {

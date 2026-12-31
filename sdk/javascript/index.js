@@ -10,7 +10,7 @@
  *
  *   // Streaming:
  *   for await (const event of client.agents.sendMessageStream(agentId, { message: "Hello" })) {
- *     process.stdout.write(event.delta || "");
+ *     if (event.content) process.stdout.write(event.content);
  *   }
  */
 
@@ -23,6 +23,47 @@ class LibreFangError extends Error {
     this.status = status;
     this.body = body;
   }
+}
+
+async function throwHttpError(res) {
+  let text = "";
+  const decoder = new TextDecoder();
+  try {
+    if (res.body && res.body[Symbol.asyncIterator]) {
+      for await (const chunk of res.body) text += decoder.decode(chunk, { stream: true });
+      text += decoder.decode();
+    } else {
+      text = await res.text();
+    }
+  } catch (cause) {
+    text += decoder.decode();
+    const error = new LibreFangError(`HTTP ${res.status}: ${text} (body read failed: ${cause})`, res.status, text);
+    error.cause = cause;
+    throw error;
+  }
+  throw new LibreFangError(`HTTP ${res.status}: ${text}`, res.status, text);
+}
+
+async function* sseLines(body) {
+  const decoder = new TextDecoder();
+  let pending = "";
+  let endedWithCR = false;
+  // Iteration cancels the response if the consumer stops or we see [DONE].
+  for await (const chunk of body) {
+    let text = decoder.decode(chunk, { stream: true });
+    if (!text) continue;
+    // A CR at the end of the previous chunk already terminated its line.
+    if (endedWithCR && text.startsWith("\n")) text = text.slice(1);
+    endedWithCR = text.endsWith("\r");
+    const lines = text.split(/\r\n|\r|\n/);
+    lines[0] = pending + lines[0];
+    pending = lines.pop();
+    for (const line of lines) yield line;
+  }
+  pending += decoder.decode();
+  if (pending) yield pending;
+  // Keep the SDK's existing behavior for a final event without a blank line.
+  yield "";
 }
 
 class LibreFang {
@@ -50,10 +91,12 @@ class LibreFang {
     this.pairing = new PairingResource(this);
     this.plugins = new PluginsResource(this);
     this.proactive_memory = new ProactiveMemoryResource(this);
+    this.prompts = new PromptsResource(this);
     this.sessions = new SessionsResource(this);
     this.skills = new SkillsResource(this);
     this.system = new SystemResource(this);
     this.tasks = new TasksResource(this);
+    this.terminal = new TerminalResource(this);
     this.tools = new ToolsResource(this);
     this.users = new UsersResource(this);
     this.vault = new VaultResource(this);
@@ -74,7 +117,7 @@ class LibreFang {
   }
 
   // `contentType` sends `body` as-is (Buffer / Uint8Array / Blob) instead of JSON.
-  async _request(method, path, body, query, contentType) {
+  async _fetch(method, path, body, query, contentType) {
     const url = this.baseUrl + this._withQuery(path, query);
     const headers = contentType
       ? Object.assign({}, this._headers, { "Content-Type": contentType })
@@ -82,8 +125,19 @@ class LibreFang {
     const opts = { method, headers };
     if (body !== undefined && body !== null) opts.body = contentType ? body : JSON.stringify(body);
     const res = await fetch(url, opts);
+    if (!res.ok) await throwHttpError(res);
+    return res;
+  }
+
+  async _download(path) {
+    const res = await this._fetch("GET", path);
+    return new Uint8Array(await res.arrayBuffer());
+  }
+
+  async _request(method, path, body, query, contentType) {
+    const res = await this._fetch(method, path, body, query, contentType);
+    if (res.status === 204) return undefined;
     const text = await res.text();
-    if (!res.ok) throw new LibreFangError(`HTTP ${res.status}: ${text}`, res.status, text);
     const ct = res.headers.get("content-type") || "";
     return ct.includes("application/json") ? JSON.parse(text) : text;
   }
@@ -94,34 +148,19 @@ class LibreFang {
     const opts = { method, headers };
     if (body !== undefined && body !== null) opts.body = JSON.stringify(body);
     const res = await fetch(url, opts);
-    if (!res.ok) {
-      const text = await res.text();
-      throw new LibreFangError(`HTTP ${res.status}: ${text}`, res.status, text);
-    }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop();
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith("data: ")) continue;
-        const data = trimmed.slice(6);
+    if (!res.ok) await throwHttpError(res);
+    const fields = [];
+    for await (const line of sseLines(res.body)) {
+      if (line === "data" || line.startsWith("data:")) {
+        // SSE removes at most one space after the colon.
+        fields.push(line.slice(line.startsWith("data: ") ? 6 : 5));
+      } else if (line === "" && fields.length) {
+        const data = fields.join("\n");
+        fields.length = 0;
         if (data === "[DONE]") return;
-        try { yield JSON.parse(data); } catch { yield { raw: data }; }
-      }
-    }
-    // A clean EOF can arrive without a trailing newline, leaving the last event in the buffer.
-    // Parse it here rather than dropping it; the loop above only fires on a newline.
-    const trailing = buffer.trim();
-    if (trailing.startsWith("data: ")) {
-      const data = trailing.slice(6);
-      if (data !== "[DONE]") {
-        try { yield JSON.parse(data); } catch { yield { raw: data }; }
+        let event;
+        try { event = JSON.parse(data); } catch { event = { raw: data }; }
+        yield event;
       }
     }
   }
@@ -174,8 +213,8 @@ class AgentsResource {
     return this._c._request("POST", "/api/agents/bulk", data, undefined);
   }
 
-  async bulkDeleteAgents() {
-    return this._c._request("DELETE", "/api/agents/bulk");
+  async bulkDeleteAgents(data) {
+    return this._c._request("DELETE", "/api/agents/bulk", data, undefined);
   }
 
   async bulkStartAgents(data) {
@@ -211,7 +250,7 @@ class AgentsResource {
   }
 
   async serveAgentAvatar(id) {
-    return this._c._request("GET", `/api/agents/${encodeURIComponent(String(id))}/avatar`);
+    return this._c._download(`/api/agents/${encodeURIComponent(String(id))}/avatar`);
   }
 
   async uploadAgentAvatar(id, body, contentType) {
@@ -238,8 +277,8 @@ class AgentsResource {
     return this._c._request("PATCH", `/api/agents/${encodeURIComponent(String(id))}/config`, data, undefined);
   }
 
-  async getAgentDeliveries(id) {
-    return this._c._request("GET", `/api/agents/${encodeURIComponent(String(id))}/deliveries`);
+  async getAgentDeliveries(id, query) {
+    return this._c._request("GET", `/api/agents/${encodeURIComponent(String(id))}/deliveries`, undefined, query);
   }
 
   async listAgentEphemeralRuns(id, query) {
@@ -340,6 +379,22 @@ class AgentsResource {
 
   async pushMessage(id, data) {
     return this._c._request("POST", `/api/agents/${encodeURIComponent(String(id))}/push`, data, undefined);
+  }
+
+  async getAgentQueue(id, query) {
+    return this._c._request("GET", `/api/agents/${encodeURIComponent(String(id))}/queue`, undefined, query);
+  }
+
+  async pauseAgentQueue(id, data) {
+    return this._c._request("POST", `/api/agents/${encodeURIComponent(String(id))}/queue/pause`, data, undefined);
+  }
+
+  async resumeAgentQueue(id, data) {
+    return this._c._request("POST", `/api/agents/${encodeURIComponent(String(id))}/queue/resume`, data, undefined);
+  }
+
+  async discardAgentTurn(id, admission_id) {
+    return this._c._request("DELETE", `/api/agents/${encodeURIComponent(String(id))}/queue/${encodeURIComponent(String(admission_id))}`);
   }
 
   async reloadAgentManifest(id) {
@@ -443,11 +498,15 @@ class AgentsResource {
   }
 
   async uploadFile(id, body, contentType) {
-    return this._c._request("POST", `/api/agents/${encodeURIComponent(String(id))}/upload`, body, undefined, contentType || "application/octet-stream");
+    const mime = typeof contentType === "string" ? contentType.split(";", 1)[0].trim().toLowerCase() : "";
+    if (!mime || mime === "application/octet-stream") {
+      throw new TypeError("Set contentType to the file MIME type, e.g. image/png");
+    }
+    return this._c._request("POST", `/api/agents/${encodeURIComponent(String(id))}/upload`, body, undefined, contentType);
   }
 
   async serveUpload(file_id) {
-    return this._c._request("GET", `/api/uploads/${encodeURIComponent(String(file_id))}`);
+    return this._c._download(`/api/uploads/${encodeURIComponent(String(file_id))}`);
   }
 }
 
@@ -488,6 +547,22 @@ class ApprovalsResource {
     return this._c._request("POST", `/api/approvals/session/${encodeURIComponent(String(session_id))}/reject_all`);
   }
 
+  async totpConfirm(data) {
+    return this._c._request("POST", "/api/approvals/totp/confirm", data, undefined);
+  }
+
+  async totpRevoke(data) {
+    return this._c._request("POST", "/api/approvals/totp/revoke", data, undefined);
+  }
+
+  async totpSetup(data) {
+    return this._c._request("POST", "/api/approvals/totp/setup", data, undefined);
+  }
+
+  async totpStatus() {
+    return this._c._request("GET", "/api/approvals/totp/status");
+  }
+
   async getApproval(id) {
     return this._c._request("GET", `/api/approvals/${encodeURIComponent(String(id))}`);
   }
@@ -510,8 +585,8 @@ class ApprovalsResource {
 class AuthResource {
   constructor(client) { this._c = client; }
 
-  async authCallback() {
-    return this._c._request("GET", "/api/auth/callback");
+  async authCallback(query) {
+    return this._c._request("GET", "/api/auth/callback", undefined, query);
   }
 
   async authCallbackPost(data) {
@@ -736,8 +811,52 @@ class ExtensionsResource {
 class GoalsResource {
   constructor(client) { this._c = client; }
 
+  async listGoals() {
+    return this._c._request("GET", "/api/goals");
+  }
+
+  async createGoal(data) {
+    return this._c._request("POST", "/api/goals", data, undefined);
+  }
+
   async listGoalTemplates() {
     return this._c._request("GET", "/api/goals/templates");
+  }
+
+  async getGoal(id) {
+    return this._c._request("GET", `/api/goals/${encodeURIComponent(String(id))}`);
+  }
+
+  async updateGoalById(id, data) {
+    return this._c._request("PUT", `/api/goals/${encodeURIComponent(String(id))}`, data, undefined);
+  }
+
+  async deleteGoal(id) {
+    return this._c._request("DELETE", `/api/goals/${encodeURIComponent(String(id))}`);
+  }
+
+  async getGoalChildren(id) {
+    return this._c._request("GET", `/api/goals/${encodeURIComponent(String(id))}/children`);
+  }
+
+  async pauseGoalRun(id) {
+    return this._c._request("POST", `/api/goals/${encodeURIComponent(String(id))}/pause`);
+  }
+
+  async resumeGoalRun(id, data) {
+    return this._c._request("POST", `/api/goals/${encodeURIComponent(String(id))}/resume`, data, undefined);
+  }
+
+  async getGoalRun(id) {
+    return this._c._request("GET", `/api/goals/${encodeURIComponent(String(id))}/run`);
+  }
+
+  async startGoalRun(id, data) {
+    return this._c._request("POST", `/api/goals/${encodeURIComponent(String(id))}/start`, data, undefined);
+  }
+
+  async stopGoalRun(id) {
+    return this._c._request("POST", `/api/goals/${encodeURIComponent(String(id))}/stop`);
   }
 }
 
@@ -804,6 +923,10 @@ class HandsResource {
     return this._c._request("GET", `/api/hands/instances/${encodeURIComponent(String(id))}/browser`);
   }
 
+  async handSendMessage(id, data) {
+    return this._c._request("POST", `/api/hands/instances/${encodeURIComponent(String(id))}/message`, data, undefined);
+  }
+
   async pauseHand(id) {
     return this._c._request("POST", `/api/hands/instances/${encodeURIComponent(String(id))}/pause`);
   }
@@ -812,8 +935,16 @@ class HandsResource {
     return this._c._request("POST", `/api/hands/instances/${encodeURIComponent(String(id))}/resume`);
   }
 
+  async handGetSession(id) {
+    return this._c._request("GET", `/api/hands/instances/${encodeURIComponent(String(id))}/session`);
+  }
+
   async handStats(id) {
     return this._c._request("GET", `/api/hands/instances/${encodeURIComponent(String(id))}/stats`);
+  }
+
+  async handInstanceStatus(id) {
+    return this._c._request("GET", `/api/hands/instances/${encodeURIComponent(String(id))}/status`);
   }
 
   async installHandFromMarketplace(data) {
@@ -1068,8 +1199,8 @@ class ModelsResource {
     return this._c._request("GET", "/api/model-router/profiles");
   }
 
-  async listAllModels() {
-    return this._c._request("GET", "/api/models");
+  async listAllModels(query) {
+    return this._c._request("GET", "/api/models", undefined, query);
   }
 
   async listAliases() {
@@ -1118,6 +1249,10 @@ class ModelsResource {
 
   async copilotOauthStart() {
     return this._c._request("POST", "/api/providers/github-copilot/oauth/start");
+  }
+
+  async detectOllama() {
+    return this._c._request("GET", "/api/providers/ollama/detect");
   }
 
   async getProvider(name) {
@@ -1242,6 +1377,18 @@ class PluginsResource {
     return this._c._request("GET", "/api/context-engine/metrics");
   }
 
+  async contextEnginePerAgentMetrics() {
+    return this._c._request("GET", "/api/context-engine/metrics/per-agent");
+  }
+
+  async contextEngineMetricsPrometheus() {
+    return this._c._request("GET", "/api/context-engine/metrics/prometheus");
+  }
+
+  async contextEngineMetricsSummary() {
+    return this._c._request("GET", "/api/context-engine/metrics/summary");
+  }
+
   async contextEngineSandboxPolicy() {
     return this._c._request("GET", "/api/context-engine/sandbox-policy");
   }
@@ -1250,8 +1397,20 @@ class PluginsResource {
     return this._c._request("GET", "/api/context-engine/traces");
   }
 
-  async listPlugins() {
-    return this._c._request("GET", "/api/plugins");
+  async contextEngineTraceHistory(query) {
+    return this._c._request("GET", "/api/context-engine/traces/history", undefined, query);
+  }
+
+  async getTraceById(trace_id) {
+    return this._c._request("GET", `/api/context-engine/traces/${encodeURIComponent(String(trace_id))}`);
+  }
+
+  async listPlugins(query) {
+    return this._c._request("GET", "/api/plugins", undefined, query);
+  }
+
+  async batchPluginOperation(data) {
+    return this._c._request("POST", "/api/plugins/batch", data, undefined);
   }
 
   async pluginDoctor() {
@@ -1262,8 +1421,20 @@ class PluginsResource {
     return this._c._request("POST", "/api/plugins/install", data, undefined);
   }
 
+  async installPluginWithDepsHandler(data) {
+    return this._c._request("POST", "/api/plugins/install-with-deps", data, undefined);
+  }
+
+  async prewarmPlugins(data) {
+    return this._c._request("POST", "/api/plugins/prewarm", data, undefined);
+  }
+
   async listPluginRegistries() {
     return this._c._request("GET", "/api/plugins/registries");
+  }
+
+  async pluginRegistrySearch(query) {
+    return this._c._request("GET", "/api/plugins/registry/search", undefined, query);
   }
 
   async scaffoldPlugin(data) {
@@ -1282,6 +1453,10 @@ class PluginsResource {
     return this._c._request("GET", `/api/plugins/${encodeURIComponent(String(name))}/advanced-config`);
   }
 
+  async benchmarkPluginHook(name, data) {
+    return this._c._request("POST", `/api/plugins/${encodeURIComponent(String(name))}/benchmark`, data, undefined);
+  }
+
   async disablePlugin(name) {
     return this._c._request("POST", `/api/plugins/${encodeURIComponent(String(name))}/disable`);
   }
@@ -1292,6 +1467,14 @@ class PluginsResource {
 
   async pluginEnv(name) {
     return this._c._request("GET", `/api/plugins/${encodeURIComponent(String(name))}/env`);
+  }
+
+  async exportPlugin(name) {
+    return this._c._download(`/api/plugins/${encodeURIComponent(String(name))}/export`);
+  }
+
+  async pluginHealth(name) {
+    return this._c._request("GET", `/api/plugins/${encodeURIComponent(String(name))}/health`);
   }
 
   async installPluginDeps(name) {
@@ -1314,12 +1497,24 @@ class PluginsResource {
     return this._c._request("POST", `/api/plugins/${encodeURIComponent(String(name))}/sign`);
   }
 
+  async getPluginState(name) {
+    return this._c._request("GET", `/api/plugins/${encodeURIComponent(String(name))}/state`);
+  }
+
+  async resetPluginState(name) {
+    return this._c._request("DELETE", `/api/plugins/${encodeURIComponent(String(name))}/state`);
+  }
+
   async pluginStatus(name) {
     return this._c._request("GET", `/api/plugins/${encodeURIComponent(String(name))}/status`);
   }
 
   async testPluginHook(name, data) {
     return this._c._request("POST", `/api/plugins/${encodeURIComponent(String(name))}/test-hook`, data, undefined);
+  }
+
+  async pluginUpdateCheck(name) {
+    return this._c._request("GET", `/api/plugins/${encodeURIComponent(String(name))}/update-check`);
   }
 
   async upgradePlugin(name, data) {
@@ -1425,6 +1620,64 @@ class ProactiveMemoryResource {
   }
 }
 
+// ── Prompts Resource
+
+class PromptsResource {
+  constructor(client) { this._c = client; }
+
+  async listExperiments(agent_id) {
+    return this._c._request("GET", `/api/agents/${encodeURIComponent(String(agent_id))}/prompts/experiments`);
+  }
+
+  async createExperiment(agent_id, data) {
+    return this._c._request("POST", `/api/agents/${encodeURIComponent(String(agent_id))}/prompts/experiments`, data, undefined);
+  }
+
+  async listPromptVersions(agent_id) {
+    return this._c._request("GET", `/api/agents/${encodeURIComponent(String(agent_id))}/prompts/versions`);
+  }
+
+  async createPromptVersion(agent_id, data) {
+    return this._c._request("POST", `/api/agents/${encodeURIComponent(String(agent_id))}/prompts/versions`, data, undefined);
+  }
+
+  async getExperiment(id) {
+    return this._c._request("GET", `/api/prompts/experiments/${encodeURIComponent(String(id))}`);
+  }
+
+  async completeExperiment(id) {
+    return this._c._request("POST", `/api/prompts/experiments/${encodeURIComponent(String(id))}/complete`);
+  }
+
+  async getExperimentMetrics(id) {
+    return this._c._request("GET", `/api/prompts/experiments/${encodeURIComponent(String(id))}/metrics`);
+  }
+
+  async pauseExperiment(id) {
+    return this._c._request("POST", `/api/prompts/experiments/${encodeURIComponent(String(id))}/pause`);
+  }
+
+  async startExperiment(id) {
+    return this._c._request("POST", `/api/prompts/experiments/${encodeURIComponent(String(id))}/start`);
+  }
+
+  async listPromptsOverview() {
+    return this._c._request("GET", "/api/prompts/overview");
+  }
+
+  async getPromptVersion(id) {
+    return this._c._request("GET", `/api/prompts/versions/${encodeURIComponent(String(id))}`);
+  }
+
+  async deletePromptVersion(id) {
+    return this._c._request("DELETE", `/api/prompts/versions/${encodeURIComponent(String(id))}`);
+  }
+
+  async activatePromptVersion(id, data) {
+    return this._c._request("POST", `/api/prompts/versions/${encodeURIComponent(String(id))}/activate`, data, undefined);
+  }
+}
+
 // ── Sessions Resource
 
 class SessionsResource {
@@ -1472,6 +1725,26 @@ class SessionsResource {
 class SkillsResource {
   constructor(client) { this._c = client; }
 
+  async clawhubCnBrowse(query) {
+    return this._c._request("GET", "/api/clawhub-cn/browse", undefined, query);
+  }
+
+  async clawhubCnInstall(data) {
+    return this._c._request("POST", "/api/clawhub-cn/install", data, undefined);
+  }
+
+  async clawhubCnSearch(query) {
+    return this._c._request("GET", "/api/clawhub-cn/search", undefined, query);
+  }
+
+  async clawhubCnSkillDetail(slug) {
+    return this._c._request("GET", `/api/clawhub-cn/skill/${encodeURIComponent(String(slug))}`);
+  }
+
+  async clawhubCnSkillCode(slug) {
+    return this._c._request("GET", `/api/clawhub-cn/skill/${encodeURIComponent(String(slug))}/code`);
+  }
+
   async clawhubBrowse(query) {
     return this._c._request("GET", "/api/clawhub/browse", undefined, query);
   }
@@ -1496,8 +1769,24 @@ class SkillsResource {
     return this._c._request("GET", "/api/marketplace/search", undefined, query);
   }
 
-  async listSkills() {
-    return this._c._request("GET", "/api/skills");
+  async skillhubBrowse(query) {
+    return this._c._request("GET", "/api/skillhub/browse", undefined, query);
+  }
+
+  async skillhubInstall(data) {
+    return this._c._request("POST", "/api/skillhub/install", data, undefined);
+  }
+
+  async skillhubSearch(query) {
+    return this._c._request("GET", "/api/skillhub/search", undefined, query);
+  }
+
+  async skillhubSkillDetail(slug) {
+    return this._c._request("GET", `/api/skillhub/skill/${encodeURIComponent(String(slug))}`);
+  }
+
+  async listSkills(query) {
+    return this._c._request("GET", "/api/skills", undefined, query);
   }
 
   async createSkill(data) {
@@ -1606,8 +1895,8 @@ class SystemResource {
     return this._c._request("GET", "/api/audit/query", undefined, query);
   }
 
-  async auditRecent() {
-    return this._c._request("GET", "/api/audit/recent");
+  async auditRecent(query) {
+    return this._c._request("GET", "/api/audit/recent", undefined, query);
   }
 
   async auditVerify() {
@@ -1682,6 +1971,10 @@ class SystemResource {
     return this._c._request("GET", "/api/config/status");
   }
 
+  async dashboardSnapshot() {
+    return this._c._request("GET", "/api/dashboard/snapshot");
+  }
+
   async health() {
     return this._c._request("GET", "/api/health");
   }
@@ -1694,8 +1987,8 @@ class SystemResource {
     return this._c._request("POST", "/api/init");
   }
 
-  async *logsStream() {
-    yield* this._c._stream("GET", "/api/logs/stream");
+  async *logsStream(query) {
+    yield* this._c._stream("GET", "/api/logs/stream", undefined, query);
   }
 
   async prometheusMetrics() {
@@ -1732,6 +2025,22 @@ class SystemResource {
 
   async ready() {
     return this._c._request("GET", "/api/ready");
+  }
+
+  async updateRegistryContent(content_type, data) {
+    return this._c._request("PUT", `/api/registry/content/${encodeURIComponent(String(content_type))}`, data, undefined);
+  }
+
+  async createRegistryContent(content_type, data, query) {
+    return this._c._request("POST", `/api/registry/content/${encodeURIComponent(String(content_type))}`, data, query);
+  }
+
+  async registrySchema() {
+    return this._c._request("GET", "/api/registry/schema");
+  }
+
+  async registrySchemaByType(content_type) {
+    return this._c._request("GET", `/api/registry/schema/${encodeURIComponent(String(content_type))}`);
   }
 
   async restoreBackup(data) {
@@ -1816,8 +2125,62 @@ class SystemResource {
 class TasksResource {
   constructor(client) { this._c = client; }
 
+  async taskQueueListRoot(query) {
+    return this._c._request("GET", "/api/tasks", undefined, query);
+  }
+
   async taskQueuePostRoot(data) {
     return this._c._request("POST", "/api/tasks", data, undefined);
+  }
+
+  async taskQueueList(query) {
+    return this._c._request("GET", "/api/tasks/list", undefined, query);
+  }
+
+  async taskQueueStatus() {
+    return this._c._request("GET", "/api/tasks/status");
+  }
+
+  async taskQueueGet(id) {
+    return this._c._request("GET", `/api/tasks/${encodeURIComponent(String(id))}`);
+  }
+
+  async taskQueueDelete(id) {
+    return this._c._request("DELETE", `/api/tasks/${encodeURIComponent(String(id))}`);
+  }
+
+  async taskQueuePatch(id, data) {
+    return this._c._request("PATCH", `/api/tasks/${encodeURIComponent(String(id))}`, data, undefined);
+  }
+
+  async taskQueueRetry(id) {
+    return this._c._request("POST", `/api/tasks/${encodeURIComponent(String(id))}/retry`);
+  }
+}
+
+// ── Terminal Resource
+
+class TerminalResource {
+  constructor(client) { this._c = client; }
+
+  async terminalHealth() {
+    return this._c._request("GET", "/api/terminal/health");
+  }
+
+  async listTerminalWindows() {
+    return this._c._request("GET", "/api/terminal/windows");
+  }
+
+  async createTerminalWindow(data) {
+    return this._c._request("POST", "/api/terminal/windows", data, undefined);
+  }
+
+  async deleteTerminalWindow(window_id) {
+    return this._c._request("DELETE", `/api/terminal/windows/${encodeURIComponent(String(window_id))}`);
+  }
+
+  async renameTerminalWindow(window_id, data) {
+    return this._c._request("PATCH", `/api/terminal/windows/${encodeURIComponent(String(window_id))}`, data, undefined);
   }
 }
 
@@ -1849,7 +2212,7 @@ class UsersResource {
   }
 
   async serveMyAvatar() {
-    return this._c._request("GET", "/api/users/me/avatar");
+    return this._c._download("/api/users/me/avatar");
   }
 
   async getUser(name) {
@@ -1865,7 +2228,7 @@ class UsersResource {
   }
 
   async serveUserAvatar(name) {
-    return this._c._request("GET", `/api/users/${encodeURIComponent(String(name))}/avatar`);
+    return this._c._download(`/api/users/${encodeURIComponent(String(name))}/avatar`);
   }
 
   async uploadUserAvatar(name, body, contentType) {
@@ -1935,6 +2298,46 @@ class WebhooksResource {
   async webhookWake(data) {
     return this._c._request("POST", "/api/hooks/wake", data, undefined);
   }
+
+  async listWebhooks() {
+    return this._c._request("GET", "/api/webhooks");
+  }
+
+  async createWebhook(data) {
+    return this._c._request("POST", "/api/webhooks", data, undefined);
+  }
+
+  async listEventWebhooks() {
+    return this._c._request("GET", "/api/webhooks/events");
+  }
+
+  async createEventWebhook(data) {
+    return this._c._request("POST", "/api/webhooks/events", data, undefined);
+  }
+
+  async updateEventWebhook(id, data) {
+    return this._c._request("PUT", `/api/webhooks/events/${encodeURIComponent(String(id))}`, data, undefined);
+  }
+
+  async deleteEventWebhook(id) {
+    return this._c._request("DELETE", `/api/webhooks/events/${encodeURIComponent(String(id))}`);
+  }
+
+  async getWebhook(id) {
+    return this._c._request("GET", `/api/webhooks/${encodeURIComponent(String(id))}`);
+  }
+
+  async updateWebhook(id, data) {
+    return this._c._request("PUT", `/api/webhooks/${encodeURIComponent(String(id))}`, data, undefined);
+  }
+
+  async deleteWebhook(id) {
+    return this._c._request("DELETE", `/api/webhooks/${encodeURIComponent(String(id))}`);
+  }
+
+  async testWebhook(id) {
+    return this._c._request("POST", `/api/webhooks/${encodeURIComponent(String(id))}/test`);
+  }
 }
 
 // ── Workflows Resource
@@ -1942,8 +2345,8 @@ class WebhooksResource {
 class WorkflowsResource {
   constructor(client) { this._c = client; }
 
-  async listCronJobs() {
-    return this._c._request("GET", "/api/cron/jobs");
+  async listCronJobs(query) {
+    return this._c._request("GET", "/api/cron/jobs", undefined, query);
   }
 
   async createCronJob(data) {
@@ -2034,12 +2437,20 @@ class WorkflowsResource {
     return this._c._request("POST", "/api/workflows", data, undefined);
   }
 
+  async listPendingOperatorWorkflowRuns() {
+    return this._c._request("GET", "/api/workflows/operator/pending");
+  }
+
   async getWorkflowRun(run_id) {
     return this._c._request("GET", `/api/workflows/runs/${encodeURIComponent(String(run_id))}`);
   }
 
   async cancelWorkflowRun(run_id) {
     return this._c._request("POST", `/api/workflows/runs/${encodeURIComponent(String(run_id))}/cancel`);
+  }
+
+  async inspectWorkflowOperatorPause(run_id) {
+    return this._c._request("GET", `/api/workflows/runs/${encodeURIComponent(String(run_id))}/operator`);
   }
 
   async operatorActionWorkflowRun(run_id, data) {
@@ -2074,8 +2485,8 @@ class WorkflowsResource {
     return this._c._request("POST", `/api/workflows/${encodeURIComponent(String(id))}/dry-run`, data, undefined);
   }
 
-  async runWorkflow(id, data) {
-    return this._c._request("POST", `/api/workflows/${encodeURIComponent(String(id))}/run`, data, undefined);
+  async runWorkflow(id, data, query) {
+    return this._c._request("POST", `/api/workflows/${encodeURIComponent(String(id))}/run`, data, query);
   }
 
   async listWorkflowRuns(id) {
