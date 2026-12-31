@@ -82,7 +82,7 @@ class WorkflowReportHardeningTests(unittest.TestCase):
         workflow = CI.read_text(encoding="utf-8")
 
         self.assertIn(
-            "go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7",
+            "go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12",
             workflow,
         )
         self.assertIn(
