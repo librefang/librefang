@@ -157,6 +157,7 @@ async fn non_owner_cannot_read_agent_scoped_resources() {
             format!("/api/agents/{aid}/files/AGENT.md"),
             None,
         ),
+        (Method::GET, format!("/api/agents/{aid}/workspace"), None),
         (Method::GET, format!("/api/agents/{aid}/deliveries"), None),
         (Method::GET, format!("/api/agents/{aid}/traces"), None),
         (Method::GET, format!("/api/agents/{aid}/metrics"), None),
@@ -711,5 +712,56 @@ async fn non_admin_cannot_override_owner_filter_on_list_agents() {
                 .any(|a| a["id"] == serde_json::json!(alice_agent.to_string())),
             "{key} should still see Alice's agent via ?owner=Alice: {body}"
         );
+    }
+}
+
+/// The workspace preview through the real router: route registration, the wildcard capture, and the ownership check that keeps one user out of another user's files.
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_preview_serves_the_owner_and_nobody_else() {
+    let h = boot().await;
+    let agent_id = spawn_authored(&h.state, "Alice");
+    let workspace = h
+        .state
+        .kernel
+        .agent_registry()
+        .get(agent_id)
+        .expect("agent")
+        .manifest
+        .workspace
+        .expect("a spawned agent has a workspace");
+    std::fs::create_dir_all(workspace.join("preview/nested")).expect("create dirs");
+    std::fs::write(workspace.join("preview/nested/report.md"), "hello").expect("write file");
+    let outside = workspace.parent().expect("parent").join("outside.txt");
+    std::fs::write(&outside, "secret").expect("write outside file");
+
+    let list = format!("/api/agents/{agent_id}/workspace");
+    let read = format!("{list}/preview/nested/report.md");
+    for bearer in [ALICE_KEY, ADMIN_KEY] {
+        let (status, body) = get_json(&h.app, &list, bearer).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["truncated"], false);
+        assert!(body["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .any(|file| file["path"] == "preview/nested/report.md"));
+
+        let (status, body) = get_json(&h.app, &read, bearer).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["path"], "preview/nested/report.md");
+        assert_eq!(body["content"], "hello");
+    }
+
+    // The file exists, so only the refusal of `..` can produce the 404.
+    assert!(workspace.join("../outside.txt").is_file());
+    for escape in ["%2e%2e/outside.txt", "%2e%2e%2foutside.txt"] {
+        let (status, _) = get_json(&h.app, &format!("{list}/{escape}"), ALICE_KEY).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{escape}");
+    }
+
+    for path in [&list, &read] {
+        let (status, body) = get_json(&h.app, path, BOB_KEY).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert!(body.get("files").is_none() && body.get("content").is_none());
     }
 }

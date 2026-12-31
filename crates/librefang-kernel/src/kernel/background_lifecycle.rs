@@ -493,13 +493,13 @@ impl LibreFangKernel {
         }
 
         // Periodic DB retention sweep — hard-deletes soft-deleted memories
-        // (#3467), finished task_queue rows (#3466), and approval_audit
-        // rows (#3468). Runs once a day on the same cadence as the audit
+        // (#3467), finished task_queue rows (#3466), approval_audit
+        // rows (#3468), and session artifacts. Runs once a day on the same cadence as the audit
         // prune below; each sub-step is independent so a config of `0` for
         // any one of them only disables that step. Failures only log; the
         // sweep is best-effort and re-runs at the next interval.
         //
-        // The task is spawned unconditionally and re-reads all three retention values from the live config on every tick.
+        // The task is spawned unconditionally and re-reads every retention value from the live config on every tick.
         // Capturing them at boot made `[approval] audit_retention_days` and `[queue] task_queue_retention_days` edits report as applied on `POST /api/config/reload` while the sweep kept the boot values, and a daemon booted with all three at 0 never spawned the sweep at all.
         {
             let kernel = Arc::clone(self);
@@ -516,10 +516,11 @@ impl LibreFangKernel {
             });
             info!(
                 "DB retention sweep scheduled daily \
-                 (memory={}d, task_queue={}d, approval_audit={}d at boot; re-read every tick)",
+                 (memory={}d, task_queue={}d, approval_audit={}d, artifacts={}d at boot; re-read every tick)",
                 cfg.memory.soft_delete_retention_days,
                 cfg.queue.task_queue_retention_days,
-                cfg.approval.audit_retention_days
+                cfg.approval.audit_retention_days,
+                cfg.artifacts.retention_days
             );
         }
 
@@ -1115,13 +1116,15 @@ impl LibreFangKernel {
     /// One pass of the daily DB retention sweep, reading every retention value from the live config.
     ///
     /// Each step is skipped when its retention is 0, and a failure in one step only logs.
+    /// The artifact step still removes unreferenced blobs then, because those belong to sessions that were deleted.
     pub(crate) async fn run_db_retention_sweep_once(&self) {
-        let (memory_retention, queue_retention, approval_retention) = {
+        let (memory_retention, queue_retention, approval_retention, artifact_retention) = {
             let cfg = self.config_ref();
             (
                 cfg.memory.soft_delete_retention_days,
                 cfg.queue.task_queue_retention_days,
                 cfg.approval.audit_retention_days,
+                cfg.artifacts.retention_days,
             )
         };
         if memory_retention > 0 {
@@ -1163,6 +1166,28 @@ impl LibreFangKernel {
                     "Approval audit retention: pruned {n} rows \
                      (older than {approval_retention} days)"
                 );
+            }
+        }
+        if let Some(store) = self.memory.substrate.artifacts().cloned() {
+            // Lists the whole blob directory, so it stays off the async workers.
+            let pruned = tokio::task::spawn_blocking(move || {
+                if artifact_retention > 0 {
+                    store
+                        .prune(artifact_retention, chrono::Utc::now())
+                        .map(|report| (report.rows_deleted, report.blobs_deleted))
+                } else {
+                    store.sweep_unreferenced_blobs().map(|blobs| (0, blobs))
+                }
+            })
+            .await;
+            match pruned {
+                Ok(Ok((0, 0))) => {}
+                Ok(Ok((rows, blobs))) => info!(
+                    "Artifact retention: pruned {rows} file versions and {blobs} blobs \
+                     (retention {artifact_retention} days)"
+                ),
+                Ok(Err(e)) => warn!("Artifact retention sweep failed: {e}"),
+                Err(e) => warn!("Artifact retention sweep task failed: {e}"),
             }
         }
     }
