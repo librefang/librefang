@@ -3235,6 +3235,7 @@
     "rail_files_empty": "Ta przestrzeń robocza nie ma jeszcze plików.",
     "rail_files_close_preview": "Zamknij",
     "rail_files_binary": "To nie jest plik tekstowy, więc nie ma czego wyświetlić.",
+    "rail_files_list_truncated": "Widoczna jest tylko część tego obszaru roboczego: zawiera zbyt wiele plików.",
     "rail_files_truncated": "Pierwsza część pliku o rozmiarze {{size}}.",
     "group_standalone": "Samodzielne",
     "hand_coordinator": "koordynator",

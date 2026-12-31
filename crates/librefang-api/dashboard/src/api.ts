@@ -1669,11 +1669,15 @@ export interface WorkspaceFileContent {
   content: string | null;
 }
 
-export async function listAgentWorkspace(agentId: string): Promise<WorkspaceFileEntry[]> {
-  const body = await get<{ files: WorkspaceFileEntry[] }>(
-    `/api/agents/${encodeURIComponent(agentId)}/workspace`,
-  );
-  return body.files;
+/** `truncated` means the daemon stopped at one of its caps, so `files` is only
+ *  a part of what the workspace holds. */
+export interface WorkspaceListing {
+  files: WorkspaceFileEntry[];
+  truncated: boolean;
+}
+
+export async function listAgentWorkspace(agentId: string): Promise<WorkspaceListing> {
+  return get<WorkspaceListing>(`/api/agents/${encodeURIComponent(agentId)}/workspace`);
 }
 
 export async function getAgentWorkspaceFile(

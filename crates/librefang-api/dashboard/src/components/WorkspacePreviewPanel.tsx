@@ -31,14 +31,17 @@ export function WorkspacePreviewPanel({ agentId }: { agentId: string }) {
         </span>
         {list.data ? (
           <span className="text-[10px] text-text-dim/50" data-testid="workspace-count">
-            {list.data.length}
+            {list.data.files.length}
+            {list.data.truncated ? "+" : ""}
           </span>
         ) : null}
         <button
           type="button"
           onClick={() => {
-            void list.refetch();
-            void file.refetch();
+            // `refetch()` ignores `enabled: false`, so a query without an
+            // agent or a file would go out with an empty id or path and fail.
+            if (agentId) void list.refetch();
+            if (agentId && selected) void file.refetch();
           }}
           className="ml-auto p-1.5 rounded-lg hover:bg-surface-hover text-text-dim hover:text-text-primary transition-colors"
           aria-label={t("chat.rail_files_refresh")}
@@ -56,12 +59,15 @@ export function WorkspacePreviewPanel({ agentId }: { agentId: string }) {
         ) : null}
         {agentId && list.isPending ? <p className="px-3 py-3 text-xs text-text-dim">{t("chat.rail_files_loading")}</p> : null}
         {agentId && list.isError ? <p className="px-3 py-3 text-xs text-danger">{t("chat.rail_files_error")}</p> : null}
-        {list.data?.length === 0 ? (
+        {list.data?.files.length === 0 ? (
           <p className="px-3 py-3 text-xs text-text-dim">{t("chat.rail_files_empty")}</p>
         ) : null}
-        {list.data && list.data.length > 0 ? (
+        {list.data?.truncated ? (
+          <p className="px-3 pt-2 text-[10px] text-text-dim/70">{t("chat.rail_files_list_truncated")}</p>
+        ) : null}
+        {list.data && list.data.files.length > 0 ? (
           <ul className="py-1">
-            {list.data.map((entry) => (
+            {list.data.files.map((entry) => (
               <li key={entry.path}>
                 <button
                   type="button"

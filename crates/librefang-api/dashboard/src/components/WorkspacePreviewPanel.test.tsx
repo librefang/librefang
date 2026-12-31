@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { WorkspacePreviewPanel } from "./WorkspacePreviewPanel";
-import type { WorkspaceFileContent, WorkspaceFileEntry } from "../api";
+import type { WorkspaceFileContent, WorkspaceFileEntry, WorkspaceListing } from "../api";
 
 const translation = {
   t: (key: string, opts?: Record<string, unknown>) =>
@@ -29,7 +29,11 @@ function ready<T>(data: T): QueryState<T> {
   return { data, isPending: false, isError: false, isFetching: false, refetch: vi.fn() };
 }
 
-const listState = vi.hoisted(() => ({ current: pending<WorkspaceFileEntry[]>() }));
+function listing(files: WorkspaceFileEntry[], truncated = false): QueryState<WorkspaceListing> {
+  return ready({ files, truncated });
+}
+
+const listState = vi.hoisted(() => ({ current: pending<WorkspaceListing>() }));
 const fileQuery = vi.hoisted(() => ({
   current: pending<WorkspaceFileContent>(),
   path: "" as string,
@@ -47,14 +51,14 @@ vi.mock("../lib/queries/agentWorkspace", () => ({
 
 describe("workspace preview panel", () => {
   beforeEach(() => {
-    listState.current = pending<WorkspaceFileEntry[]>();
+    listState.current = pending<WorkspaceListing>();
     fileQuery.current = pending<WorkspaceFileContent>();
     fileQuery.path = "";
     fileQuery.agentId = "";
   });
 
   it("lists the workspace and shows the file the operator picks", async () => {
-    listState.current = ready([
+    listState.current = listing([
       { path: "notes/report.md", size_bytes: 2048, modified_at_unix: 0 },
       { path: "out/build.log", size_bytes: 12, modified_at_unix: 0 },
     ]);
@@ -62,9 +66,9 @@ describe("workspace preview panel", () => {
 
     expect(await screen.findByText("notes/report.md")).toBeInTheDocument();
     expect(screen.getByText("out/build.log")).toBeInTheDocument();
-    // The count in the header is what tells the operator the list is the whole
-    // answer and not one page of it.
-    expect(screen.getByTestId("workspace-count")).toHaveTextContent("2");
+    // A plain count and no notice: this list is the whole answer.
+    expect(screen.getByTestId("workspace-count").textContent).toBe("2");
+    expect(screen.queryByText("chat.rail_files_list_truncated")).toBeNull();
 
     fireEvent.click(screen.getByText("out/build.log"));
     expect(fileQuery.agentId).toBe("agent-a");
@@ -72,7 +76,7 @@ describe("workspace preview panel", () => {
   });
 
   it("says what it found for a binary or a truncated file instead of failing", async () => {
-    listState.current = ready([{ path: "blob.bin", size_bytes: 10, modified_at_unix: 0 }]);
+    listState.current = listing([{ path: "blob.bin", size_bytes: 10, modified_at_unix: 0 }]);
     const { rerender } = render(<WorkspacePreviewPanel agentId="agent-a" />);
     fireEvent.click(await screen.findByText("blob.bin"));
 
@@ -100,7 +104,7 @@ describe("workspace preview panel", () => {
   });
 
   it("distinguishes an empty workspace from a workspace it could not read", async () => {
-    listState.current = ready([]);
+    listState.current = listing([]);
     const { rerender } = render(<WorkspacePreviewPanel agentId="agent-a" />);
     expect(await screen.findByText("chat.rail_files_empty")).toBeInTheDocument();
 
@@ -118,7 +122,7 @@ describe("workspace preview panel", () => {
   });
 
   it("shows an empty file as empty rather than as no preview", async () => {
-    listState.current = ready([{ path: "empty.txt", size_bytes: 0, modified_at_unix: 0 }]);
+    listState.current = listing([{ path: "empty.txt", size_bytes: 0, modified_at_unix: 0 }]);
     const { container, rerender } = render(<WorkspacePreviewPanel agentId="agent-a" />);
     fireEvent.click(await screen.findByText("empty.txt"));
 
@@ -140,12 +144,42 @@ describe("workspace preview panel", () => {
   });
 
   it("clears the preview when the agent changes", async () => {
-    listState.current = ready([{ path: "secret.txt", size_bytes: 6, modified_at_unix: 0 }]);
+    listState.current = listing([{ path: "secret.txt", size_bytes: 6, modified_at_unix: 0 }]);
     const { rerender } = render(<WorkspacePreviewPanel agentId="agent-a" />);
     fireEvent.click(await screen.findByText("secret.txt"));
     expect(fileQuery.path).toBe("secret.txt");
 
     rerender(<WorkspacePreviewPanel agentId="agent-b" />);
     expect(fileQuery.path).toBe("");
+  });
+
+  it("says when the daemon listed only part of the workspace", async () => {
+    listState.current = listing([{ path: "a.txt", size_bytes: 1, modified_at_unix: 0 }], true);
+    render(<WorkspacePreviewPanel agentId="agent-a" />);
+    expect(await screen.findByText("chat.rail_files_list_truncated")).toBeInTheDocument();
+    expect(screen.getByTestId("workspace-count").textContent).toBe("1+");
+  });
+
+  it("reloads the open file with the list, and only the list when no file is open", async () => {
+    listState.current = listing([{ path: "a.txt", size_bytes: 1, modified_at_unix: 0 }]);
+    render(<WorkspacePreviewPanel agentId="agent-a" />);
+    const reload = screen.getByRole("button", { name: "chat.rail_files_refresh" });
+
+    // `refetch()` runs even on a disabled query, so it must not be called here.
+    fireEvent.click(reload);
+    expect(listState.current.refetch).toHaveBeenCalledTimes(1);
+    expect(fileQuery.current.refetch).not.toHaveBeenCalled();
+
+    fireEvent.click(await screen.findByText("a.txt"));
+    fireEvent.click(reload);
+    expect(listState.current.refetch).toHaveBeenCalledTimes(2);
+    expect(fileQuery.current.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("requests nothing on reload while no agent is selected", () => {
+    render(<WorkspacePreviewPanel agentId="" />);
+    fireEvent.click(screen.getByRole("button", { name: "chat.rail_files_refresh" }));
+    expect(listState.current.refetch).not.toHaveBeenCalled();
+    expect(fileQuery.current.refetch).not.toHaveBeenCalled();
   });
 });

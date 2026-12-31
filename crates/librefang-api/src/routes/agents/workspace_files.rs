@@ -65,8 +65,8 @@ pub async fn list_workspace_files(
     // `ErrorTranslator` is `!Send`, so it is dropped before the `.await`
     // (`routes/agents/files.rs:60`, #3579).
     drop(t);
-    let files = match tokio::task::spawn_blocking(move || list_workspace(&workspace)).await {
-        Ok(files) => files,
+    let listing = match tokio::task::spawn_blocking(move || list_workspace(&workspace)).await {
+        Ok(listing) => listing,
         Err(error) => {
             let t = ErrorTranslator::new(resolved_lang);
             return (
@@ -76,7 +76,10 @@ pub async fn list_workspace_files(
         }
     };
 
-    (StatusCode::OK, Json(serde_json::json!({ "files": files })))
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "files": listing.files, "truncated": listing.truncated })),
+    )
 }
 
 /// GET /api/agents/{id}/workspace/{path} — Read one workspace file as text.
@@ -183,17 +186,26 @@ enum WorkspaceFileError {
     NotFound,
 }
 
+/// What one walk of the workspace found.
+#[derive(Default)]
+struct WorkspaceListing {
+    files: Vec<serde_json::Value>,
+    /// The walk stopped at `MAX_LIST_ENTRIES` or `MAX_WALK_DIRS` with something left to visit, so `files` is an arbitrary subset.
+    truncated: bool,
+}
+
 /// Files below `workspace`, depth-first, sorted by path, capped by entry count
 /// and depth. Symlinks are never followed: the workspace root is the boundary
 /// the caller is allowed to read, and a link out of it would cross it.
-fn list_workspace(workspace: &std::path::Path) -> Vec<serde_json::Value> {
+fn list_workspace(workspace: &std::path::Path) -> WorkspaceListing {
     let root = match workspace.canonicalize() {
         Ok(root) => root,
-        Err(_) => return Vec::new(),
+        Err(_) => return WorkspaceListing::default(),
     };
     let mut found = Vec::new();
     let mut stack = Vec::<(PathBuf, usize)>::new();
     let mut dirs_opened = 0usize;
+    let mut truncated = false;
     if let Ok(meta) = root.metadata() {
         if meta.is_dir() {
             stack.push((root.clone(), 0));
@@ -206,6 +218,7 @@ fn list_workspace(workspace: &std::path::Path) -> Vec<serde_json::Value> {
         // read every one of them. The budget is far above the entry cap so that
         // it only stops on a tree too wide to show 400 files of anyway.
         if dirs_opened >= MAX_WALK_DIRS {
+            truncated = true;
             break 'walk;
         }
         dirs_opened += 1;
@@ -232,6 +245,11 @@ fn list_workspace(workspace: &std::path::Path) -> Vec<serde_json::Value> {
             if !file_type.is_file() {
                 continue;
             }
+            // Checked on the next file rather than after the last push, so a workspace with exactly the cap is not reported as cut short.
+            if found.len() >= MAX_LIST_ENTRIES {
+                truncated = true;
+                break 'walk;
+            }
             let Ok(rel) = path.strip_prefix(&root) else {
                 continue;
             };
@@ -245,14 +263,14 @@ fn list_workspace(workspace: &std::path::Path) -> Vec<serde_json::Value> {
                         .unwrap_or(0),
                 }));
             }
-            if found.len() >= MAX_LIST_ENTRIES {
-                break 'walk;
-            }
         }
     }
 
     sort_by_path(&mut found);
-    found
+    WorkspaceListing {
+        files: found,
+        truncated,
+    }
 }
 
 fn sort_by_path(found: &mut [serde_json::Value]) {
@@ -274,11 +292,19 @@ fn read_workspace(
     if rel.is_empty() || rel.contains('\0') {
         return Err(WorkspaceFileError::NotFound);
     }
+    // Refused before any filesystem call: `join` lets an absolute path replace the root, and canonicalizing a caller-chosen path would probe the host (on Windows, a UNC path would even contact another machine).
+    if !std::path::Path::new(rel).components().all(|component| {
+        matches!(
+            component,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    }) {
+        return Err(WorkspaceFileError::NotFound);
+    }
     let root = workspace
         .canonicalize()
         .map_err(|_| WorkspaceFileError::NotFound)?;
-    // `join` accepts `..`; the canonicalized prefix check below is what keeps
-    // the request inside the workspace.
+    // The path is lexically inside the workspace here; a symlink on the way can still lead out, which the canonicalized prefix check below catches.
     let candidate = root.join(rel);
     let target = candidate
         .canonicalize()
@@ -334,6 +360,7 @@ mod tests {
 
     fn paths(workspace: &std::path::Path) -> Vec<String> {
         list_workspace(workspace)
+            .files
             .iter()
             .map(|file| file["path"].as_str().unwrap().to_string())
             .collect()
@@ -357,8 +384,31 @@ mod tests {
             touch(temp.path(), &format!("many/file-{index}.txt"), b"x");
         }
         touch(temp.path(), "a/b/c/d/deep.txt", b"x");
-        assert_eq!(list_workspace(temp.path()).len(), MAX_LIST_ENTRIES);
+        let listing = list_workspace(temp.path());
+        assert_eq!(listing.files.len(), MAX_LIST_ENTRIES);
+        assert!(listing.truncated);
         assert!(!paths(temp.path()).iter().any(|p| p.ends_with("deep.txt")));
+    }
+
+    #[test]
+    fn a_workspace_at_exactly_the_cap_is_not_truncated() {
+        let temp = tempfile::tempdir().unwrap();
+        for index in 0..MAX_LIST_ENTRIES {
+            touch(temp.path(), &format!("many/file-{index}.txt"), b"x");
+        }
+        let listing = list_workspace(temp.path());
+        assert_eq!(listing.files.len(), MAX_LIST_ENTRIES);
+        assert!(!listing.truncated);
+    }
+
+    #[test]
+    fn reaching_the_directory_budget_is_reported() {
+        let temp = tempfile::tempdir().unwrap();
+        for index in 0..MAX_WALK_DIRS {
+            std::fs::create_dir(temp.path().join(format!("d{index}"))).unwrap();
+        }
+        // The root is the one directory more than the budget.
+        assert!(list_workspace(temp.path()).truncated);
     }
 
     #[test]
@@ -390,47 +440,64 @@ mod tests {
         std::os::windows::fs::symlink_dir(target, link)
     }
 
+    /// One temp directory holding the workspace and, beside it, what must stay unreachable.
+    fn workspace_with_an_outside() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(workspace.join("notes/sub")).unwrap();
+        touch(&outside, "secret.txt", b"secret");
+        (temp, workspace, outside)
+    }
+
     #[test]
     fn refuses_paths_that_escape_the_workspace() {
-        let temp = tempfile::tempdir().unwrap();
-        let outside = temp.path().parent().unwrap().join("outside-sibling");
-        std::fs::write(&outside, b"secret").unwrap();
-        assert!(outside.exists(), "the escape target must exist");
-
-        // Both spellings of the escape: a literal `..` segment, and a `..`
-        // hidden inside the path the URL carried.
-        assert!(matches!(
-            read_workspace(temp.path(), "../outside-sibling"),
-            Err(WorkspaceFileError::NotFound)
-        ));
-        let nested = temp.path().join("notes/sub");
-        std::fs::create_dir_all(&nested).unwrap();
-        symlink_file(&outside, &nested.join("link")).unwrap();
-        assert!(matches!(
-            read_workspace(temp.path(), "notes/sub/../../outside-sibling"),
-            Err(WorkspaceFileError::NotFound)
-        ));
-        std::fs::remove_file(outside).unwrap();
+        let (_temp, workspace, outside) = workspace_with_an_outside();
+        touch(&workspace, "notes/report.md", b"hello");
+        let absolute = outside.join("secret.txt");
+        for rel in [
+            "../outside/secret.txt",
+            "notes/sub/../../../outside/secret.txt",
+            // Stays inside, but `..` is refused lexically rather than resolved.
+            "notes/sub/../report.md",
+            absolute.to_str().unwrap(),
+        ] {
+            // The OS itself resolves every one of these, so only the refusal can be what answers.
+            assert!(workspace.join(rel).is_file(), "{rel} must exist");
+            assert!(
+                matches!(
+                    read_workspace(&workspace, rel),
+                    Err(WorkspaceFileError::NotFound)
+                ),
+                "{rel}"
+            );
+        }
+        assert!(read_workspace(&workspace, "./notes/report.md").is_ok());
     }
 
     #[test]
     fn a_followed_symlink_still_cannot_leave_the_workspace() {
-        let temp = tempfile::tempdir().unwrap();
-        let outside = temp.path().parent().unwrap().join("outside-dir");
-        std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
-        let link = temp.path().join("link");
-        symlink_dir(&outside, &link).unwrap();
+        let (_temp, workspace, outside) = workspace_with_an_outside();
+        symlink_file(
+            &outside.join("secret.txt"),
+            &workspace.join("notes/sub/link"),
+        )
+        .unwrap();
+        symlink_dir(&outside, &workspace.join("link")).unwrap();
 
-        // `canonicalize` resolves the link, so the prefix check is what rejects
-        // it. Listing never follows it, so it is absent there too.
-        assert!(matches!(
-            read_workspace(temp.path(), "link/secret.txt"),
-            Err(WorkspaceFileError::NotFound)
-        ));
-        assert!(!paths(temp.path()).iter().any(|p| p.contains("secret.txt")));
-        std::fs::remove_file(outside.join("secret.txt")).unwrap();
-        std::fs::remove_dir_all(outside).unwrap();
+        // These paths are lexically fine, so the canonicalized prefix check is what rejects them.
+        for rel in ["notes/sub/link", "link/secret.txt"] {
+            assert!(workspace.join(rel).is_file(), "{rel} must resolve");
+            assert!(
+                matches!(
+                    read_workspace(&workspace, rel),
+                    Err(WorkspaceFileError::NotFound)
+                ),
+                "{rel}"
+            );
+        }
+        // Listing never follows a link, so neither shows up there.
+        assert!(paths(&workspace).is_empty());
     }
 
     #[test]

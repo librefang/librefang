@@ -3223,6 +3223,7 @@
     "rail_files_empty": "This workspace has no files yet.",
     "rail_files_close_preview": "Close",
     "rail_files_binary": "Not a text file, so there is nothing to show.",
+    "rail_files_list_truncated": "Only part of this workspace is listed: it has too many files to show.",
     "rail_files_truncated": "First part of a {{size}} file.",
     "group_standalone": "Standalone",
     "hand_coordinator": "coordinator",

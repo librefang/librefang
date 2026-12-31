@@ -3225,6 +3225,7 @@
     "rail_files_empty": "Este espacio de trabajo aún no tiene archivos.",
     "rail_files_close_preview": "Cerrar",
     "rail_files_binary": "No es un archivo de texto, así que no hay nada que mostrar.",
+    "rail_files_list_truncated": "Solo se muestra una parte de este espacio de trabajo: tiene demasiados archivos.",
     "rail_files_truncated": "Primera parte de un archivo de {{size}}.",
     "group_standalone": "Independiente",
     "hand_coordinator": "coordinador",

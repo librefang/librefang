@@ -3219,6 +3219,7 @@
     "rail_files_empty": "이 작업 공간에는 아직 파일이 없습니다.",
     "rail_files_close_preview": "닫기",
     "rail_files_binary": "텍스트 파일이 아니라 표시할 수 없습니다.",
+    "rail_files_list_truncated": "파일이 너무 많아 이 작업 공간의 일부만 표시됩니다.",
     "rail_files_truncated": "{{size}} 파일의 앞부분만 표시합니다.",
     "group_standalone": "독립형",
     "hand_coordinator": "조정자",

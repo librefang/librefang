@@ -3235,6 +3235,7 @@
     "rail_files_empty": "У цьому робочому просторі ще немає файлів.",
     "rail_files_close_preview": "Закрити",
     "rail_files_binary": "Це не текстовий файл, тому нічого показувати.",
+    "rail_files_list_truncated": "Показано лише частину цього робочого простору: у ньому забагато файлів.",
     "rail_files_truncated": "Перша частина файлу розміром {{size}}.",
     "group_standalone": "Автономний",
     "hand_coordinator": "координатор",
