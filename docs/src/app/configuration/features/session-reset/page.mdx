@@ -16,7 +16,7 @@ each other's history.
 - [Suspended State](#suspended-state)
 - [Reset Record](#reset-record)
 - [Use Cases](#use-cases)
-- [Relation to session_mode](#relation-to-session_mode)
+- [Relation to session_mode](#relation-to-session-mode)
 
 ---
 
@@ -156,5 +156,5 @@ conversation turns are removed.
 For cron jobs that need full isolation between fires, neither setting alone is sufficient —
 use `session_mode = "new"` in the trigger definition. For agents that need continuity within
 a day but a clean slate each morning, `session_reset` with `mode = "daily"` is the right
-tool. See [session_mode reference](/agent/workflows#session-mode) for the resolution order
+tool. See [session_mode reference](/agent/workflows#per-trigger-session-mode-and-concurrency) for the resolution order
 and cron-specific caveats.

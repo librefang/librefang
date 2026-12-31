@@ -1,8 +1,7 @@
-import { useId } from "react";
-
 export function RocketIcon(props: React.ComponentPropsWithoutRef<"svg">) {
 	return (
 		<svg
+			aria-hidden="true"
 			viewBox="0 0 24 24"
 			fill="none"
 			stroke="currentColor"
@@ -22,6 +21,7 @@ export function RocketIcon(props: React.ComponentPropsWithoutRef<"svg">) {
 export function ShieldIcon(props: React.ComponentPropsWithoutRef<"svg">) {
 	return (
 		<svg
+			aria-hidden="true"
 			viewBox="0 0 24 24"
 			fill="none"
 			stroke="currentColor"
@@ -38,6 +38,7 @@ export function ShieldIcon(props: React.ComponentPropsWithoutRef<"svg">) {
 export function CpuIcon(props: React.ComponentPropsWithoutRef<"svg">) {
 	return (
 		<svg
+			aria-hidden="true"
 			viewBox="0 0 24 24"
 			fill="none"
 			stroke="currentColor"
@@ -63,6 +64,7 @@ export function CpuIcon(props: React.ComponentPropsWithoutRef<"svg">) {
 export function GlobeIcon(props: React.ComponentPropsWithoutRef<"svg">) {
 	return (
 		<svg
+			aria-hidden="true"
 			viewBox="0 0 24 24"
 			fill="none"
 			stroke="currentColor"
@@ -81,6 +83,7 @@ export function GlobeIcon(props: React.ComponentPropsWithoutRef<"svg">) {
 export function SparklesIcon(props: React.ComponentPropsWithoutRef<"svg">) {
 	return (
 		<svg
+			aria-hidden="true"
 			viewBox="0 0 24 24"
 			fill="none"
 			stroke="currentColor"
@@ -97,6 +100,7 @@ export function SparklesIcon(props: React.ComponentPropsWithoutRef<"svg">) {
 export function BrainIcon(props: React.ComponentPropsWithoutRef<"svg">) {
 	return (
 		<svg
+			aria-hidden="true"
 			viewBox="0 0 24 24"
 			fill="none"
 			stroke="currentColor"

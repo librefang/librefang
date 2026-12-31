@@ -11,7 +11,10 @@ export function a({
 	href = "",
 	children,
 	...props
-}: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href?: string; children?: React.ReactNode }) {
+}: React.AnchorHTMLAttributes<HTMLAnchorElement> & {
+	href?: string;
+	children?: React.ReactNode;
+}) {
 	const isExternal = href.startsWith("http://") || href.startsWith("https://");
 	if (isExternal) {
 		return (
@@ -20,7 +23,11 @@ export function a({
 			</a>
 		);
 	}
-	return <Link href={href} {...props}>{children}</Link>;
+	return (
+		<Link href={href} {...props}>
+			{children}
+		</Link>
+	);
 }
 export { Button } from "@/components/Button";
 export { Code as code, CodeGroup, Pre as pre } from "@/components/Code";

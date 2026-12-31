@@ -93,7 +93,8 @@ fn basic_check(root: &Path, args: &CheckLinksArgs) -> Result<(), Box<dyn std::er
         let content = fs::read_to_string(&entry)?;
         let rel_path = entry.strip_prefix(root).unwrap_or(&entry);
 
-        for cap in link_re.captures_iter(&content) {
+        let prose = markdown_prose(&content);
+        for cap in link_re.captures_iter(&prose) {
             let link = cap.get(2).unwrap().as_str();
             total += 1;
 
@@ -133,6 +134,46 @@ fn basic_check(root: &Path, args: &CheckLinksArgs) -> Result<(), Box<dyn std::er
         println!("All links OK.");
         Ok(())
     }
+}
+
+// Markdown examples often include placeholder destinations like [source](url).
+// Exclude code, keeping real links on the same line as inline spans.
+fn markdown_prose(markdown: &str) -> String {
+    let mut fence: Option<(char, usize)> = None;
+    let mut prose = String::new();
+    for line in markdown.lines() {
+        let start = line.trim_start();
+        if let Some((marker, width)) = fence {
+            if start.starts_with(marker)
+                && start.trim_end().len() >= width
+                && start.trim_end().chars().all(|c| c == marker)
+            {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(marker @ ('`' | '~')) = start.chars().next() {
+            let width = start.chars().take_while(|c| *c == marker).count();
+            if width >= 3 {
+                fence = Some((marker, width));
+                continue;
+            }
+        }
+        let mut rest = line;
+        while let Some(index) = rest.find('`') {
+            let span = &rest[index..];
+            let width = span.bytes().take_while(|b| *b == b'`').count();
+            let Some(end) = span[width..].find(&span[..width]) else {
+                break;
+            };
+            prose.push_str(&rest[..index]);
+            prose.push(' ');
+            rest = &span[width + end + width..];
+        }
+        prose.push_str(rest);
+        prose.push('\n');
+    }
+    prose
 }
 
 fn walkdir(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
@@ -181,5 +222,16 @@ pub fn run(args: CheckLinksArgs) -> Result<(), Box<dyn std::error::Error>> {
         basic_check(&root, &args)
     } else {
         run_lychee(&root, &args)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::markdown_prose;
+
+    #[test]
+    fn examples_are_not_links_but_neighboring_prose_is() {
+        let md = "`[foo](x)` [guide](guide.md)\n```md\n[a](url)\n```\n~~~\n[b](path)\n~~~\n";
+        assert_eq!(markdown_prose(md).trim(), "[guide](guide.md)");
     }
 }
