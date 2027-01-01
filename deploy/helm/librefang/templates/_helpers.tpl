@@ -23,18 +23,40 @@ which is also the name the Kustomize reference uses.
 {{- end }}
 
 {{/*
-Name of the governing headless Service. Required by StatefulSet.spec.serviceName.
+Keep the suffix when shortening a derived resource name. Include a hash so
+releases that differ only at the end do not share resources.
+*/}}
+{{- define "librefang.suffixedName" -}}
+{{- $base := include "librefang.fullname" .root -}}
+{{- $name := printf "%s-%s" $base .suffix -}}
+{{- if gt (len $name) 63 -}}
+{{- $limit := int (sub 53 (len .suffix)) -}}{{/* 63 minus two hyphens and eight hash digits */}}
+{{- printf "%s-%s-%s" ($base | trunc $limit | trimSuffix "-") ($base | sha256sum | trunc 8) .suffix -}}
+{{- else -}}
+{{- $name -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+StatefulSet.spec.serviceName is immutable. Preserve the old headless name
+for upgrades unless truncation made it identical to the client Service.
 */}}
 {{- define "librefang.headlessName" -}}
-{{- printf "%s-headless" (include "librefang.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- $base := include "librefang.fullname" . -}}
+{{- $legacy := printf "%s-headless" $base | trunc 63 | trimSuffix "-" -}}
+{{- if eq $legacy $base -}}
+{{- include "librefang.suffixedName" (dict "root" . "suffix" "headless") -}}
+{{- else -}}
+{{- $legacy -}}
+{{- end -}}
 {{- end }}
 
 {{- define "librefang.configMapName" -}}
-{{- printf "%s-config" (include "librefang.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- include "librefang.suffixedName" (dict "root" . "suffix" "config") }}
 {{- end }}
 
 {{- define "librefang.agentsConfigMapName" -}}
-{{- printf "%s-agents" (include "librefang.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- include "librefang.suffixedName" (dict "root" . "suffix" "agents") }}
 {{- end }}
 
 {{- define "librefang.serviceAccountName" -}}
