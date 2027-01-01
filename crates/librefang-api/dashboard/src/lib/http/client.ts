@@ -23,6 +23,9 @@ export {
   getAgentDetail,
   // workspace identity file bytes (`GET /api/agents/{id}/files/{filename}`)
   getAgentFile,
+  // workspace file browser (`GET /api/agents/{id}/workspace`, `.../workspace/{path}`)
+  listAgentWorkspace,
+  getAgentWorkspaceFile,
   getAgentManifest,
   getAgentChannels,
   getAgentStats,

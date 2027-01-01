@@ -51,6 +51,8 @@ pub async fn run_agent_loop_streaming(
     opts: &LoopOptions,
 ) -> LibreFangResult<AgentLoopResult> {
     let agent_label = manifest.name.clone();
+    // T3.3: keep the capture handle past the inner loop, which consumes the handle.
+    let capture_kernel = kernel.clone();
     // Scope the canvas task-locals from the resolved config (see the
     // non-streaming `run_agent_loop` for rationale).
     let canvas_cfg = opts.canvas_config.clone().unwrap_or_default();
@@ -95,6 +97,20 @@ pub async fn run_agent_loop_streaming(
     super::record_agent_loop_exit(&agent_label, &result);
     // The cache line keeps the agent id the event has always carried; the counter uses the readable name.
     super::end_turn::log_cache_metrics_on_exit(&session.agent_id.0.to_string(), &result);
+    // T3.3: an incognito turn is documented as never persisted, so it neither
+    // contributes a sweep nor consumes a flag a concurrent turn set.
+    if !opts.incognito {
+        let first_dispatch = crate::artifact_capture::pending_sweep_start(session.id, opts.is_fork);
+        if let (Some(capture_kernel), Some(root)) = (capture_kernel.as_ref(), workspace_root) {
+            crate::artifact_capture::sweep_turn_artifacts(
+                capture_kernel,
+                session.id,
+                root,
+                first_dispatch,
+            )
+            .await;
+        }
+    }
     result
 }
 
