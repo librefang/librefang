@@ -856,6 +856,7 @@ async fn a_tool_authored_skill_records_agent_tool_in_history() {
         interrupt: None,
         dangerous_command_checker: None,
         acting_principal: None,
+        capture_artifacts: true,
     };
 
     let result = execute_tool_raw(

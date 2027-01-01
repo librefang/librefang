@@ -311,6 +311,8 @@ pub struct SessionExport {
 #[derive(Clone)]
 pub struct SessionStore {
     pool: Pool<SqliteConnectionManager>,
+    /// Where the blobs of deleted sessions' artifacts are reclaimed; `None` until the boot path attaches the store.
+    artifacts: Option<crate::artifact_store::ArtifactStore>,
 }
 
 /// Parse the stored `parent_session_id` back into a `SessionId`.
@@ -337,7 +339,23 @@ fn parse_parent_session_id(value: Option<String>) -> Option<SessionId> {
 impl SessionStore {
     /// Create a new session store wrapping the given connection.
     pub fn new(pool: Pool<SqliteConnectionManager>) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            artifacts: None,
+        }
+    }
+
+    pub(crate) fn attach_artifact_store(&mut self, store: crate::artifact_store::ArtifactStore) {
+        self.artifacts = Some(store);
+    }
+
+    /// Remove the blobs of artifact rows a committed session deletion dropped.
+    ///
+    /// The caller must have returned its connection to the pool: this takes one of its own.
+    fn reclaim_artifact_blobs(&self, hashes: &std::collections::HashSet<String>) {
+        if let Some(store) = &self.artifacts {
+            store.reclaim_blobs(hashes);
+        }
     }
 
     /// Best-effort reconcile of the FTS index against `sessions`.
@@ -927,6 +945,12 @@ impl SessionStore {
             rusqlite::params![id_str],
         )
         .map_err(|e| LibreFangError::memory_msg(format!("FTS delete failed: {e}")))?;
+        // The captured files are part of the conversation, so they go with it, those of the children included.
+        let artifact_hashes = crate::artifact_store::delete_session_rows_in_tx(
+            &tx,
+            &format!("{DOOMED_CTE} SELECT id FROM doomed"),
+            rusqlite::params![id_str],
+        )?;
         tx.execute(
             &format!("{DOOMED_CTE} DELETE FROM sessions WHERE id IN (SELECT id FROM doomed)"),
             rusqlite::params![id_str],
@@ -938,6 +962,8 @@ impl SessionStore {
             forget_session_summaries_in_tx(&tx, agent_id, &sid.0.to_string())?;
         }
         tx.commit().map_err(LibreFangError::memory)?;
+        drop(conn);
+        self.reclaim_artifact_blobs(&artifact_hashes);
         Ok(removed.into_iter().map(|(sid, _)| sid).collect())
     }
 
@@ -968,6 +994,11 @@ impl SessionStore {
             .map_err(LibreFangError::memory)?;
         delete_session_fts_row(&tx, &id_str, true)
             .map_err(|e| LibreFangError::memory_msg(format!("FTS delete failed: {e}")))?;
+        let artifact_hashes = crate::artifact_store::delete_session_rows_in_tx(
+            &tx,
+            "SELECT ?1",
+            rusqlite::params![id_str],
+        )?;
         tx.execute(
             "DELETE FROM sessions WHERE id = ?1",
             rusqlite::params![id_str],
@@ -977,6 +1008,8 @@ impl SessionStore {
             forget_session_summaries_in_tx(&tx, &owner, &id_str)?;
         }
         tx.commit().map_err(LibreFangError::memory)?;
+        drop(conn);
+        self.reclaim_artifact_blobs(&artifact_hashes);
         Ok(())
     }
 
@@ -1140,7 +1173,7 @@ impl SessionStore {
         let mut conn = self.pool.get().map_err(LibreFangError::memory)?;
         let agent_id_str = agent_id.0.to_string();
         let tx = conn.transaction().map_err(LibreFangError::memory)?;
-        execute_session_agent_deletes(&tx, &agent_id_str)?;
+        let artifact_hashes = execute_session_agent_deletes(&tx, &agent_id_str)?;
         delete_compaction_mirrors_in_tx(&tx, &agent_id_str)?;
         // Every session of this agent is gone, so a canonical summary can no longer have a
         // live owner — and channel sids are deterministic, so the next inbound may reuse one.
@@ -1151,6 +1184,8 @@ impl SessionStore {
         )
         .map_err(LibreFangError::memory)?;
         tx.commit().map_err(LibreFangError::memory)?;
+        drop(conn);
+        self.reclaim_artifact_blobs(&artifact_hashes);
         Ok(())
     }
 
@@ -1870,6 +1905,11 @@ impl SessionStore {
             rusqlite::params![cutoff_str],
         )
         .map_err(|e| LibreFangError::memory_msg(format!("FTS delete failed: {e}")))?;
+        let artifact_hashes = crate::artifact_store::delete_session_rows_in_tx(
+            &tx,
+            "SELECT id FROM sessions WHERE updated_at < ?1",
+            rusqlite::params![cutoff_str],
+        )?;
         tx.execute(
             "DELETE FROM sessions WHERE updated_at < ?1",
             rusqlite::params![cutoff_str],
@@ -1888,6 +1928,8 @@ impl SessionStore {
             forget_session_summaries_in_tx(&tx, agent_id, &sid.0.to_string())?;
         }
         tx.commit().map_err(LibreFangError::memory)?;
+        drop(conn);
+        self.reclaim_artifact_blobs(&artifact_hashes);
         Ok(removed.into_iter().map(|(sid, _)| sid).collect())
     }
 
@@ -1929,6 +1971,11 @@ impl SessionStore {
             rusqlite::params![max_per_agent],
         )
         .map_err(|e| LibreFangError::memory_msg(format!("FTS delete failed: {e}")))?;
+        let artifact_hashes = crate::artifact_store::delete_session_rows_in_tx(
+            &tx,
+            over_limit_selector,
+            rusqlite::params![max_per_agent],
+        )?;
         tx.execute(
             &format!("DELETE FROM sessions WHERE id IN ({over_limit_selector})"),
             rusqlite::params![max_per_agent],
@@ -1946,6 +1993,8 @@ impl SessionStore {
         }
         tx.commit().map_err(LibreFangError::memory)?;
 
+        drop(conn);
+        self.reclaim_artifact_blobs(&artifact_hashes);
         Ok(removed.into_iter().map(|(sid, _)| sid).collect())
     }
 
@@ -2039,6 +2088,11 @@ impl SessionStore {
             rusqlite::params_from_iter(live_agent_ids.iter().map(|id| id.0.to_string())),
         )
         .map_err(|e| LibreFangError::memory_msg(format!("FTS delete failed: {e}")))?;
+        let artifact_hashes = crate::artifact_store::delete_session_rows_in_tx(
+            &tx,
+            &format!("SELECT id FROM sessions WHERE agent_id NOT IN ({placeholders})"),
+            rusqlite::params_from_iter(live_agent_ids.iter().map(|id| id.0.to_string())),
+        )?;
         let deleted = tx
             .execute(
                 &format!("DELETE FROM sessions WHERE agent_id NOT IN ({placeholders})"),
@@ -2047,6 +2101,8 @@ impl SessionStore {
             .map_err(LibreFangError::memory)?;
         tx.commit().map_err(LibreFangError::memory)?;
 
+        drop(conn);
+        self.reclaim_artifact_blobs(&artifact_hashes);
         Ok(deleted as u64)
     }
 }
@@ -2865,11 +2921,20 @@ impl SessionStore {
 /// Shared by [`SessionStore::delete_agent_sessions`] and
 /// [`crate::substrate::MemorySubstrate::remove_agent`] so the cascade
 /// stays consistent across both entry points.
+///
+/// Returns the content hashes of the deleted artifact rows, whose blobs the caller reclaims after the commit.
 pub(crate) fn execute_session_agent_deletes(
     tx: &rusqlite::Transaction<'_>,
     agent_id: &str,
-) -> LibreFangResult<()> {
-    execute_agent_deletes(tx, agent_id, AgentTableGroup::Session)
+) -> LibreFangResult<std::collections::HashSet<String>> {
+    // `artifacts` is keyed by session rather than agent, so the generic per-agent delete below cannot reach it.
+    let artifact_hashes = crate::artifact_store::delete_session_rows_in_tx(
+        tx,
+        "SELECT id FROM sessions WHERE agent_id = ?1",
+        rusqlite::params![agent_id],
+    )?;
+    execute_agent_deletes(tx, agent_id, AgentTableGroup::Session)?;
+    Ok(artifact_hashes)
 }
 
 #[cfg(test)]

@@ -677,6 +677,8 @@ export interface AgentsResource {
   setAgentTools(id: string, data: SetAgentToolsRequest): Promise<JsonObject>;
   getAgentTraces(id: string): Promise<JsonObject>;
   uploadFile(id: string, body: RawBody, contentType: string): Promise<JsonObject>;
+  listWorkspaceFiles(id: string): Promise<JsonObject>;
+  readWorkspaceFile(id: string, path: string): Promise<JsonObject>;
   serveUpload(file_id: string): Promise<Uint8Array>;
 }
 

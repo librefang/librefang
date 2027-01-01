@@ -468,6 +468,12 @@ class _AgentsResource(_Resource):
             raise ValueError("Set content_type to the file MIME type, e.g. image/png")
         return self._c._request("POST", f"/api/agents/{quote(str(id), safe='')}/upload", body, content_type=content_type)
 
+    def list_workspace_files(self, id: str):
+        return self._c._request("GET", f"/api/agents/{quote(str(id), safe='')}/workspace")
+
+    def read_workspace_file(self, id: str, path: str):
+        return self._c._request("GET", f"/api/agents/{quote(str(id), safe='')}/workspace/{quote(str(path), safe='')}")
+
     def serve_upload(self, file_id: str) -> bytes:
         return self._c._request("GET", f"/api/uploads/{quote(str(file_id), safe='')}", binary=True)
 
