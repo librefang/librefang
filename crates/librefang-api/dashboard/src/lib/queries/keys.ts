@@ -143,6 +143,13 @@ export const agentFileKeys = {
     [...agentFileKeys.details(), agentId, filename] as const,
 };
 
+export const agentWorkspaceKeys = {
+  all: ["agentWorkspace"] as const,
+  list: (agentId: string) => [...agentWorkspaceKeys.all, "list", agentId] as const,
+  file: (agentId: string, path: string) =>
+    [...agentWorkspaceKeys.all, "file", agentId, path] as const,
+};
+
 // Central prompt repository (#6160). The fleet-wide overview
 // (`GET /api/prompts/overview`) is a genuinely new endpoint and gets its
 // own domain key. Per-agent version lists keep using
