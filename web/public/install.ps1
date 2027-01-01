@@ -48,8 +48,18 @@ function Start-DaemonIfNeeded {
         return $true
     }
 
-    $startOutputText = ($startOutput | Out-String)
-    if ($startOutputText -match '(?i)already running') {
+    # "start" also exits nonzero when a daemon is already running. Its
+    # message is localized, so check the daemon rather than parsing prose.
+    try {
+        $statusOutput = & $InstalledExe status --json 2>$null
+        # 0 = healthy, 2 = running but degraded. An unreachable port is 3.
+        if ($LASTEXITCODE -notin 0, 2) { return $false }
+        $status = ($statusOutput -join [Environment]::NewLine) | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch {
+        return $false
+    }
+    if ($status.daemon -is [bool] -and $status.daemon) {
         Write-Host "  Daemon already running; leaving it as-is." -ForegroundColor Yellow
         return $true
     }
@@ -153,22 +163,22 @@ function Resolve-InstallableVersion {
     return $null
 }
 
-# Atomically replace $Dest with $Source, rolling back on failure; returns $true on success.
+# Treat user-supplied paths literally, including brackets in directory names.
 function Install-WithRollback {
     param([string]$Source, [string]$Dest)
 
     $backup = "$Dest.bak"
-    $hadExisting = Test-Path $Dest
+    $hadExisting = Test-Path -LiteralPath $Dest
     if ($hadExisting) {
-        if (Test-Path $backup) { Remove-Item -Force $backup -ErrorAction SilentlyContinue }
-        Copy-Item -Path $Dest -Destination $backup -Force
+        if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
+        Copy-Item -LiteralPath $Dest -Destination $backup -Force
     }
 
     try {
-        Copy-Item -Path $Source -Destination $Dest -Force -ErrorAction Stop
+        Copy-Item -LiteralPath $Source -Destination $Dest -Force -ErrorAction Stop
     }
     catch {
-        if ($hadExisting) { Move-Item -Path $backup -Destination $Dest -Force }
+        if ($hadExisting) { Move-Item -LiteralPath $backup -Destination $Dest -Force }
         Write-Host "  Could not install the new binary to $Dest." -ForegroundColor Red
         return $false
     }
@@ -184,19 +194,19 @@ function Install-WithRollback {
 
     if (-not $ok) {
         if ($hadExisting) {
-            Move-Item -Path $backup -Destination $Dest -Force
+            Move-Item -LiteralPath $backup -Destination $Dest -Force
             Write-Host "  The new binary failed to run; rolled back to the previous version." -ForegroundColor Red
         }
         else {
             # Fresh install with nothing to roll back to: remove the broken
             # binary so a non-runnable librefang.exe is not left behind.
-            Remove-Item -Force $Dest -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $Dest -Force -ErrorAction SilentlyContinue
             Write-Host "  The new binary failed to run." -ForegroundColor Red
         }
         return $false
     }
 
-    if ($hadExisting -and (Test-Path $backup)) { Remove-Item -Force $backup -ErrorAction SilentlyContinue }
+    if ($hadExisting) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
     return $true
 }
 
@@ -220,13 +230,13 @@ function Install-LibreFang {
     Write-Host "  Installing LibreFang $version for $target..."
 
     # Create install directory
-    if (-not (Test-Path $InstallDir)) {
+    if (-not (Test-Path -LiteralPath $InstallDir)) {
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     }
 
     # Download to temp
     $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) "librefang-install"
-    if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
+    if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force }
     New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
 
     $archivePath = Join-Path $tempDir $archive
@@ -239,7 +249,7 @@ function Install-LibreFang {
         Write-Host "  Download failed. The release may not exist for your platform." -ForegroundColor Red
         Write-Host "  Install from source instead:" -ForegroundColor Yellow
         Write-Host "    cargo install --git https://github.com/$Repo librefang-cli"
-        Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
         exit 1
     }
 
@@ -253,30 +263,30 @@ function Install-LibreFang {
         Write-Host "  Checksum file not available, skipping verification." -ForegroundColor Yellow
     }
     if ($checksumDownloaded) {
-        $expectedHash = (Get-Content $checksumPath -Raw).Split(" ")[0].Trim().ToLower()
-        $actualHash = (Get-FileHash $archivePath -Algorithm SHA256).Hash.ToLower()
+        $expectedHash = (Get-Content -LiteralPath $checksumPath -Raw).Split(" ")[0].Trim().ToLower()
+        $actualHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLower()
         if ($expectedHash -ne $actualHash) {
             Write-Host "  Checksum verification FAILED!" -ForegroundColor Red
             Write-Host "    Expected: $expectedHash" -ForegroundColor Red
             Write-Host "    Got:      $actualHash" -ForegroundColor Red
-            Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
             exit 1
         }
         Write-Host "  Checksum verified." -ForegroundColor Green
     }
 
     # Extract
-    Expand-Archive -Path $archivePath -DestinationPath $tempDir -Force
+    Expand-Archive -LiteralPath $archivePath -DestinationPath $tempDir -Force
     $exePath = Join-Path $tempDir "librefang.exe"
-    if (-not (Test-Path $exePath)) {
+    if (-not (Test-Path -LiteralPath $exePath)) {
         # May be nested in a directory
-        $found = Get-ChildItem -Path $tempDir -Filter "librefang.exe" -Recurse | Select-Object -First 1
+        $found = Get-ChildItem -LiteralPath $tempDir -Filter "librefang.exe" -Recurse | Select-Object -First 1
         if ($found) {
             $exePath = $found.FullName
         }
         else {
             Write-Host "  Could not find librefang.exe in archive." -ForegroundColor Red
-            Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
             exit 1
         }
     }
@@ -285,7 +295,7 @@ function Install-LibreFang {
     if (-not (Install-WithRollback -Source $exePath -Dest (Join-Path $InstallDir "librefang.exe"))) {
         Write-Host "  Install from source instead:" -ForegroundColor Yellow
         Write-Host "    cargo install --git https://github.com/$Repo librefang-cli"
-        Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
         exit 1
     }
 
@@ -293,16 +303,16 @@ function Install-LibreFang {
     # release pipeline bundles it. Older archives lack it, so install it only
     # when present and stay silent otherwise (backward compatible).
     $sidecarPath = Join-Path $tempDir "librefang-sidecar-telegram.exe"
-    if (-not (Test-Path $sidecarPath)) {
-        $foundSidecar = Get-ChildItem -Path $tempDir -Filter "librefang-sidecar-telegram.exe" -Recurse | Select-Object -First 1
+    if (-not (Test-Path -LiteralPath $sidecarPath)) {
+        $foundSidecar = Get-ChildItem -LiteralPath $tempDir -Filter "librefang-sidecar-telegram.exe" -Recurse | Select-Object -First 1
         if ($foundSidecar) { $sidecarPath = $foundSidecar.FullName } else { $sidecarPath = $null }
     }
     if ($sidecarPath) {
-        Copy-Item -Path $sidecarPath -Destination (Join-Path $InstallDir "librefang-sidecar-telegram.exe") -Force
+        Copy-Item -LiteralPath $sidecarPath -Destination (Join-Path $InstallDir "librefang-sidecar-telegram.exe") -Force
     }
 
     # Clean up temp
-    Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
 
     # Add to user PATH if not already present
     $currentPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -327,7 +337,7 @@ function Install-LibreFang {
 
     # Verify
     $installedExe = Join-Path $InstallDir "librefang.exe"
-    if (Test-Path $installedExe) {
+    if (Test-Path -LiteralPath $installedExe) {
         try {
             $versionOutput = & $installedExe --version 2>&1
             Write-Host ""
