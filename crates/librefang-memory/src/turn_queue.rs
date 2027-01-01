@@ -245,15 +245,16 @@ impl TurnQueueStore {
         self.delete(admission_id)
     }
 
-    /// Remove a turn the operator discarded, whatever its state.
+    /// Discard a pending or lost turn belonging to this agent.
     ///
-    /// Scoped by agent: an admission id from another agent's lane must not be
-    /// deletable through this agent's route.
+    /// Check the state in the DELETE so a stale queue view cannot remove a runner's claim and let the next turn start early.
+    /// Returns `false` for an in-flight turn, a missing admission, or another agent's turn.
     pub fn discard(&self, agent_id: &str, admission_id: &str) -> LibreFangResult<bool> {
         let conn = self.pool.get().map_err(LibreFangError::memory)?;
         let changed = conn
             .execute(
-                "DELETE FROM turn_queue WHERE admission_id = ?1 AND agent_id = ?2",
+                "DELETE FROM turn_queue
+                 WHERE admission_id = ?1 AND agent_id = ?2 AND state IN ('pending', 'lost')",
                 rusqlite::params![admission_id, agent_id],
             )
             .map_err(LibreFangError::memory)?;
@@ -497,8 +498,9 @@ mod tests {
         // concurrently (or park on the kernel lock holding a claimed row).
         assert!(store.claim_next("a1", "s1").unwrap().is_none());
 
-        // Once the first turn completes, the lane advances in order.
-        store.complete(&claimed.admission_id).unwrap();
+        // A stale discard must leave the runner able to complete the turn.
+        assert!(!store.discard("a1", &claimed.admission_id).unwrap());
+        assert!(store.complete(&claimed.admission_id).unwrap());
         let next = store.claim_next("a1", "s1").unwrap().expect("a turn");
         assert_eq!(next.body, "two");
         assert!(store.claim_next("a1", "s1").unwrap().is_none());
@@ -547,6 +549,39 @@ mod tests {
         // Discarding twice is not an error, just a no-op.
         assert!(!store.discard("a1", &dropped.admission_id).unwrap());
         assert!(store.lane("a1", "s1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn stale_discard_preserves_the_claim_until_the_turn_is_lost() {
+        let store = store();
+        store.enqueue("a1", "s1", "u", "dashboard", "one").unwrap();
+        let second = store.enqueue("a1", "s1", "u", "dashboard", "two").unwrap();
+        let cached = store.lane("a1", "s1").unwrap();
+        let first = &cached[0].admission_id;
+
+        let claimed = store.claim_next("a1", "s1").unwrap().expect("head");
+        assert_eq!(&claimed.admission_id, first);
+        assert!(!store.discard("a1", first).unwrap());
+        let active = store.list_state("a1", "s1", QueueState::InFlight).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, claimed.id);
+        assert!(store.claim_next("a1", "s1").unwrap().is_none());
+
+        assert!(store.mark_lost("a1", first).unwrap());
+        assert!(store.discard("a1", first).unwrap());
+        let next = store.claim_next("a1", "s1").unwrap().expect("tail");
+        assert_eq!(next.id, second.id);
+    }
+
+    #[test]
+    fn discard_before_claim_skips_the_discarded_head() {
+        let store = store();
+        let first = store.enqueue("a1", "s1", "u", "dashboard", "one").unwrap();
+        let second = store.enqueue("a1", "s1", "u", "dashboard", "two").unwrap();
+
+        assert!(store.discard("a1", &first.admission_id).unwrap());
+        let next = store.claim_next("a1", "s1").unwrap().expect("tail");
+        assert_eq!(next.id, second.id);
     }
 
     #[test]
