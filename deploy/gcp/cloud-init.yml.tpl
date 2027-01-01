@@ -30,7 +30,7 @@ write_files:
       Environment=GROQ_API_KEY=${groq_api_key}
       Environment=OPENAI_API_KEY=${openai_api_key}
       Environment=ANTHROPIC_API_KEY=${anthropic_api_key}
-      ExecStart=/usr/local/bin/librefang start
+      ExecStart=/usr/local/bin/librefang start --foreground
       Restart=on-failure
       RestartSec=5
 
@@ -50,6 +50,7 @@ runcmd:
 
   # Download LibreFang binary
   - |
+    set -e
     VERSION="${librefang_version}"
     ARCH=$(uname -m)
     case "$ARCH" in
@@ -59,8 +60,12 @@ runcmd:
     esac
 
     if [ "$VERSION" = "latest" ]; then
-      DOWNLOAD_URL=$(curl -fsSL https://api.github.com/repos/librefang/librefang/releases/latest \
-        | jq -r ".assets[] | select(.name | contains(\"$TARGET\")) | select(.name | endswith(\".tar.gz\")) | .browser_download_url")
+      # The same release also ships mini and debug-symbols archives.
+      RELEASE=$(curl -fsSL https://api.github.com/repos/librefang/librefang/releases/latest)
+      DOWNLOAD_URL=$(printf '%s' "$RELEASE" | jq -er --arg name "librefang-$TARGET.tar.gz" '
+        [.assets[] | select(.name == $name) | .browser_download_url]
+        | if length == 1 and (.[0] | type == "string" and length > 0)
+          then .[0] else error("Expected one download URL for " + $name) end')
     else
       DOWNLOAD_URL="https://github.com/librefang/librefang/releases/download/$VERSION/librefang-$TARGET.tar.gz"
     fi
