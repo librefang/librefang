@@ -13,7 +13,7 @@
 //!   GET    /api/agents/{id}/queue            (list, 400 without session_id)
 //!   POST   /api/agents/{id}/queue/pause      (read back as paused)
 //!   POST   /api/agents/{id}/queue/resume     (read back as running)
-//!   DELETE /api/agents/{id}/queue/{admission} (discard, 404 for another agent)
+//!   DELETE /api/agents/{id}/queue/{admission} (discard, 404 for in-flight turns or another agent)
 //!   all four: 404 for a `User` who does not author the agent
 //!
 //! Run: cargo test -p librefang-api --test turn_queue_routes_test
@@ -242,6 +242,54 @@ async fn queue_routes_list_pause_resume_and_discard() {
     // Read the resumed state from the answer, not from the lane: the drainer
     // this call starts may already have claimed the remaining row.
     assert_eq!(body["paused"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discard_from_a_stale_queue_view_cannot_remove_a_claimed_turn() {
+    let harness = boot().await;
+    let agent = spawn_agent(&harness.state, "queue-stale-discard").to_string();
+    let session = SessionId::new().to_string();
+    let queue = store(&harness.state);
+    for body in ["first", "second"] {
+        queue
+            .enqueue(&agent, &session, "operator", "webui", body)
+            .expect("enqueue");
+    }
+
+    let lane_path = format!("/api/agents/{agent}/queue?session_id={session}");
+    let (status, lane) = call(&harness.app, request(Method::GET, &lane_path, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let first = lane["pending"][0]["admission_id"]
+        .as_str()
+        .expect("head id");
+    let discard_path = format!("/api/agents/{agent}/queue/{first}");
+
+    // The runner claims the head between the operator's GET and DELETE.
+    let claimed = queue.claim_next(&agent, &session).unwrap().expect("head");
+    assert_eq!(claimed.admission_id, first);
+    let (status, body) = call(&harness.app, request(Method::DELETE, &discard_path, None)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["message"], "no such queued turn");
+    assert!(queue.claim_next(&agent, &session).unwrap().is_none());
+
+    assert!(queue.mark_lost(&agent, first).unwrap());
+    let (status, body) = call(&harness.app, request(Method::DELETE, &discard_path, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["discarded"], first);
+    let (status, lane) = call(&harness.app, request(Method::GET, &lane_path, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(lane["lost"].as_array().expect("lost").is_empty());
+    assert_eq!(lane["pending"][0]["body"], "second");
+
+    // This time the discard wins, so the runner has nothing left to claim.
+    let second = lane["pending"][0]["admission_id"]
+        .as_str()
+        .expect("tail id");
+    let path = format!("/api/agents/{agent}/queue/{second}");
+    let (status, body) = call(&harness.app, request(Method::DELETE, &path, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["discarded"], second);
+    assert!(queue.claim_next(&agent, &session).unwrap().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
