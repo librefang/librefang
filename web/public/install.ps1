@@ -37,6 +37,8 @@ function Test-Enabled {
 function Start-DaemonIfNeeded {
     param([string]$InstalledExe)
 
+    # Inspect the native exit codes here, even when PowerShell 7 would throw on them.
+    $PSNativeCommandUseErrorActionPreference = $false
     $startOutput = & $InstalledExe start 2>&1
     $startExitCode = $LASTEXITCODE
 

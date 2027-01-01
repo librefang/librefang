@@ -51,6 +51,33 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ("librefang-test-" + [guid]::NewGui
 try {
     $win = $env:OS -eq 'Windows_NT'
     $name = if ($win) { 'librefang.cmd' } else { 'librefang' }
+
+    # A function mock never triggers PowerShell's native exit-code handling.
+    & {
+        $PSNativeCommandUseErrorActionPreference = $true
+        $daemon = Join-Path $root $name
+        foreach ($code in 2, 3) {
+            $lines = if ($win) {
+                '@echo off'
+                'if "%~1"=="start" exit /b 1'
+                'if not "%~1 %~2"=="status --json" exit /b 4'
+                'echo {"daemon":true}'
+                "exit /b $code"
+            } else {
+                '#!/bin/sh'
+                '[ "$1" = start ] && exit 1'
+                '[ "$*" = "status --json" ] || exit 4'
+                'echo ''{"daemon":true}'''
+                "exit $code"
+            }
+            [IO.File]::WriteAllText($daemon, ($lines -join "`n") + "`n")
+            if (-not $win) { chmod +x $daemon }
+            $running = Start-DaemonIfNeeded $daemon
+            Assert-InstallerResult ($running -eq ($code -eq 2)) "Wrong result for native status $code"
+            Assert-InstallerResult $PSNativeCommandUseErrorActionPreference 'Changed caller native error handling'
+        }
+    }
+
     $sourceDir = Join-Path $root 'source [test]'
     [void][IO.Directory]::CreateDirectory($sourceDir)
     $source = Join-Path $sourceDir $name
