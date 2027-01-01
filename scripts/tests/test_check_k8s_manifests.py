@@ -7,6 +7,7 @@ import contextlib
 import importlib.util
 import io
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -18,6 +19,42 @@ SPEC = importlib.util.spec_from_file_location(
 )
 validator = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(validator)
+
+
+class ManagedConfigRenderTests(unittest.TestCase):
+    def test_normalizes_only_toml_in_a_copy(self):
+        spec = importlib.util.spec_from_file_location(
+            "render_managed_config", ROOT / "scripts" / "render-managed-config.py"
+        )
+        renderer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(renderer)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            overlay = root / "overlays/managed-config"
+            (root / "base").mkdir()
+            (overlay / "agents").mkdir(parents=True)
+            sources = {
+                "config.toml": b"port = 1\r\n",
+                "agents/test.toml": b'name = "demo"\r\n',
+                "statefulset-managed-config.yaml": b"checksum: expected\r\n",
+            }
+            for name, data in sources.items():
+                (overlay / name).write_bytes(data)
+
+            def check_copy(command):
+                self.assertEqual(command[:2], ["kubectl", "kustomize"])
+                rendered = Path(command[2])
+                self.assertNotEqual(rendered, overlay)
+                self.assertTrue((rendered / "../../base").is_dir())
+                for name, data in sources.items():
+                    expected = data.replace(b"\r\n", b"\n") if name.endswith(".toml") else data
+                    self.assertEqual((rendered / name).read_bytes(), expected)
+                return b"manifest\n"
+
+            with patch.object(renderer.subprocess, "check_output", side_effect=check_copy):
+                self.assertEqual(renderer.render(root), b"manifest\n")
+            for name, data in sources.items():
+                self.assertEqual((overlay / name).read_bytes(), data)
 
 
 class ValidatorErrorTests(unittest.TestCase):

@@ -144,6 +144,15 @@ On a cluster that is the wrong model — the manifest is the source of truth, an
 It renders `config.toml` into a ConfigMap, mounts it read-only at `/etc/librefang/config.toml` (outside the PVC), and locks it server-side.
 [docs/operations/managed-config.md](../../docs/operations/managed-config.md) is the full reference for what the mode does and does not lock; this section is the deployment procedure.
 
+Git pins the managed TOML files to LF because the annotations describe the exact bytes the daemon reads.
+If an archive or editor has converted them to CRLF, render a normalized copy and validate it before deployment.
+The helper leaves the checkout and the expected checksums untouched, so real configuration changes still need the checksum update below.
+
+```sh
+python3 scripts/render-managed-config.py > managed.yaml
+python3 scripts/check-k8s-manifests.py managed.yaml
+```
+
 ```bash
 kubectl create namespace librefang
 # The Secrets are exactly the same as the base quick start above — managed mode

@@ -1099,6 +1099,39 @@ fn openrouter_automatic_default_never_selects_paid_model() {
 }
 
 #[test]
+fn trustedrouter_default_model_works_without_a_provider_file() {
+    let provider = r#"
+[provider]
+id = "trustedrouter"
+display_name = "TrustedRouter"
+base_url = "https://api.trustedrouter.com/v1"
+api_key_env = "TRUSTEDROUTER_API_KEY"
+key_required = true
+
+[[models]]
+id = "deepseek/deepseek-v4-flash"
+display_name = "DeepSeek V4 Flash"
+tier = "smart"
+context_window = 1048576
+max_output_tokens = 65536
+input_cost_per_m = 0.0
+output_cost_per_m = 0.0
+"#;
+    for (sources, expected) in [
+        (vec![], "trustedrouter/auto"),
+        (vec![source(provider, true)], "deepseek/deepseek-v4-flash"),
+    ] {
+        let catalog = ModelCatalog::from_sources(&sources, None);
+        assert_eq!(
+            catalog
+                .automatic_default_model_for_provider("trustedrouter")
+                .as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
 fn test_embedded_openrouter_snapshot_is_valid() {
     let body: serde_json::Value = serde_json::from_str(OPENROUTER_BUILD_SNAPSHOT)
         .expect("Embedded OpenRouter models snapshot must be valid JSON");
