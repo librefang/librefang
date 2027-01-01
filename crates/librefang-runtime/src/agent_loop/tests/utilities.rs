@@ -18,6 +18,28 @@ fn test_strip_provider_prefix_basic() {
 }
 
 #[test]
+fn test_strip_provider_prefix_trustedrouter() {
+    for (model, sent) in [
+        (
+            "trustedrouter/deepseek/deepseek-v4-flash",
+            "deepseek/deepseek-v4-flash",
+        ),
+        ("deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-flash"),
+        ("deepseek-v4-flash", "deepseek/deepseek-v4-flash"),
+        // The routing models have the provider's name as their org.
+        ("trustedrouter/auto", "trustedrouter/auto"),
+        ("auto", "trustedrouter/auto"),
+        ("trustedrouter/trustedrouter/auto", "trustedrouter/auto"),
+    ] {
+        assert_eq!(
+            strip_provider_prefix(model, "trustedrouter"),
+            sent,
+            "{model}"
+        );
+    }
+}
+
+#[test]
 fn test_strip_provider_prefix_no_prefix() {
     // Already qualified — should pass through unchanged
     assert_eq!(
@@ -147,6 +169,7 @@ fn test_normalize_command_r() {
 #[test]
 fn test_needs_qualified_model_id() {
     assert!(needs_qualified_model_id("openrouter"));
+    assert!(needs_qualified_model_id("trustedrouter"));
     assert!(needs_qualified_model_id("together"));
     assert!(needs_qualified_model_id("fireworks"));
     assert!(needs_qualified_model_id("replicate"));
