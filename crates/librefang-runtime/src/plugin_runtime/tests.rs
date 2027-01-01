@@ -84,6 +84,36 @@ fn plugin_stderr_target_is_stable() {
 }
 
 #[test]
+fn python_probe_skips_a_launcher_that_exits_unsuccessfully() {
+    // An invalid test harness flag gives us a real nonzero exit on every OS.
+    let harness = std::env::current_exe().unwrap();
+    let status = check_runtime_status_with(PluginRuntime::Python, |name, args| {
+        assert_eq!(args, ["--version"]);
+        match name {
+            "python3" => probe_launcher_version(harness.to_str().unwrap(), &["--invalid-probe"]),
+            "python" => Some(Some("Python 3.12".to_string())),
+            _ => panic!("unexpected launcher {name}"),
+        }
+    });
+    assert!(status.available);
+    assert_eq!(status.launcher.as_deref(), Some("python"));
+    assert_eq!(status.version.as_deref(), Some("Python 3.12"));
+}
+
+#[test]
+fn python_probe_supports_a_py_only_path() {
+    let mut tried = Vec::new();
+    let status = check_runtime_status_with(PluginRuntime::Python, |name, _| {
+        tried.push(name.to_string());
+        (name == "py").then(|| Some("Python 3.13".to_string()))
+    });
+    assert_eq!(tried, ["python3", "python", "py"]);
+    assert!(status.available);
+    assert_eq!(status.launcher.as_deref(), Some("py"));
+    assert_eq!(status.version.as_deref(), Some("Python 3.13"));
+}
+
+#[test]
 fn doctor_reports_python_as_available() {
     // Python is on every CI runner we target. A green doctor probe
     // verifies the full path: Command::spawn -> try_wait -> read pipes.
@@ -333,15 +363,7 @@ async fn python_runtime_round_trip() {
     .unwrap();
 
     // Skip test if no python interpreter is on PATH (CI can vary).
-    let have_python = ["python3", "python"].iter().any(|bin| {
-        std::process::Command::new(bin)
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok()
-    });
-    if !have_python {
+    if !check_runtime_status(PluginRuntime::Python).available {
         eprintln!("skipping python_runtime_round_trip: no python on PATH");
         return;
     }
