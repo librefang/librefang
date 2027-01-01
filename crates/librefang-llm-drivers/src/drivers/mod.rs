@@ -1,7 +1,7 @@
 //! LLM driver implementations.
 //!
 //! Contains drivers for Anthropic Claude, Google Gemini, OpenAI-compatible APIs, and more.
-//! Supports: Anthropic, Gemini, OpenAI, Groq, OpenRouter, DeepSeek, DeepInfra,
+//! Supports: Anthropic, Gemini, OpenAI, Groq, OpenRouter, TrustedRouter, DeepSeek, DeepInfra,
 //! Together, Mistral, Fireworks, Ollama, vLLM, Alibaba Coding Plan, and any
 //! OpenAI-compatible endpoint.
 pub mod anthropic;
@@ -239,6 +239,16 @@ static PROVIDER_REGISTRY: &[ProviderEntry] = &[
         aliases: &[],
         base_url: "https://openrouter.ai/api/v1",
         api_key_env: "OPENROUTER_API_KEY",
+        key_required: true,
+        api_format: ApiFormat::OpenAI,
+        alt_api_key_env: None,
+        hidden: false,
+    },
+    ProviderEntry {
+        name: "trustedrouter",
+        aliases: &[],
+        base_url: "https://api.trustedrouter.com/v1",
+        api_key_env: "TRUSTEDROUTER_API_KEY",
         key_required: true,
         api_format: ApiFormat::OpenAI,
         alt_api_key_env: None,
@@ -944,7 +954,7 @@ pub fn create_driver(config: &DriverConfig) -> Result<Arc<dyn LlmDriver>, LlmErr
     Err(LlmError::Api {
         status: 0,
         message: format!(
-            "Unknown provider '{}'. Supported: anthropic, chatgpt, gemini, openai, groq, openrouter, \
+            "Unknown provider '{}'. Supported: anthropic, chatgpt, gemini, openai, groq, openrouter, trustedrouter, \
              deepseek, deepinfra, together, mistral, fireworks, ollama, vllm, lmstudio, perplexity, \
              cohere, cerebras, sambanova, huggingface, xai, replicate, github-copilot, \
              azure-openai, vertex-ai, nvidia-nim, novita, bedrock, claude-code, qwen-code, gemini-cli, codex-cli, codewhale, \
@@ -1303,6 +1313,14 @@ mod tests {
     }
 
     #[test]
+    fn test_provider_defaults_trustedrouter() {
+        let d = provider_defaults("trustedrouter").unwrap();
+        assert_eq!(d.base_url, "https://api.trustedrouter.com/v1");
+        assert_eq!(d.api_key_env, "TRUSTEDROUTER_API_KEY");
+        assert!(d.key_required);
+    }
+
+    #[test]
     fn test_provider_defaults_ollama() {
         let d = provider_defaults("ollama").unwrap();
         assert!(!d.key_required);
@@ -1373,6 +1391,7 @@ mod tests {
         let providers = known_providers();
         assert!(providers.contains(&"groq"));
         assert!(providers.contains(&"openrouter"));
+        assert!(providers.contains(&"trustedrouter"));
         assert!(providers.contains(&"anthropic"));
         assert!(providers.contains(&"gemini"));
         // New providers
@@ -1408,7 +1427,7 @@ mod tests {
         assert!(providers.contains(&"novita"));
         assert!(providers.contains(&"bedrock"));
         assert!(providers.contains(&"microsoft"));
-        assert_eq!(providers.len(), 44);
+        assert_eq!(providers.len(), 45);
     }
 
     #[test]

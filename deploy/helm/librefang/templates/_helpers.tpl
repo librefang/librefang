@@ -204,11 +204,11 @@ the bytes the daemon will actually read.
 {{- if not (trim $c) -}}
 {{- fail "managed config resolved to an empty config.toml: managedConfig.config is empty and files/config.toml is missing or empty in the chart. An empty file makes the daemon boot on compiled defaults (weaker exec_policy, no [reload] mode, no config_version)." -}}
 {{- end -}}
-{{- printf "%s\n" (regexReplaceAll `\s+$` $c "") -}}
+{{- printf "%s\n" (regexReplaceAll `\s+$` ($c | replace "\r\n" "\n" | replace "\r" "\n") "") -}}
 {{- end }}
 
 {{- define "librefang.agentContent" -}}
-{{- printf "%s\n" (regexReplaceAll `\s+$` . "") -}}
+{{- printf "%s\n" (regexReplaceAll `\s+$` (. | replace "\r\n" "\n" | replace "\r" "\n") "") -}}
 {{- end }}
 
 {{/*

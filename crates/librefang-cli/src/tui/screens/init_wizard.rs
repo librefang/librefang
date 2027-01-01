@@ -75,6 +75,13 @@ const PROVIDERS: &[ProviderInfo] = &[
         hint_key: "",
     },
     ProviderInfo {
+        name: "trustedrouter",
+        display: "TrustedRouter",
+        env_var: "TRUSTEDROUTER_API_KEY",
+        needs_key: true,
+        hint_key: "",
+    },
+    ProviderInfo {
         name: "together",
         display: "Together",
         env_var: "TOGETHER_API_KEY",
