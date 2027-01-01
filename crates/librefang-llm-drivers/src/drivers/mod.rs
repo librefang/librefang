@@ -683,6 +683,16 @@ static PROVIDER_REGISTRY: &[ProviderEntry] = &[
         alt_api_key_env: None,
         hidden: false,
     },
+    ProviderEntry {
+        name: "aiapi_network",
+        aliases: &["aiapi-network"],
+        base_url: "https://api.aiapi.network/v1",
+        api_key_env: "AIAPI_NETWORK_API_KEY",
+        key_required: true,
+        api_format: ApiFormat::OpenAI,
+        alt_api_key_env: None,
+        hidden: false,
+    },
 ];
 
 // ── Registry Lookup ──────────────────────────────────────────────
@@ -957,7 +967,7 @@ pub fn create_driver(config: &DriverConfig) -> Result<Arc<dyn LlmDriver>, LlmErr
             "Unknown provider '{}'. Supported: anthropic, chatgpt, gemini, openai, groq, openrouter, trustedrouter, \
              deepseek, deepinfra, together, mistral, fireworks, ollama, vllm, lmstudio, perplexity, \
              cohere, cerebras, sambanova, huggingface, xai, replicate, github-copilot, \
-             azure-openai, vertex-ai, nvidia-nim, novita, bedrock, claude-code, qwen-code, gemini-cli, codex-cli, codewhale, \
+             azure-openai, vertex-ai, nvidia-nim, novita, aiapi_network, bedrock, claude-code, qwen-code, gemini-cli, codex-cli, codewhale, \
              qwen, minimax, zhipu, zhipu_coding, zai, moonshot, kimi_coding, \
              qianfan, volcengine, byteplus, alibaba-coding-plan. \
              Or set base_url for a custom OpenAI-compatible endpoint.",
@@ -1425,9 +1435,10 @@ mod tests {
         assert!(providers.contains(&"vertex-ai"));
         assert!(providers.contains(&"nvidia-nim"));
         assert!(providers.contains(&"novita"));
+        assert!(providers.contains(&"aiapi_network"));
         assert!(providers.contains(&"bedrock"));
         assert!(providers.contains(&"microsoft"));
-        assert_eq!(providers.len(), 45);
+        assert_eq!(providers.len(), 46);
     }
 
     #[test]
@@ -1545,6 +1556,16 @@ mod tests {
         assert_eq!(d.base_url, "https://api.novita.ai/openai/v1");
         assert_eq!(d.api_key_env, "NOVITA_API_KEY");
         assert!(d.key_required);
+    }
+
+    #[test]
+    fn test_provider_defaults_aiapi_network() {
+        for name in ["aiapi_network", "aiapi-network"] {
+            let d = provider_defaults(name).unwrap();
+            assert_eq!(d.base_url, "https://api.aiapi.network/v1", "{name}");
+            assert_eq!(d.api_key_env, "AIAPI_NETWORK_API_KEY", "{name}");
+            assert!(d.key_required, "{name}");
+        }
     }
 
     #[test]

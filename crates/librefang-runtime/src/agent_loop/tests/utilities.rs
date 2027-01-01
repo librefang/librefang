@@ -40,6 +40,18 @@ fn test_strip_provider_prefix_trustedrouter() {
 }
 
 #[test]
+fn test_strip_provider_prefix_aiapi_network() {
+    // Its model IDs have no `org/` part, so none may be added.
+    for model in ["aiapi_network/glm-5.3-flash", "glm-5.3-flash"] {
+        assert_eq!(
+            strip_provider_prefix(model, "aiapi_network"),
+            "glm-5.3-flash",
+            "{model}"
+        );
+    }
+}
+
+#[test]
 fn test_strip_provider_prefix_no_prefix() {
     // Already qualified — should pass through unchanged
     assert_eq!(

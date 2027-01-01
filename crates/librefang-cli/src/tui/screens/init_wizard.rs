@@ -82,6 +82,13 @@ const PROVIDERS: &[ProviderInfo] = &[
         hint_key: "",
     },
     ProviderInfo {
+        name: "aiapi_network",
+        display: "AI API",
+        env_var: "AIAPI_NETWORK_API_KEY",
+        needs_key: true,
+        hint_key: "",
+    },
+    ProviderInfo {
         name: "together",
         display: "Together",
         env_var: "TOGETHER_API_KEY",

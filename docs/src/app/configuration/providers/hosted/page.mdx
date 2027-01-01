@@ -23,6 +23,7 @@ This page covers internet-hosted model providers that authenticate with an API k
 - Alibaba Coding Plan
 - Moonshot (Kimi)
 - Novita AI
+- AI API (aiapi.network)
 - AWS Bedrock
 
 ---
@@ -570,6 +571,36 @@ model = "<model-id-from-novita-catalog>"
 **Capabilities:** Tools and streaming are supported via the shared OpenAI-compatible driver. Vision support depends on the upstream model — check the Novita model card before enabling it.
 
 **Notes:** Novita exposes its catalog over the OpenAI Chat Completions API format. Auto-detection picks Novita up automatically when `NOVITA_API_KEY` is set; no explicit `provider` line is required if you only want a fallback.
+
+---
+
+## AI API (aiapi.network)
+
+| | |
+|---|---|
+| **Display Name** | AI API (aiapi.network) |
+| **Provider ID** | `aiapi_network` (alias: `aiapi-network`) |
+| **Driver** | OpenAI-compatible |
+| **Env Var** | `AIAPI_NETWORK_API_KEY` |
+| **Base URL** | `https://api.aiapi.network/v1` |
+| **Key Required** | Yes |
+| **Auth** | `Authorization: Bearer` header |
+
+**Setup:**
+1. Create an API key at [aiapi.network/keys](https://aiapi.network/keys)
+2. `export AIAPI_NETWORK_API_KEY="aiapi_..."`
+
+**Minimal `config.toml`:**
+
+```toml
+[default_model]
+provider = "aiapi_network"
+model = "glm-5.3-flash"
+```
+
+**Model metadata:** the registry has no file for this provider yet, so LibreFang does not know the context window or price of its models. Describe the ones you use in `~/.librefang/providers/aiapi_network.toml`, in the format shown for [TrustedRouter](#trustedrouter), with the figures from the [price list](https://aiapi.network/pricing.md).
+
+**Notes:** AI API is a gateway to models from several labs. Model IDs have no `org/` part (e.g. `glm-5.3-flash`, `gpt-6.1-terra`).
 
 ---
 

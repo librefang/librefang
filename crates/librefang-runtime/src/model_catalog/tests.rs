@@ -1132,6 +1132,17 @@ output_cost_per_m = 0.0
 }
 
 #[test]
+fn aiapi_network_default_model_works_without_a_provider_file() {
+    let catalog = ModelCatalog::from_sources(&[], None);
+    assert_eq!(
+        catalog
+            .automatic_default_model_for_provider("aiapi_network")
+            .as_deref(),
+        Some("glm-5.3-flash")
+    );
+}
+
+#[test]
 fn test_embedded_openrouter_snapshot_is_valid() {
     let body: serde_json::Value = serde_json::from_str(OPENROUTER_BUILD_SNAPSHOT)
         .expect("Embedded OpenRouter models snapshot must be valid JSON");
