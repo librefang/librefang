@@ -118,6 +118,8 @@ use crate::types;
         routes::get_agent_file,
         routes::set_agent_file,
         routes::delete_agent_file,
+        routes::list_workspace_files,
+        routes::read_workspace_file,
         routes::upload_file,
         routes::serve_upload,
         routes::upload_agent_avatar,

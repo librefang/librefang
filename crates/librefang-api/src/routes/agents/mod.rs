@@ -31,6 +31,7 @@ mod observability;
 mod sessions;
 mod turn_queue;
 mod uploads;
+mod workspace_files;
 
 pub use attachments::*;
 pub use avatar::*;
@@ -44,6 +45,7 @@ pub use messaging::*;
 pub use observability::*;
 pub use sessions::*;
 pub use uploads::*;
+pub use workspace_files::*;
 
 /// Build all routes for the Agent domain.
 pub fn router() -> axum::Router<std::sync::Arc<AppState>> {
@@ -296,6 +298,14 @@ pub fn router() -> axum::Router<std::sync::Arc<AppState>> {
             axum::routing::get(get_agent_file)
                 .put(set_agent_file)
                 .delete(delete_agent_file),
+        )
+        .route(
+            "/agents/{id}/workspace",
+            axum::routing::get(list_workspace_files),
+        )
+        .route(
+            "/agents/{id}/workspace/{*path}",
+            axum::routing::get(read_workspace_file),
         )
         .route(
             "/agents/{id}/metrics",
