@@ -23,6 +23,8 @@ test.describe('registry', () => {
 
   test('Cmd+K opens search dialog', async ({ page }) => {
     await page.goto('/')
+    // Wait for React to mount the search control and register the keyboard listener.
+    await expect(page.locator('button[aria-label*="⌘K"]').first()).toBeVisible()
     // Simulate meta+K cross-platform: Playwright uses Meta on mac, Ctrl elsewhere.
     const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
     await page.keyboard.press(`${mod}+KeyK`)
