@@ -852,7 +852,15 @@ export const rawTranslations: Record<string, Translation> = {
         other: 'Inne',
       },
     },
-    footer: { docs: 'Dokumentacja', license: 'Licencja', privacy: 'Prywatność', changelog: 'Dziennik zmian' },
+    partner: {
+      eyebrow: 'Oficjalny partner integracyjny',
+      title: 'LibreFang × EveryAPI',
+      desc: 'LibreFang uruchamia agentów. EveryAPI zapewnia im dostęp do zarządzanej bramy modeli, aktualnego katalogu, cen i narzędzi konta.',
+      capabilityRuntime: 'System operacyjny agentów',
+      capabilityGateway: 'Wspólna infrastruktura AI',
+      cta: 'Poznaj integrację',
+    },
+    footer: { docs: 'Dokumentacja', license: 'Licencja', privacy: 'Prywatność', changelog: 'Dziennik zmian', everyapi: 'Partner EveryAPI' },
   },
   en: {
     nav: { architecture: 'Architecture', hands: 'Hands', performance: 'Performance', install: 'Install', downloads: 'Downloads', docs: 'Docs', features: 'Marketplace', evolution: 'Skills Self-Evolution', workflows: 'Workflows', registry: 'Registry', learnMore: 'Features' },
@@ -2287,7 +2295,15 @@ export const rawTranslations: Record<string, Translation> = {
       unknownError: '未知錯誤',
       viewOnGitHub: '在 GitHub 上查看',
     },
-    footer: { docs: '文件', license: '授權', privacy: '隱私', changelog: '更新日誌' },
+    partner: {
+      eyebrow: '官方整合夥伴',
+      title: 'LibreFang × EveryAPI',
+      desc: 'LibreFang 負責執行代理程式。EveryAPI 提供代管模型閘道、即時目錄、價格資訊與帳戶工具。',
+      capabilityRuntime: '代理程式作業系統',
+      capabilityGateway: '統一的 AI 基礎架構',
+      cta: '探索整合功能',
+    },
+    footer: { docs: '文件', license: '授權', privacy: '隱私', changelog: '更新日誌', everyapi: 'EveryAPI 合作夥伴' },
   },
 
   ja: {
@@ -2776,7 +2792,15 @@ export const rawTranslations: Record<string, Translation> = {
       unknownError: '不明なエラー',
       viewOnGitHub: 'GitHub で見る',
     },
-    footer: { docs: 'ドキュメント', license: 'ライセンス', privacy: 'プライバシー', changelog: '変更履歴' },
+    partner: {
+      eyebrow: '公式連携パートナー',
+      title: 'LibreFang × EveryAPI',
+      desc: 'LibreFang がエージェントを実行し、EveryAPI がマネージドモデルゲートウェイ、最新のカタログ、料金情報、アカウントツールを提供します。',
+      capabilityRuntime: 'エージェント OS',
+      capabilityGateway: '統合 AI 基盤',
+      cta: '連携の詳細を見る',
+    },
+    footer: { docs: 'ドキュメント', license: 'ライセンス', privacy: 'プライバシー', changelog: '変更履歴', everyapi: 'EveryAPI パートナー' },
   },
 
   ko: {
@@ -3265,7 +3289,15 @@ export const rawTranslations: Record<string, Translation> = {
         other: '기타',
       },
     },
-    footer: { docs: '문서', license: '라이선스', privacy: '개인정보', changelog: '변경 이력' },
+    partner: {
+      eyebrow: '공식 통합 파트너',
+      title: 'LibreFang × EveryAPI',
+      desc: 'LibreFang은 에이전트를 실행하고 EveryAPI는 관리형 모델 게이트웨이, 실시간 카탈로그, 가격 정보와 계정 도구를 제공합니다.',
+      capabilityRuntime: '에이전트 운영체제',
+      capabilityGateway: '통합 AI 인프라',
+      cta: '통합 기능 살펴보기',
+    },
+    footer: { docs: '문서', license: '라이선스', privacy: '개인정보', changelog: '변경 이력', everyapi: 'EveryAPI 파트너' },
   },
 
   de: {
@@ -3754,7 +3786,15 @@ export const rawTranslations: Record<string, Translation> = {
         other: 'Sonstiges',
       },
     },
-    footer: { docs: 'Dokumentation', license: 'Lizenz', privacy: 'Datenschutz', changelog: 'Changelog' },
+    partner: {
+      eyebrow: 'Offizieller Integrationspartner',
+      title: 'LibreFang × EveryAPI',
+      desc: 'LibreFang führt die Agenten aus. EveryAPI bietet ein verwaltetes Modell-Gateway, einen aktuellen Katalog, Preisinformationen und Kontowerkzeuge.',
+      capabilityRuntime: 'Betriebssystem für Agenten',
+      capabilityGateway: 'Einheitliche KI-Infrastruktur',
+      cta: 'Integration entdecken',
+    },
+    footer: { docs: 'Dokumentation', license: 'Lizenz', privacy: 'Datenschutz', changelog: 'Changelog', everyapi: 'EveryAPI-Partner' },
   },
 
   es: {
@@ -4243,7 +4283,15 @@ export const rawTranslations: Record<string, Translation> = {
       unknownError: 'Error desconocido',
       viewOnGitHub: 'Ver en GitHub',
     },
-    footer: { docs: 'Documentación', license: 'Licencia', privacy: 'Privacidad', changelog: 'Cambios' },
+    partner: {
+      eyebrow: 'Socio oficial de integración',
+      title: 'LibreFang × EveryAPI',
+      desc: 'LibreFang ejecuta los agentes. EveryAPI les da acceso a una pasarela de modelos gestionada, un catálogo actualizado, precios y herramientas de cuenta.',
+      capabilityRuntime: 'Sistema operativo para agentes',
+      capabilityGateway: 'Infraestructura de IA unificada',
+      cta: 'Explorar la integración',
+    },
+    footer: { docs: 'Documentación', license: 'Licencia', privacy: 'Privacidad', changelog: 'Cambios', everyapi: 'Socio de EveryAPI' },
   },
 }
 
@@ -4686,7 +4734,15 @@ rawTranslations.uk = {
       other: 'Інше',
     },
   },
-  footer: { docs: 'Документація', license: 'Ліцензія', privacy: 'Приватність', changelog: 'Журнал змін' },
+  partner: {
+    eyebrow: 'Офіційний партнер з інтеграції',
+    title: 'LibreFang × EveryAPI',
+    desc: 'LibreFang запускає агентів. EveryAPI надає їм доступ до керованого шлюзу моделей, актуального каталогу, цін та інструментів облікового запису.',
+    capabilityRuntime: 'ОС для агентів',
+    capabilityGateway: 'Єдина інфраструктура ШІ',
+    cta: 'Дізнатися про інтеграцію',
+  },
+  footer: { docs: 'Документація', license: 'Ліцензія', privacy: 'Приватність', changelog: 'Журнал змін', everyapi: 'Партнер EveryAPI' },
 }
 
 function mergeTranslation(base: Translation, override: Translation): Translation {
