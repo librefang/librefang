@@ -747,6 +747,21 @@ fn add_trustedrouter_title_header(headers: &mut reqwest::header::HeaderMap, url:
     }
 }
 
+fn is_martllm_url(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| u.host_str() == Some("api.martllm.com"))
+}
+
+/// Name LibreFang as the calling app on requests to MartLLM's own API.
+///
+/// Other hosts never see the header, and a value the operator set through `extra_headers` wins.
+fn add_martllm_title_header(headers: &mut reqwest::header::HeaderMap, url: &str) {
+    if is_martllm_url(url) {
+        headers
+            .entry("x-title")
+            .or_insert(reqwest::header::HeaderValue::from_static("LibreFang"));
+    }
+}
+
 /// Map a MIME type to a file extension for Moonshot file uploads.
 fn ext_from_media_type(mime: &str) -> &'static str {
     match mime {
@@ -1882,6 +1897,7 @@ impl LlmDriver for OpenAIDriver {
             );
             add_perplexity_integration_header(&mut custom_headers, &url);
             add_trustedrouter_title_header(&mut custom_headers, &url);
+            add_martllm_title_header(&mut custom_headers, &url);
             req_builder = req_builder.headers(custom_headers);
             // Per-request timeout takes priority; fall back to driver-level config,
             // then a 300 s default so the daemon never waits indefinitely.
@@ -2336,6 +2352,7 @@ impl LlmDriver for OpenAIDriver {
             );
             add_perplexity_integration_header(&mut custom_headers, &url);
             add_trustedrouter_title_header(&mut custom_headers, &url);
+            add_martllm_title_header(&mut custom_headers, &url);
             req_builder = req_builder.headers(custom_headers);
             // Per-request timeout takes priority; fall back to driver-level config,
             // then a 300 s default so the daemon never waits indefinitely.
@@ -3517,6 +3534,41 @@ mod tests {
             &mut headers,
             "https://api.trustedrouter.com/v1/chat/completions",
         );
+        let values: Vec<_> = headers.get_all("x-title").iter().collect();
+        assert_eq!(values, ["my-app"]);
+    }
+
+    #[test]
+    fn martllm_title_header_is_sent_only_to_martllm() {
+        for (url, expected) in [
+            ("https://api.martllm.com/v1/chat/completions", true),
+            ("https://API.MartLLM.com/v1/chat/completions", true),
+            ("https://api.trustedrouter.com/v1/chat/completions", false),
+            (
+                "https://api.martllm.com.example.com/v1/chat/completions",
+                false,
+            ),
+            (
+                "https://proxy.example.com/api.martllm.com/chat/completions",
+                false,
+            ),
+            ("not a url", false),
+        ] {
+            let mut headers = reqwest::header::HeaderMap::new();
+            add_martllm_title_header(&mut headers, url);
+            assert_eq!(
+                headers.get("X-Title").map(|v| v.as_bytes()),
+                expected.then_some(&b"LibreFang"[..]),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn martllm_title_header_keeps_the_operators_value() {
+        let extra = vec![("X-Title".to_string(), "my-app".to_string())];
+        let mut headers = build_custom_header_map(&extra, &CompletionRequest::default(), false);
+        add_martllm_title_header(&mut headers, "https://api.martllm.com/v1/chat/completions");
         let values: Vec<_> = headers.get_all("x-title").iter().collect();
         assert_eq!(values, ["my-app"]);
     }

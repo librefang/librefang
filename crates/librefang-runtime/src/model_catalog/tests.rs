@@ -1132,6 +1132,39 @@ output_cost_per_m = 0.0
 }
 
 #[test]
+fn martllm_default_model_works_without_a_provider_file() {
+    let provider = r#"
+[provider]
+id = "martllm"
+display_name = "MartLLM"
+base_url = "https://api.martllm.com/v1"
+api_key_env = "MARTLLM_API_KEY"
+key_required = true
+
+[[models]]
+id = "deepseek/deepseek-v4-pro"
+display_name = "DeepSeek V4 Pro"
+tier = "smart"
+context_window = 1000000
+max_output_tokens = 128000
+input_cost_per_m = 0.0
+output_cost_per_m = 0.0
+"#;
+    for (sources, expected) in [
+        (vec![], "deepseek/deepseek-v4-flash"),
+        (vec![source(provider, true)], "deepseek/deepseek-v4-pro"),
+    ] {
+        let catalog = ModelCatalog::from_sources(&sources, None);
+        assert_eq!(
+            catalog
+                .automatic_default_model_for_provider("martllm")
+                .as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
 fn test_embedded_openrouter_snapshot_is_valid() {
     let body: serde_json::Value = serde_json::from_str(OPENROUTER_BUILD_SNAPSHOT)
         .expect("Embedded OpenRouter models snapshot must be valid JSON");
