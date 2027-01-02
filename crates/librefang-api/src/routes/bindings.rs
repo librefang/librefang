@@ -123,7 +123,7 @@ pub async fn remove_binding(
         }
         None => (
             StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": t.t("api-error-binding-index-out-of-range") })),
+            Json(serde_json::json!({ "error": t.t("api-error-binding-out-of-range") })),
         )
             .into_response(),
     }

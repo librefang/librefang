@@ -651,7 +651,7 @@ pub(crate) fn service_install_windows(binary: &std::path::Path) {
             let stderr = String::from_utf8_lossy(&o.stderr);
             ui::error(&i18n::t_args(
                 "maintenance-windows-registry-write-failed",
-                &[("error", &stderr.to_string())],
+                &[("error", stderr.as_ref())],
             ));
         }
         Err(e) => ui::error(&i18n::t_args(

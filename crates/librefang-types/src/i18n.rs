@@ -9,7 +9,7 @@
 //! use librefang_types::i18n::ErrorTranslator;
 //!
 //! let translator = ErrorTranslator::new("zh-CN");
-//! assert_eq!(translator.t("api-error-agent-not-found"), "Agent not found (in Chinese)");
+//! assert_eq!(translator.t("api-error-agent-not-found"), "未找到智能体");
 //! ```
 
 use fluent::{FluentArgs, FluentBundle, FluentResource, FluentValue};
@@ -236,16 +236,19 @@ mod tests {
         assert_eq!(t.t("api-error-agent-not-found"), "Agent not found");
     }
 
-    /// A key the language's pack does not define resolves to English rather than to the identifier.
-    ///
-    /// `de`, `es`, `fr` and `zh-CN` each define only 55-59 of the 245 keys, and the pack-level fallback in `new` only fires when a pack fails to *load* — an incomplete pack is a valid one.
-    /// So every key those four languages do not carry reached the operator as `api-error-agent-clone-spawn-failed`, with nothing to read.
-    ///
-    /// The first assertion is the half that must not change: where German has its own sentence, that sentence is what is returned.
-    /// A fallback that shadowed real translations would be a worse bug than the one it fixes.
+    // Use a deliberately partial bundle so improving translation coverage
+    // never removes the fallback scenario from this test.
     #[test]
     fn a_key_the_language_lacks_falls_back_to_english() {
-        let de = ErrorTranslator::new("de");
+        let mut bundle = FluentBundle::new(vec!["de".parse().unwrap()]);
+        let partial =
+            FluentResource::try_new("api-error-agent-not-found = Agent nicht gefunden".to_owned())
+                .unwrap();
+        bundle.add_resource(partial).unwrap();
+        let de = ErrorTranslator {
+            bundle,
+            language: "de",
+        };
         assert_eq!(de.t("api-error-agent-not-found"), "Agent nicht gefunden");
         assert_eq!(
             de.t_args("api-error-agent-clone-spawn-failed", &[("error", "boom")]),
@@ -551,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn japanese_locale_covers_every_english_error_key() {
+    fn all_locales_cover_every_english_error_key() {
         fn message_keys(source: &str) -> std::collections::BTreeSet<&str> {
             source
                 .lines()
@@ -565,12 +568,14 @@ mod tests {
         }
 
         let english = message_keys(EN_FTL);
-        let japanese = message_keys(JA_FTL);
-        let missing: Vec<_> = english.difference(&japanese).copied().collect();
-
-        assert!(
-            missing.is_empty(),
-            "Japanese error locale is missing keys: {missing:?}"
-        );
+        for lang in SUPPORTED_LANGUAGES {
+            let source = ftl_source(lang);
+            let resource = FluentResource::try_new(source.to_owned()).unwrap();
+            let mut bundle = FluentBundle::new(vec![lang.parse().unwrap()]);
+            bundle.add_resource(resource).unwrap();
+            let translated = message_keys(source);
+            let missing: Vec<_> = english.difference(&translated).copied().collect();
+            assert!(missing.is_empty(), "{lang} is missing keys: {missing:?}");
+        }
     }
 }

@@ -227,7 +227,7 @@ pub async fn webhook_wake(
     let (err_webhook_not_enabled, err_invalid_token) = {
         let t = ErrorTranslator::new(super::resolve_lang(lang.as_ref()));
         (
-            t.t("api-error-webhook-triggers-not-enabled"),
+            t.t("api-error-webhook-not-enabled"),
             t.t("api-error-webhook-invalid-token"),
         )
     };
@@ -333,9 +333,9 @@ pub async fn webhook_agent(
     let (err_webhook_not_enabled, err_invalid_token, err_no_agents) = {
         let t = ErrorTranslator::new(super::resolve_lang(lang.as_ref()));
         (
-            t.t("api-error-webhook-triggers-not-enabled"),
+            t.t("api-error-webhook-not-enabled"),
             t.t("api-error-webhook-invalid-token"),
-            t.t("api-error-webhook-no-agents"),
+            t.t("api-error-agent-no-agents-available"),
         )
     };
     // Check if webhook triggers are enabled — use config_snapshot()
@@ -377,7 +377,7 @@ pub async fn webhook_agent(
                     None => {
                         let err_msg = {
                             let t = ErrorTranslator::new(super::resolve_lang(lang.as_ref()));
-                            t.t_args("api-error-webhook-agent-not-found", &[("id", agent_ref)])
+                            t.t_args("api-error-agent-not-found-with-id", &[("id", agent_ref)])
                         };
                         return ApiErrorResponse::not_found(err_msg).into_response();
                     }
@@ -487,16 +487,17 @@ fn validate_event_types(
                 ));
             }
             None => {
-                return Err(ApiErrorResponse::bad_request(
-                    t.t("api-error-webhook-event-not-string"),
-                )
-                .into_json_tuple());
+                return Err(
+                    ApiErrorResponse::bad_request(t.t("api-error-webhook-invalid-events"))
+                        .into_json_tuple(),
+                );
             }
         }
     }
     if event_list.is_empty() {
         return Err(
-            ApiErrorResponse::bad_request(t.t("api-error-webhook-events-empty")).into_json_tuple(),
+            ApiErrorResponse::bad_request(t.t("api-error-webhook-event-types-required"))
+                .into_json_tuple(),
         );
     }
     Ok(event_list)
@@ -771,7 +772,7 @@ pub async fn get_webhook(
         let t = ErrorTranslator::new(super::resolve_lang(lang.as_ref()));
         (
             t.t("api-error-webhook-invalid-id"),
-            t.t("api-error-webhook-serialize-error"),
+            t.t("api-error-memory-serialization-error"),
             t.t("api-error-webhook-not-found"),
         )
     };
@@ -841,7 +842,7 @@ async fn create_webhook_inner(
     // drop the `!Send` `ErrorTranslator` before `.await` (see CLAUDE.md).
     let err_serialize = {
         let t = ErrorTranslator::new(l);
-        t.t("api-error-webhook-serialize-error")
+        t.t("api-error-memory-serialization-error")
     };
     let req: crate::webhook_store::CreateWebhookRequest = match serde_json::from_slice(body_bytes) {
         Ok(r) => r,
@@ -903,7 +904,7 @@ pub async fn update_webhook(
         let t = ErrorTranslator::new(super::resolve_lang(lang.as_ref()));
         (
             t.t("api-error-webhook-invalid-id"),
-            t.t("api-error-webhook-serialize-error"),
+            t.t("api-error-memory-serialization-error"),
             t.t("api-error-webhook-not-found"),
         )
     };

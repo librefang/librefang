@@ -328,3 +328,11 @@ api-error-rate-limited = リクエスト制限を超えました。しばらく�
 # call returns the literal key as the response body and `$error` interpolation never runs.
 api-error-generic = エラー: { $error }
 api-error-agent-manifest-conflict = マニフェストが古いです。読み込み後に他のユーザーがこのエージェントを保存しました。再読み込みして変更を適用し直してください。
+
+api-error-agent-name-empty = エージェント名を入力してください
+api-error-agent-name-too-long = エージェント名が { $max } バイトを超えています
+api-error-agent-desc-too-long = エージェントの説明が { $max } バイトを超えています
+api-error-agent-prompt-too-long = エージェントのプロンプトが { $max } バイトを超えています
+api-error-agent-missing-tools = 更新するツールを指定してください
+api-error-webhook-invalid-token = Webhook トークンが無効か、指定されていません
+api-error-webhook-url-unsafe = Webhook URL が拒否されました。理由は { $error } です

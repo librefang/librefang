@@ -327,3 +327,11 @@ api-error-rate-limited = Rate limit exceeded. Try again later.
 # call returns the literal key as the response body and `$error` interpolation never runs.
 api-error-generic = An error occurred: { $error }
 api-error-agent-manifest-conflict = Stale manifest: this agent was saved by someone else after you loaded it. Reload and apply your change again.
+
+api-error-agent-name-empty = Agent name cannot be empty
+api-error-agent-name-too-long = Agent name exceeds { $max } bytes
+api-error-agent-desc-too-long = Agent description exceeds { $max } bytes
+api-error-agent-prompt-too-long = Agent prompt exceeds { $max } bytes
+api-error-agent-missing-tools = Specify tools to update
+api-error-webhook-invalid-token = Invalid or missing webhook token
+api-error-webhook-url-unsafe = Webhook URL rejected: { $error }

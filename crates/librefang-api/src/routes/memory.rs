@@ -2141,7 +2141,7 @@ pub async fn get_agent_kv_key(
             Json(serde_json::json!({"key": key, "value": val})),
         )
             .into_response(),
-        Ok(None) => ApiErrorResponse::not_found(t.t("api-error-kv-key-not-found"))
+        Ok(None) => ApiErrorResponse::not_found(t.t("api-error-memory-key-not-found"))
             .into_json_tuple()
             .into_response(),
         Err(e) => {
@@ -2285,7 +2285,7 @@ pub async fn export_agent_memory(
         }
         Err(e) => {
             tracing::warn!("Memory export failed for agent {agent_id}: {e}");
-            ApiErrorResponse::internal(t.t("api-error-kv-export-failed"))
+            ApiErrorResponse::internal(t.t("api-error-memory-export-failed"))
                 .into_json_tuple()
                 .into_response()
         }
@@ -2349,8 +2349,7 @@ pub async fn import_agent_memory(
         None => {
             return crate::extensions::with_agent_id(
                 agent_id,
-                ApiErrorResponse::bad_request(t.t("api-error-kv-missing-kv-object"))
-                    .into_json_tuple(),
+                ApiErrorResponse::bad_request(t.t("api-error-memory-missing-kv")).into_json_tuple(),
             );
         }
     };
@@ -2386,7 +2385,7 @@ pub async fn import_agent_memory(
                 tracing::warn!("Failed to list existing KV during import clear: {e}");
                 return crate::extensions::with_agent_id(
                     agent_id,
-                    ApiErrorResponse::internal(t.t("api-error-kv-import-clear-failed"))
+                    ApiErrorResponse::internal(t.t("api-error-memory-import-failed"))
                         .into_json_tuple(),
                 );
             }

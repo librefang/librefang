@@ -327,3 +327,11 @@ api-error-rate-limited = Перевищено ліміт запитів. Спр�
 # call returns the literal key as the response body and `$error` interpolation never runs.
 api-error-generic = Помилка: { $error }
 api-error-agent-manifest-conflict = Застарілий маніфест: хтось зберіг цього агента після вашого завантаження. Перезавантажте та застосуйте зміну ще раз.
+
+api-error-agent-name-empty = Ім’я агента не може бути порожнім
+api-error-agent-name-too-long = Ім’я агента перевищує { $max } байтів
+api-error-agent-desc-too-long = Опис агента перевищує { $max } байтів
+api-error-agent-prompt-too-long = Промпт агента перевищує { $max } байтів
+api-error-agent-missing-tools = Укажіть інструменти для оновлення
+api-error-webhook-invalid-token = Токен вебхука відсутній або недійсний
+api-error-webhook-url-unsafe = URL-адресу вебхука відхилено через помилку: { $error }

@@ -54,7 +54,7 @@ pub async fn set_model(
         _ => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": t.t("api-error-agent-missing-model")})),
+                Json(serde_json::json!({"error": t.t("api-error-provider-missing-model")})),
             )
         }
     };
