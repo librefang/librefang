@@ -36,6 +36,14 @@ for event in client.agents.send_message_stream(agent_id, message="Tell me a stor
         print(event["content"], end="", flush=True)
 ```
 
+The download methods `client.agents.serve_upload(file_id)`, `client.agents.serve_agent_avatar(agent_id)`, `client.users.serve_user_avatar(name)`, and `client.users.serve_my_avatar()` return `bytes`. This preserves the original file even for JSON or text uploads. For a known UTF-8 document, call `.decode("utf-8")` on the downloaded bytes.
+
+For user and group updates, pass the current name first and the desired name as a keyword, for example `client.groups.update_group("old", name="new", members=["alice"])`. Omitting the new name keeps the current one. These are replacement operations, so include the fields you want to keep.
+
+Supply the MIME type when uploading an attachment, for example `client.agents.upload_file(agent_id, png_bytes, content_type="image/png")`. A missing, blank or generic `application/octet-stream` type fails before the request is sent.
+
+An HTTP 204 response returns `None`. For example, `client.channels.get_channel_qr(name)` can return `None` while the QR code is pending.
+
 ### 2. Agent SDK
 
 Write Python agents that run inside LibreFang.

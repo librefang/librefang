@@ -320,11 +320,11 @@ L'interface WebChat intégrée vous permet de :
 Maintenant que LibreFang est en cours d'exécution :
 
 - **Explorez les modèles d'agents** : Parcourez le répertoire `agents/` pour découvrir 30 agents pré-construits (codeur, chercheur, rédacteur, ops, analyste, auditeur de sécurité, et plus).
-- **Créez des agents personnalisés** : Rédigez vos propres manifestes `agent.toml`. Consultez le [Guide d'architecture](architecture.md) pour les détails sur les capacités et la planification.
-- **Configurez des canaux** : Connectez l'une des 40 plateformes de messagerie (Telegram, Discord, Slack, WhatsApp, LINE, Mastodon, et 34 autres). Voir [Adaptateurs de canaux](channel-adapters.md).
-- **Utilisez les compétences intégrées** : 60 compétences expertes sont pré-installées (GitHub, Docker, Kubernetes, audit de sécurité, ingénierie de prompts, etc.). Voir [Développement de compétences](skill-development.md).
-- **Créez des compétences personnalisées** : Étendez les agents avec Python, WASM ou des compétences basées uniquement sur des prompts. Voir [Développement de compétences](skill-development.md).
-- **Utilisez l'API** : 76 endpoints REST/WS/SSE, incluant un `/v1/chat/completions` compatible OpenAI. Voir [Référence API](api-reference.md).
+- **Créez des agents personnalisés** : Rédigez vos propres manifestes `agent.toml`. Consultez le [Guide d'architecture](../docs/src/app/architecture/page.mdx) pour les détails sur les capacités et la planification.
+- **Configurez des canaux** : Connectez l'une des 40 plateformes de messagerie (Telegram, Discord, Slack, WhatsApp, LINE, Mastodon, et 34 autres). Voir [Adaptateurs de canaux](../docs/src/app/integrations/channels/page.mdx).
+- **Utilisez les compétences intégrées** : 60 compétences expertes sont pré-installées (GitHub, Docker, Kubernetes, audit de sécurité, ingénierie de prompts, etc.). Voir [Développement de compétences](../docs/src/app/agent/skills/page.mdx).
+- **Créez des compétences personnalisées** : Étendez les agents avec Python, WASM ou des compétences basées uniquement sur des prompts. Voir [Développement de compétences](../docs/src/app/agent/skills/page.mdx).
+- **Utilisez l'API** : 76 endpoints REST/WS/SSE, incluant un `/v1/chat/completions` compatible OpenAI. Voir [Référence API](../docs/src/app/integrations/api/page.mdx).
 - **Changez de fournisseur LLM** : 20 fournisseurs supportés (Anthropic, OpenAI, Gemini, Groq, DeepSeek, xAI, Ollama, et plus). Surcharge du modèle par agent possible.
 - **Configurez des workflows** : Chaînez plusieurs agents ensemble. Utilisez `librefang workflow create` avec une définition de workflow TOML.
 - **Utilisez MCP** : Connectez-vous à des outils externes via le Model Context Protocol. Configurez dans `config.toml` sous `[[mcp_servers]]`.

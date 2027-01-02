@@ -753,6 +753,8 @@ pub async fn bulk_stop_agents(
         ("offset" = Option<usize>, Query, description = "Items to skip"),
         ("sort" = Option<String>, Query, description = "Sort field: name, created_at, last_active, state"),
         ("order" = Option<String>, Query, description = "Sort order: asc or desc"),
+        ("include_hands" = Option<bool>, Query, description = "Include Hand agents"),
+        ("owner" = Option<String>, Query, description = "Filter by owner"),
     ),
     responses(
         (status = 200, description = "Paginated list of agents")

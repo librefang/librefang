@@ -74,7 +74,14 @@ fn changed_files(from: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> 
     // since the branch forked, which would make the local plan disagree with
     // what CI actually runs.
     let output = Command::new("git")
-        .args(["diff", "--name-only", from, "HEAD"])
+        .args([
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--name-only",
+            from,
+            "HEAD",
+        ])
         .current_dir(repo_root())
         .output()?;
     if !output.status.success() {
@@ -105,7 +112,7 @@ struct LaneRegexes {
 /// `ci_lane_pattern_matches_the_workflow` fails the build when the two drift, because a local
 /// `cargo xtask check-changed` that routes differently from CI is worse than no local command at
 /// all — it reports a lane as skipped that CI is about to run, or the reverse.
-const CI_LANE_PATTERN: &str = r"^(\.github/workflows/|\.devcontainer/|scripts/check-no-empty-string-sentinels\.sh$|scripts/tests/check-no-empty-string-sentinels\.sh$|scripts/tests/test_release_tag_workflow_safety\.py$|scripts/tests/test_issue_labels_workflow\.py$|scripts/run-xtask\.sh$|scripts/tests/run-xtask\.sh$|scripts/workers/|scripts/tests/install-redirect-workers\.mjs$|scripts/check-error-shape\.sh$|scripts/tests/check-error-shape\.sh$|scripts/codegen-sdks\.py$|scripts/tests/test_codegen_sdks\.py$|scripts/tests/test_pr_status_labels_workflow\.py$|scripts/tests/test_pr_review_label_workflows\.py$|scripts/tests/test_workflow_report_hardening\.py$)";
+const CI_LANE_PATTERN: &str = r"^(\.github/workflows/|\.devcontainer/|scripts/check-no-empty-string-sentinels\.sh$|scripts/tests/check-no-empty-string-sentinels\.sh$|scripts/tests/test_release_tag_workflow_safety\.py$|scripts/tests/test_ci_routing\.py$|scripts/tests/test_issue_labels_workflow\.py$|scripts/run-xtask\.sh$|scripts/tests/run-xtask\.sh$|scripts/workers/|scripts/tests/install-redirect-workers\.mjs$|scripts/check-error-shape\.sh$|scripts/tests/check-error-shape\.sh$|scripts/codegen-sdks\.py$|scripts/tests/test_codegen_sdks\.py$|scripts/tests/test_pr_status_labels_workflow\.py$|scripts/tests/test_pr_review_label_workflows\.py$|scripts/tests/test_workflow_report_hardening\.py$)";
 
 fn lane_regexes() -> &'static LaneRegexes {
     // Same regexes as ci.yml's `Compute diff and route` step. Keep these
@@ -113,15 +120,17 @@ fn lane_regexes() -> &'static LaneRegexes {
     // command lie about CI behaviour.
     static REGEXES: OnceLock<LaneRegexes> = OnceLock::new();
     REGEXES.get_or_init(|| LaneRegexes {
-        rust: regex::Regex::new(r"^(crates/|Cargo\.(toml|lock)$|xtask/|openapi\.json$|sdk/)")
-            .expect("static regex"),
+        rust: regex::Regex::new(r"^(crates/|xtask/|openapi\.json$|sdk/)").expect("static regex"),
         docs: regex::Regex::new(r"^(docs/|.*\.md$)").expect("static regex"),
         ci: regex::Regex::new(CI_LANE_PATTERN).expect("static regex"),
         install: regex::Regex::new(
-            r"^web/public/install\.(sh|ps1)$|^scripts/tests/install_sh_test\.sh$",
+            r"^web/public/install\.(sh|ps1)$|^scripts/tests/(install_sh_test\.sh|install_ps1_test\.ps1)$",
         )
         .expect("static regex"),
-        workspace_cargo: regex::Regex::new(r"^Cargo\.(toml|lock)$").expect("static regex"),
+        workspace_cargo: regex::Regex::new(
+            r"^(Cargo\.(toml|lock)|\.cargo/config\.toml|\.config/nextest\.toml|rust-toolchain\.toml)$",
+        )
+        .expect("static regex"),
         xtask_src: regex::Regex::new(r"^xtask/").expect("static regex"),
     })
 }
@@ -129,12 +138,13 @@ fn lane_regexes() -> &'static LaneRegexes {
 fn detect_lanes(changed: &[String]) -> Lanes {
     let r = lane_regexes();
     let any = |re: &regex::Regex| changed.iter().any(|p| re.is_match(p));
+    let workspace_cargo = any(&r.workspace_cargo);
     Lanes {
-        rust: any(&r.rust),
+        rust: workspace_cargo || any(&r.rust),
         docs: any(&r.docs),
         ci: any(&r.ci),
         install: any(&r.install),
-        workspace_cargo: any(&r.workspace_cargo),
+        workspace_cargo,
         xtask_src: any(&r.xtask_src),
     }
 }
@@ -151,7 +161,7 @@ fn decide_full_run(lanes: &Lanes) -> Decision {
     } else if lanes.workspace_cargo {
         Decision {
             value: true,
-            reason: "workspace Cargo.toml/Cargo.lock changed",
+            reason: "workspace build or test configuration changed",
         }
     } else if lanes.xtask_src {
         Decision {
@@ -167,13 +177,12 @@ fn decide_full_run(lanes: &Lanes) -> Decision {
 }
 
 /// Mirrors the `full_test` decision: strictly narrower than `full_run`.
-/// Workspace dep / lints drift can ripple anywhere, so it's the only PR-time
-/// trigger for re-running the full nextest matrix.
+/// Workspace build and test settings can affect every crate.
 fn decide_full_test(lanes: &Lanes) -> Decision {
     if lanes.workspace_cargo {
         Decision {
             value: true,
-            reason: "workspace Cargo.toml/Cargo.lock changed",
+            reason: "workspace build or test configuration changed",
         }
     } else {
         Decision {
@@ -468,6 +477,7 @@ mod tests {
             "scripts/run-xtask.sh",
             "scripts/tests/run-xtask.sh",
             "scripts/tests/test_release_tag_workflow_safety.py",
+            "scripts/tests/test_ci_routing.py",
             "scripts/tests/test_issue_labels_workflow.py",
             "scripts/check-error-shape.sh",
             "scripts/tests/check-error-shape.sh",
@@ -508,9 +518,30 @@ mod tests {
 
     #[test]
     fn install_paths_flag_install_lane() {
-        let l = lanes_from(&["web/public/install.sh", "scripts/tests/install_sh_test.sh"]);
-        assert!(l.install);
-        assert!(!l.rust);
+        for path in [
+            "web/public/install.sh",
+            "web/public/install.ps1",
+            "scripts/tests/install_sh_test.sh",
+            "scripts/tests/install_ps1_test.ps1",
+        ] {
+            let l = lanes_from(&[path]);
+            assert!(l.install, "{path}");
+            assert!(!l.rust, "{path}");
+        }
+    }
+
+    #[test]
+    fn workspace_config_triggers_rust_build_and_tests() {
+        for path in [
+            ".cargo/config.toml",
+            ".config/nextest.toml",
+            "rust-toolchain.toml",
+        ] {
+            let l = lanes_from(&[path]);
+            assert!(l.rust, "{path}");
+            assert!(decide_full_run(&l).value, "{path}");
+            assert!(decide_full_test(&l).value, "{path}");
+        }
     }
 
     #[test]

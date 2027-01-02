@@ -37,6 +37,15 @@ pub fn router() -> axum::Router<Arc<AppState>> {
 // ---------------------------------------------------------------------------
 
 /// GET /api/registry/schema — Return the full registry schema for all content types.
+#[utoipa::path(
+    get,
+    path = "/api/registry/schema",
+    tag = "system",
+    summary = "List registry content schemas",
+    responses(
+        (status = 200, description = "List registry content schemas", body = crate::types::JsonObject),
+    )
+)]
 async fn registry_schema(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let home_dir = state.kernel.home_dir();
     match librefang_types::registry_schema::load_registry_schema(home_dir) {
@@ -55,6 +64,18 @@ async fn registry_schema(State(state): State<Arc<AppState>>) -> impl IntoRespons
 }
 
 /// GET /api/registry/schema/:content_type — Return schema for a specific content type.
+#[utoipa::path(
+    get,
+    path = "/api/registry/schema/{content_type}",
+    tag = "system",
+    summary = "Get a schema by registry content type",
+    params(
+        ("content_type" = String, Path, description = "Content type"),
+    ),
+    responses(
+        (status = 200, description = "Get a schema by registry content type", body = crate::types::JsonObject),
+    )
+)]
 async fn registry_schema_by_type(
     State(state): State<Arc<AppState>>,
     Path(content_type): Path<String>,
@@ -159,6 +180,20 @@ fn is_valid_registry_identifier(id: &str) -> bool {
 ///
 /// For provider files, the in-memory model catalog is refreshed after the write
 /// so new models / provider changes are available immediately without a restart.
+#[utoipa::path(
+    post,
+    path = "/api/registry/content/{content_type}",
+    tag = "system",
+    summary = "Create registry content with optional overwrite",
+    params(
+        ("content_type" = String, Path, description = "Content type"),
+        ("allow_overwrite" = Option<bool>, Query, description = "Allow replacement of existing content"),
+    ),
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 200, description = "Create registry content with optional overwrite", body = crate::types::JsonObject),
+    )
+)]
 async fn create_registry_content(
     State(state): State<Arc<AppState>>,
     api_user: Option<axum::Extension<AuthenticatedApiUser>>,
@@ -498,6 +533,19 @@ async fn create_registry_content(
 /// PUT /api/registry/content/:content_type — Update (overwrite) a registry content file.
 ///
 /// Same as POST but always allows overwriting existing files.
+#[utoipa::path(
+    put,
+    path = "/api/registry/content/{content_type}",
+    tag = "system",
+    summary = "Replace registry content",
+    params(
+        ("content_type" = String, Path, description = "Content type"),
+    ),
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 200, description = "Replace registry content", body = crate::types::JsonObject),
+    )
+)]
 async fn update_registry_content(
     state: State<Arc<AppState>>,
     api_user: Option<axum::Extension<AuthenticatedApiUser>>,

@@ -23,6 +23,11 @@ fn read_skill_catalog_registry(
     get,
     path = "/api/skills",
     tag = "skills",
+    params(
+        ("category" = Option<String>, Query, description = "Filter by skill category"),
+        ("offset" = Option<usize>, Query, description = "Items to skip"),
+        ("limit" = Option<usize>, Query, description = "Maximum page size"),
+    ),
     responses(
         (status = 200, description = "List installed skills", body = crate::types::JsonObject)
     )

@@ -82,7 +82,7 @@ pub struct PythonResult {
 /// Configuration for the Python runtime.
 #[derive(Debug, Clone)]
 pub struct PythonConfig {
-    /// Path to the Python interpreter (default: "python3" or "python").
+    /// Path to the Python interpreter (auto-detects python3, python, or py).
     pub interpreter: String,
     /// Maximum execution time in seconds.
     pub timeout_secs: u64,
@@ -123,25 +123,12 @@ pub fn validate_script_path(path: &str) -> Result<(), PythonError> {
 
 /// Find the Python interpreter on this system.
 pub fn find_python_interpreter() -> String {
-    // Try python3, then python, then the Windows Python Launcher (`py`).
-    // Kept aligned with `plugin_runtime::check_runtime_status` so the
-    // doctor's availability report matches what hooks actually resolve to.
-    for name in &["python3", "python", "py"] {
-        let mut probe = std::process::Command::new(name);
-        probe
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            probe.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        if probe.status().is_ok() {
-            return name.to_string();
-        }
-    }
-    "python3".to_string() // default, will fail with helpful message
+    use crate::plugin_runtime::{check_runtime_status, PluginRuntime};
+
+    // Reuse the doctor's bounded probe. A launcher can start but exit unsuccessfully.
+    check_runtime_status(PluginRuntime::Python)
+        .launcher
+        .unwrap_or_else(|| "python3".to_string())
 }
 
 /// Extract the script path from a module string like "python:path/to/script.py".
@@ -592,7 +579,10 @@ mod tests {
     #[test]
     fn test_python_config_default() {
         let config = PythonConfig::default();
-        assert!(config.interpreter == "python3" || config.interpreter == "python");
+        assert!(matches!(
+            config.interpreter.as_str(),
+            "python3" | "python" | "py"
+        ));
         assert_eq!(config.timeout_secs, 120);
         assert!(config.allowed_env_vars.is_empty());
     }

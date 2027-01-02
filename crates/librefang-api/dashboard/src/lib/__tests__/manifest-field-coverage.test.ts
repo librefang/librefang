@@ -244,7 +244,7 @@ function rustEnum(file: string, name: string): { variants: string[]; renameAll: 
   const source = readFileSync(
     join(__dirname, "..", "..", "..", "..", "..", "librefang-types", "src", file),
     "utf8",
-  );
+  ).replace(/\r\n/g, "\n");
   const m = new RegExp(
     `((?:\\s*#\\[[^\\n]*\\]\\n)*)\\s*pub enum ${name}\\b[^{]*\\{([^}]*)\\}`,
   ).exec(source);

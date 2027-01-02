@@ -1604,6 +1604,20 @@ pub async fn hand_instance_browser(
 ///
 /// This is the primary user-facing chat endpoint.  Internally it proxies to
 /// the underlying agent, but users never need to know the agent ID.
+#[utoipa::path(
+    post,
+    path = "/api/hands/instances/{id}/message",
+    tag = "hands",
+    summary = "Send a message to a hand instance",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    request_body = crate::types::MessageRequest,
+    responses(
+        (status = 200, description = "Send a message to a hand instance", body = crate::types::JsonObject),
+        (status = 403, description = "Insufficient permissions"),
+    )
+)]
 pub async fn hand_send_message(
     State(state): State<Arc<AppState>>,
     Path(id): Path<uuid::Uuid>,
@@ -1757,6 +1771,18 @@ fn hand_message_error(e: crate::error::KernelError) -> ApiErrorResponse {
 }
 
 /// GET /api/hands/instances/:id/session — Get hand conversation history.
+#[utoipa::path(
+    get,
+    path = "/api/hands/instances/{id}/session",
+    tag = "hands",
+    summary = "Read the session of a hand instance",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Read the session of a hand instance", body = crate::types::JsonObject),
+    )
+)]
 pub async fn hand_get_session(
     State(state): State<Arc<AppState>>,
     Path(id): Path<uuid::Uuid>,
@@ -1861,6 +1887,18 @@ pub async fn hand_get_session(
 ///
 /// Returns everything the dashboard needs in one call: hand metadata,
 /// activation state, agent runtime info, and model details.
+#[utoipa::path(
+    get,
+    path = "/api/hands/instances/{id}/status",
+    tag = "hands",
+    summary = "Read the status of a hand instance",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Read the status of a hand instance", body = crate::types::JsonObject),
+    )
+)]
 pub async fn hand_instance_status(
     State(state): State<Arc<AppState>>,
     Path(id): Path<uuid::Uuid>,

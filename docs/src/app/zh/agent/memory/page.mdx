@@ -6,20 +6,20 @@ LibreFang 的内存系统提供持久化存储、语义搜索和知识图谱功�
 
 ## 目录
 
-- [概述](#overview)
-- [架构](#architecture)
-- [配置](#configuration)
-- [会话管理](#session-management)
-- [记忆操作](#memory-operations)
-- [向量搜索](#vector-search)
-- [知识图谱](#knowledge-graph)
-- [会话压缩](#session-compaction)
-- [后台整固（梦境模式）](#background-consolidation-auto-dream)
-- [外部向量后端](#external-vector-backend)
-- [使用追踪](#usage-tracking)
-- [API 端点](#api-endpoints)
-- [最佳实践](#best-practices)
-- [故障排除](#troubleshooting)
+- [概述](#概述)
+- [架构](#架构)
+- [配置](#配置)
+- [会话管理](#会话管理)
+- [记忆操作](#记忆操作)
+- [向量搜索](#向量搜索)
+- [知识图谱](#知识图谱)
+- [会话压缩](#会话压缩)
+- [后台整固（梦境模式）](#后台整固梦境模式)
+- [外部向量后端](#外部向量后端)
+- [使用追踪](#使用追踪)
+- [API 端点](#api-2)
+- [最佳实践](#最佳实践)
+- [故障排除](#故障排除)
 
 ---
 
@@ -456,7 +456,7 @@ librefang cost export --format csv
 | `/api/memory/agents/{id}/relations` | GET | 查询该 agent 的知识图谱(实体 + 关系) |
 | `/api/memory/agents/{id}/relations` | POST | 给该 agent 的图谱存新关系 |
 
-Agent 也可以从循环里直接用 [`knowledge_add_entity` / `knowledge_add_relation` / `knowledge_query` 工具](/zh/agent/tools#knowledge-graph) 构建图谱。早期文档列的 `/api/memory/kg/*` 端点从未发布过 —— 调那些路径会 404。
+Agent 也可以从循环里直接用 [`knowledge_add_entity` / `knowledge_add_relation` / `knowledge_query` 工具](/zh/agent/tools#知识图谱) 构建图谱。早期文档列的 `/api/memory/kg/*` 端点从未发布过 —— 调那些路径会 404。
 
 ### 主动记忆（Proactive Memory）
 

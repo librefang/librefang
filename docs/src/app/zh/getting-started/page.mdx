@@ -6,13 +6,13 @@
 
 ## 目录
 
-- [安装](#installation)
-- [配置](#configuration)
-- [生成第一个 Agent](#spawn-your-first-agent)
-- [与 Agent 对话](#chat-with-an-agent)
-- [启动守护进程](#start-the-daemon)
-- [使用 WebChat 界面](#using-the-webchat-ui)
-- [下一步](#next-steps)
+- [安装](#安装)
+- [配置](#配置)
+- [生成第一个 Agent](#agent)
+- [与 Agent 对话](#agent-3)
+- [启动守护进程](#启动守护进程)
+- [使用 WebChat 界面](#web-chat)
+- [下一步](#下一步)
 
 ---
 
@@ -426,7 +426,7 @@ librefang init
 └── bin/                       # CLI 二进制（若通过脚本安装）
 ```
 
-完整说明见 [架构 - 用户数据目录](/zh/architecture#user-data-directory)。
+完整说明见 [架构 - 用户数据目录](/zh/architecture#用户数据目录)。
 
 ### 配置 API Key
 
@@ -663,7 +663,7 @@ http://127.0.0.1:4545/
 - **搭建工作流**：串联多个 Agent。使用 `librefang workflow create` 加 TOML 工作流定义。
 - **使用 MCP**：通过 Model Context Protocol 连接外部工具。在 `config.toml` 的 `[[mcp_servers]]` 中配置。
 - **从 OpenFang 迁移**：运行 `librefang migrate --from openfang`，会把 `~/.openfang` 复制到 `~/.librefang` 并自动改写内容。
-- **从 OpenClaw 迁移**：运行 `librefang migrate --from openclaw`。见 [MIGRATION.md](../MIGRATION.md)。
+- **从 OpenClaw 迁移**：运行 `librefang migrate --from openclaw`。见 [MIGRATION.md](/zh/integrations/migration)。
 - **桌面应用**：运行 `cargo tauri dev` 体验带系统托盘的原生桌面版。
 - **运行诊断**：`librefang doctor` 检查整个环境。
 

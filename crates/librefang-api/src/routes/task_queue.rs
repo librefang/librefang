@@ -84,6 +84,15 @@ pub async fn queue_status(State(state): State<Arc<AppState>>) -> impl IntoRespon
 }
 
 /// GET /api/tasks/status — Summary counts of tasks by status.
+#[utoipa::path(
+    get,
+    path = "/api/tasks/status",
+    tag = "tasks",
+    summary = "Get task queue status",
+    responses(
+        (status = 200, description = "Get task queue status", body = crate::types::JsonObject),
+    )
+)]
 pub async fn task_queue_status(
     State(state): State<Arc<AppState>>,
     _lang: Option<axum::Extension<RequestLanguage>>,
@@ -136,6 +145,20 @@ pub async fn task_queue_status(
 /// GET /api/tasks/list — List tasks, optionally filtered by ?status=pending|in_progress|completed|failed and windowed by ?limit= / ?offset=.
 ///
 /// `total` is the number of rows matching the filter, not the length of the page, so a client that passes `?limit=` can tell how many more there are.
+#[utoipa::path(
+    get,
+    path = "/api/tasks/list",
+    tag = "tasks",
+    summary = "List tasks filtered by status",
+    params(
+        ("status" = Option<String>, Query, description = "Task status"),
+        ("limit" = Option<usize>, Query, description = "Maximum results to return"),
+        ("offset" = Option<usize>, Query, description = "Number of results to skip"),
+    ),
+    responses(
+        (status = 200, description = "List tasks filtered by status", body = crate::types::JsonObject),
+    )
+)]
 pub async fn task_queue_list(
     State(state): State<Arc<AppState>>,
     _lang: Option<axum::Extension<RequestLanguage>>,
@@ -161,6 +184,18 @@ pub async fn task_queue_list(
 }
 
 /// DELETE /api/tasks/{id} — Remove a task from the queue.
+#[utoipa::path(
+    delete,
+    path = "/api/tasks/{id}",
+    tag = "tasks",
+    summary = "Delete a queued task",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 204, description = "Delete a queued task"),
+    )
+)]
 pub async fn task_queue_delete(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -182,6 +217,18 @@ pub async fn task_queue_delete(
 /// POST /api/tasks/{id}/retry — Re-queue a completed or failed task back to pending.
 ///
 /// In-progress tasks cannot be retried to prevent duplicate execution.
+#[utoipa::path(
+    post,
+    path = "/api/tasks/{id}/retry",
+    tag = "tasks",
+    summary = "Retry a task",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Retry a task", body = crate::types::JsonObject),
+    )
+)]
 pub async fn task_queue_retry(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -247,6 +294,21 @@ fn resolve_task_creator(
 ///
 /// Every filter and the window go into the SQL statement. They used to be applied to the fully materialised list — `?assigned_to=` by `retain`, `?limit=` by `truncate` — so asking for ten tasks assigned to one agent still built one `serde_json::Value` for every row in the table first, and `task_queue` only ever loses terminal rows (#8219).
 /// `total` keeps its meaning: rows matching the filters before the window, not the page length.
+#[utoipa::path(
+    get,
+    path = "/api/tasks",
+    tag = "tasks",
+    summary = "List tasks filtered by status or assignee",
+    params(
+        ("status" = Option<String>, Query, description = "Task status"),
+        ("assigned_to" = Option<String>, Query, description = "Assigned agent"),
+        ("limit" = Option<usize>, Query, description = "Maximum results to return"),
+        ("offset" = Option<usize>, Query, description = "Number of results to skip"),
+    ),
+    responses(
+        (status = 200, description = "List tasks filtered by status or assignee", body = crate::types::JsonObject),
+    )
+)]
 pub async fn task_queue_list_root(
     State(state): State<Arc<AppState>>,
     _lang: Option<axum::Extension<RequestLanguage>>,
@@ -404,6 +466,18 @@ pub async fn task_queue_post_root(
 }
 
 /// GET /api/tasks/{id} — Get a single task by ID including its result.
+#[utoipa::path(
+    get,
+    path = "/api/tasks/{id}",
+    tag = "tasks",
+    summary = "Get a queued task",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Get a queued task", body = crate::types::JsonObject),
+    )
+)]
 pub async fn task_queue_get(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -428,6 +502,20 @@ pub async fn task_queue_get(
 /// - `cancelled`: cancels a pending/in_progress task
 ///
 /// A transition the task's current state does not allow (for example `pending` on a completed task, or `cancelled` on an already-cancelled one) answers 409 Conflict; 404 is reserved for an id that does not exist.
+#[utoipa::path(
+    patch,
+    path = "/api/tasks/{id}",
+    tag = "tasks",
+    summary = "Update task status",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 200, description = "Update task status", body = crate::types::JsonObject),
+        (status = 400, description = "Invalid request"),
+    )
+)]
 pub async fn task_queue_patch(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
