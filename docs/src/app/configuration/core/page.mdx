@@ -26,11 +26,11 @@ These fields sit at the root of `config.toml` (not inside any `[section]`).
 | `stable_prefix_mode` | bool | `false` | When enabled, avoids volatile system-prompt additions (recalled memory, canonical context) that change every turn, improving provider-side prompt cache hit rates. |
 | `max_cron_jobs` | usize | `500` | Global maximum number of cron jobs across all agents. |
 | `workspaces_dir` | path or null | `null` | Root directory for agent workspaces. Defaults to `~/.librefang/workspaces`. Contains agent working directories and the `hands/` subdirectory for user custom hands. |
-| `include` | list of strings | `[]` | Config file includes (relative paths). See [Config Include Mechanism](#config-include-mechanism). |
+| `include` | list of strings | `[]` | Config file includes (relative paths). See [Config Include Mechanism](/configuration#config-include-mechanism). |
 | `provider_urls` | map of string→string | `{}` | Provider base URL overrides. Maps provider ID to custom base URL (e.g., `ollama = "http://192.168.1.100:11434/v1"`). Useful for self-hosted or proxied endpoints. |
 | `provider_api_keys` | map of string→string | `{}` | Provider API key env var overrides. Maps provider ID to the name of an environment variable holding the key (e.g., `nvidia = "NVIDIA_API_KEY"`). When not set for a provider, the convention `{PROVIDER_UPPER}_API_KEY` is used. |
 | `provider_regions` | map of string→string | `{}` | Provider region selection. Maps provider ID to a region name defined in the provider's registry TOML (e.g., `qwen = "intl"`). Overrides the provider's base URL and optionally its API key env var. Applied before `provider_urls` (lower priority). |
-| `max_history_messages` | usize or null | `null` | Operator override for the per-agent message-history trim cap. `null` = use the compiled-in default (`40`). See [`max_history_messages`](#max_history_messages) below. |
+| `max_history_messages` | usize or null | `null` | Operator override for the per-agent message-history trim cap. `null` = use the compiled-in default (`40`). See [`max_history_messages`](#max-history-messages) below. |
 
 **`mode` values:**
 
@@ -893,7 +893,7 @@ api_version = "2024-02-01"
 | `api_version` | string \| null | env `AZURE_OPENAI_API_VERSION` or `"2024-02-01"` | Azure REST API version. |
 | `deployment` | string \| null | env `AZURE_OPENAI_DEPLOYMENT`, then `default_model.model` | Azure deployment name. If unset, the `default_model.model` value is used. |
 
-Auth is `AZURE_OPENAI_API_KEY` (header: `api-key`, not `Authorization: Bearer`). See the [Azure OpenAI provider entry](/configuration/providers/platforms#azure-openai) for full setup.
+Auth is `AZURE_OPENAI_API_KEY` (header: `api-key`, not `Authorization: Bearer`). See the [Azure OpenAI provider entry](/configuration/providers/platforms#azure-open-ai) for full setup.
 
 ---
 

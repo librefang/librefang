@@ -5,28 +5,38 @@ package main
 import (
 	"fmt"
 	"log"
+	"os"
 
 	"github.com/librefang/librefang/sdk/go"
 )
 
+func count(response interface{}, key string) int {
+	items, ok := librefang.ToMap(response)[key].([]interface{})
+	if !ok {
+		log.Fatalf("expected array %q in response", key)
+	}
+	return len(items)
+}
+
 func main() {
-	client := librefang.New("http://localhost:4545")
-
-	if skills, err := client.Skills.ListSkills(); err != nil {
-		log.Printf("ListSkills failed: %v", err)
-	} else {
-		fmt.Printf("Skills: %d\n", len(librefang.ToSlice(skills)))
+	url := os.Getenv("LIBREFANG_URL")
+	if url == "" {
+		url = "http://localhost:4545"
 	}
-
-	if models, err := client.Models.ListAllModels(); err != nil {
-		log.Printf("ListAllModels failed: %v", err)
-	} else {
-		fmt.Printf("Models: %d\n", len(librefang.ToSlice(models)))
+	client := librefang.New(url)
+	skills, err := client.Skills.ListSkills()
+	if err != nil {
+		log.Fatal(err)
 	}
-
-	if providers, err := client.Models.ListProviders(); err != nil {
-		log.Printf("ListProviders failed: %v", err)
-	} else {
-		fmt.Printf("Providers: %d\n", len(librefang.ToSlice(providers)))
+	fmt.Printf("Skills: %d\n", count(skills, "items"))
+	models, err := client.Models.ListAllModels()
+	if err != nil {
+		log.Fatal(err)
 	}
+	fmt.Printf("Models: %d\n", count(models, "models"))
+	providers, err := client.Models.ListProviders()
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("Providers: %d\n", count(providers, "providers"))
 }

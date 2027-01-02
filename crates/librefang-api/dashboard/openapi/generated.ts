@@ -116,10 +116,37 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /api/a2a/agents/{id} — Get a specific external A2A agent by index, URL, or name. */
+        /** GET /api/a2a/agents/{id} — Get a specific external A2A agent by URL or name. */
         get: operations["a2a_get_external_agent"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/a2a/agents/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/a2a/agents/{id}/approve — Approve a pending external A2A agent.
+         * @description Promotes the agent from the pending list into the kernel's trusted external-agent
+         *     list, allowing it to receive tasks via `/api/a2a/send`. The `{id}` path segment
+         *     should be the URL-encoded discovery URL of the agent returned by
+         *     `POST /api/a2a/discover`.
+         *
+         *     This endpoint exists to enforce operator oversight of newly discovered agents
+         *     (Bug #3786). Discovered agents are placed in a pending state and cannot be used
+         *     until an operator explicitly calls this endpoint.
+         */
+        post: operations["a2a_approve_external"];
         delete?: never;
         options?: never;
         head?: never;
@@ -317,6 +344,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/spawn-ephemeral": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /api/agents/spawn-ephemeral — run one ephemeral worker turn and return its result. */
+        post: operations["spawn_ephemeral_agent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/prompts/experiments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List prompt experiments for an agent */
+        get: operations["list_experiments"];
+        put?: never;
+        /** Create a prompt experiment for an agent */
+        post: operations["create_experiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/prompts/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List prompt versions for an agent */
+        get: operations["list_prompt_versions"];
+        put?: never;
+        /** Save a prompt version for an agent */
+        post: operations["create_prompt_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/{id}": {
         parameters: {
             query?: never;
@@ -350,6 +430,57 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["patch_agent"];
+        trace?: never;
+    };
+    "/api/agents/{id}/avatar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/agents/{id}/avatar — the stored image.
+         * @description Authenticated like every other `/api/` route, which is the point: the alternative placement under `~/.librefang/dashboard/` would have been an unauthenticated GET.
+         *     Scoped to the caller as well: `user_role_allows_request` admits every GET for any role, so the role gate above this handler is not an access check, and [`can_access_agent`](crate::routes::can_access_agent) is the one the sibling agent-scoped reads use.
+         *     A non-owner therefore gets the same agent-not-found 404 a nonexistent id gets, which is also what keeps the route from being an id oracle.
+         */
+        get: operations["serve_agent_avatar"];
+        put?: never;
+        /** POST /api/agents/{id}/avatar — store an image as this agent's avatar. */
+        post: operations["upload_agent_avatar"];
+        /** DELETE /api/agents/{id}/avatar — remove the image and the reference to it. */
+        delete: operations["delete_agent_avatar"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{id}/channels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/agents/{id}/channels — Get an agent's channel allowlist info. */
+        get: operations["get_agent_channels"];
+        /**
+         * PUT /api/agents/{id}/channels — Update an agent's channel allowlist.
+         * @description Body shape mirrors the sibling `mcp_servers` route rather than the bare array the OpenAPI
+         *     annotation used to advertise (#7742).
+         *     The old handler read `body["channels"]` out of an untyped `Value` and fell back to `Vec::new()`
+         *     for anything it did not recognise, so the documented bare-array body — and any typo in the key —
+         *     silently cleared the allowlist and reopened the agent to every channel.
+         *     Widening an allowlist is not a defensible interpretation of a malformed request, so a body that
+         *     does not deserialize is now a 400.
+         */
+        put: operations["set_agent_channels"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/agents/{id}/clone": {
@@ -395,6 +526,30 @@ export interface paths {
         };
         /** GET /api/agents/:id/deliveries — List recent delivery receipts for an agent. */
         get: operations["get_agent_deliveries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{id}/ephemeral-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/agents/{id}/ephemeral-runs — what this agent delegated to ephemeral workers, and what each one cost (refs #7752).
+         * @description An ephemeral worker (`agent_spawn` with `ephemeral: true`) runs one turn under its parent's identity and then vanishes — no registry entry, no persisted session, and a mission workspace deleted on the way out.
+         *     Its spend reached the parent's ledger through `usage_events.billed_agent_id`, but the *work* behind the spend had no record, so an operator watching an agent misbehave through workers had nothing to inspect.
+         *     This endpoint is that record.
+         *
+         *     The rollup covers the same retained rows as `runs`, not all time: the store keeps a bounded number of runs per parent so a path designed to be called cheaply and often cannot grow the table without limit.
+         */
+        get: operations["list_agent_ephemeral_runs"];
         put?: never;
         post?: never;
         delete?: never;
@@ -516,7 +671,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** PATCH /api/agents/{id}/identity — Update an agent's visual identity. */
+        /** PATCH /api/agents/{id}/identity — Update an agent's appearance and personality. */
         patch: operations["update_agent_identity"];
         trace?: never;
     };
@@ -566,6 +721,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/{id}/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/agents/{id}/manifest — Get the agent's full manifest as raw TOML.
+         * @description Powers the dashboard's full manifest editor (#7742): the Configure
+         *     drawer's quick-edit widgets only cover a handful of fields, so this
+         *     endpoint hands back every field `AgentManifest` carries for
+         *     `AgentManifestForm` to parse and pre-fill, with `PATCH /api/agents/{id}`
+         *     (`manifest_toml`) as the matching write path. Renders the live
+         *     in-memory manifest the same way `persist_manifest_to_disk` writes
+         *     `agent.toml`, rather than re-reading the on-disk file, so the response
+         *     always reflects the latest state even if a prior partial PATCH hasn't
+         *     flushed to disk yet.
+         */
+        get: operations["get_agent_manifest_toml"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{id}/manifest-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/agents/{id}/manifest-history — how this agent's config changed over time.
+         * @description Returns an array of manifest snapshots, newest first.
+         *     Each entry carries the full TOML so the dashboard can render a diff between consecutive versions and offer a one-click restore.
+         */
+        get: operations["list_agent_manifest_history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{id}/manifest-history/{version_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/agents/{id}/manifest-history/{version_id}/restore — roll an agent's manifest back to a stored snapshot.
+         * @description Mirrors `restore_template_version`: the stored TOML is parsed and applied through `restore_manifest_snapshot`, which re-runs the module-path security check, preserves the runtime-only fields (name, tags, workspace, resolved `exec_policy`, current `enabled`) and persists the result — the restore itself is recorded in the history as a fresh `restore` snapshot.
+         *     Unlike a plain `update_manifest`, the restore also reconciles the runtime side effects a changed snapshot implies: the background loop is stopped and restarted on a schedule change, named workspaces are created on a workspaces change, and the canonical session is dropped on a model or endpoint change.
+         */
+        post: operations["restore_agent_manifest_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/{id}/mcp_servers": {
         parameters: {
             query?: never;
@@ -575,7 +800,6 @@ export interface paths {
         };
         /** GET /api/agents/{id}/mcp_servers — Get an agent's MCP server assignment info. */
         get: operations["get_agent_mcp_servers"];
-        /** PUT /api/agents/{id}/mcp_servers — Update an agent's MCP server allowlist. */
         put: operations["set_agent_mcp_servers"];
         post?: never;
         delete?: never;
@@ -720,6 +944,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/{id}/model_routing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/agents/{id}/model_routing — Read an agent's model routing settings. */
+        get: operations["get_agent_model_routing"];
+        /**
+         * PUT /api/agents/{id}/model_routing — Update an agent's model routing settings.
+         * @description `mode` is `"fixed"` or `"flexible"`. In `"fixed"` mode no override is
+         *     stored: the remaining fields describe constraints on a routing decision
+         *     that will not happen, and persisting them would let a later flip back to
+         *     `"flexible"` silently resurrect stale constraints the operator has
+         *     forgotten about.
+         *
+         *     `cost_budget` accepts `"cheap"`, `"medium"`, `"expensive"`, or `null` for
+         *     no cap; any other string is rejected rather than silently treated as "no
+         *     cap", because a typo that removed a spending cap would be invisible.
+         */
+        put: operations["set_agent_model_routing"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/{id}/push": {
         parameters: {
             query?: never;
@@ -738,6 +991,74 @@ export interface paths {
          */
         post: operations["push_message"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{id}/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect the turn queue for an agent session */
+        get: operations["get_agent_queue"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{id}/queue/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pause an agent session queue */
+        post: operations["pause_agent_queue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{id}/queue/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume an agent session queue */
+        post: operations["resume_agent_queue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{id}/queue/{admission_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Discard a queued turn by admission ID */
+        delete: operations["discard_agent_turn"];
         options?: never;
         head?: never;
         patch?: never;
@@ -803,6 +1124,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/{id}/save-as-agent-type": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/agents/{id}/save-as-agent-type — snapshot a live agent's manifest
+         *     into a reusable agent-type template file.
+         * @description Not gated by [`super::guard_provisioned_agent`]: that guard refuses writes
+         *     that would change the *definition* of a provisioned agent, and this
+         *     handler never touches the source agent's own manifest — it only reads it
+         *     and writes a new, separate `agent-types/<name>.toml`. The closest sibling,
+         *     [`super::clone_agent`], follows the same "read source, write something
+         *     new" shape and carries no such guard either.
+         *
+         *     Not exposed to the `User` role: `save-as-agent-type` is absent from the
+         *     `User`-tier POST allowlist in `middleware::user_role_allows_request`, so
+         *     only Admin+ callers reach this handler at all — unlike `/clone`, which
+         *     deliberately carves out `User` access and therefore needs its own
+         *     `can_access_agent` ownership check to stop a non-owner from cloning an
+         *     arbitrary agent by id. An Admin+ caller already has access to every
+         *     agent's manifest through other routes, so no equivalent check is needed
+         *     here; widening this endpoint to `User` later would need that check added
+         *     alongside it.
+         */
+        post: operations["save_agent_as_agent_type"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/{id}/session": {
         parameters: {
             query?: never;
@@ -831,6 +1188,23 @@ export interface paths {
         put?: never;
         /** POST /api/agents/{id}/session/compact — Trigger LLM session compaction. */
         post: operations["compact_session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{id}/session/context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/agents/{id}/session/context — context-window usage indicator. */
+        get: operations["get_agent_session_context"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -972,7 +1346,7 @@ export interface paths {
         };
         /**
          * GET /api/agents/{id}/sessions/{session_id}/stream — attach to a session's
-         *     in-flight stream events (SSE).
+         *     in-flight stream events (SSE or WebSocket).
          * @description Any client can subscribe to the events emitted by an active turn on this
          *     session: the originating client (CLI, Tauri desktop, web) plus any number
          *     of additional clients. Late attachers begin receiving events from the
@@ -1191,6 +1565,186 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/approvals/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["audit_log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/approvals/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["batch_resolve"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/approvals/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/approvals/count — Lightweight pending count for notification badges. */
+        get: operations["approval_count"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/approvals/session/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/approvals/session/{session_id} — List pending approvals for a session.
+         * @description Mirrors `has_blocking_approval(session_key)` from Hermes-Agent: returns all
+         *     pending `ApprovalRequest`s whose `session_id` field matches the path param.
+         */
+        get: operations["list_approvals_for_session"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/approvals/session/{session_id}/approve_all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/approvals/session/{session_id}/approve_all — Approve all pending
+         *     approvals for the given session on a best-effort per-item basis.
+         */
+        post: operations["approve_all_for_session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/approvals/session/{session_id}/reject_all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/approvals/session/{session_id}/reject_all — Reject all pending
+         *     approvals for the given session on a best-effort per-item basis.
+         * @description Mirrors Hermes-Agent's `resolve_gateway_approval(session_key, "deny",
+         *     resolve_all=True)`.
+         */
+        post: operations["reject_all_for_session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/approvals/totp/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm enrollment using a TOTP code */
+        post: operations["totp_confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/approvals/totp/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke TOTP enrollment with a TOTP or recovery code */
+        post: operations["totp_revoke"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/approvals/totp/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Begin TOTP enrollment or reset an existing enrollment */
+        post: operations["totp_setup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/approvals/totp/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read TOTP enrollment status */
+        get: operations["totp_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals/{id}": {
         parameters: {
             query?: never;
@@ -1218,6 +1772,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["approve_request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/approvals/{id}/modify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["modify_request"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1340,6 +1910,9 @@ export interface paths {
          * @description Verifies the current password, then updates whichever credentials are
          *     provided in the request body. At least one of `new_password` or
          *     `new_username` must be non-empty. All existing sessions are invalidated on success.
+         *
+         *     Refused with `423 Locked` in managed mode (#6695): the new username and password hash are persisted as top-level `dashboard_user` / `dashboard_pass_hash` keys in `config.toml`, so a deployment that owns the file owns the dashboard credential too.
+         *     In such a deployment the credential is rotated by changing the manifest and rolling, which is also the only way the change survives the next rollout.
          */
         post: operations["change_password"];
         delete?: never;
@@ -1462,6 +2035,125 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/passkey/authentication-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begin a passkey login. Public — no session exists yet. Returns the
+         *     `PublicKeyCredentialRequestOptions` for `navigator.credentials.get()`.
+         */
+        post: operations["authentication_options"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/passkey/authentication-verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish a passkey login: verify the assertion, persist the updated
+         *     sign-count, and mint a dashboard session identical to `dashboard_login`.
+         */
+        post: operations["authentication_verify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/passkey/credentials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the authenticated account's registered passkeys (metadata only — the
+         *     credential blob is never exposed).
+         */
+        get: operations["list_credentials"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/passkey/credentials/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke (delete) a registered passkey by its base64url credential id.
+         *     Scoped to the authenticated principal — one account can never delete
+         *     another's credential.
+         */
+        delete: operations["revoke_credential"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/passkey/registration-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begin adding a passkey to the authenticated account. Returns a
+         *     `ceremony_id` plus the `PublicKeyCredentialCreationOptions` for
+         *     `navigator.credentials.create()`.
+         */
+        post: operations["registration_options"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/passkey/registration-verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finish adding a passkey: verify the attestation and persist the credential. */
+        post: operations["registration_verify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/providers": {
         parameters: {
             query?: never;
@@ -1469,7 +2161,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /api/auth/providers — List available authentication providers. */
+        /**
+         * GET /api/auth/providers — List available authentication providers.
+         * @description Gated by `require_auth_for_reads` at the middleware layer (it lives in
+         *     `PUBLIC_ROUTES_DASHBOARD_READS`): in strict mode an unauthenticated caller
+         *     gets 401 before reaching this handler. In open mode the route is reachable
+         *     without a token.
+         *
+         *     The response is intentionally names-only (`id` + `display_name`) for **every**
+         *     caller — the minimum the login UI needs to render its provider buttons. The
+         *     per-provider OAuth `scopes` (and any other configuration detail) are never
+         *     returned here, so the IdP scope configuration cannot be enumerated through
+         *     this endpoint regardless of the caller's privilege. (An earlier revision
+         *     keyed `scopes` exposure on the `AuthenticatedApiUser` extension, but the
+         *     static `api_key` — the highest-privilege credential — is identity-less and
+         *     never carries that extension, so the gate both under-disclosed to the admin
+         *     key and inverted the privilege ordering. Scopes aren't security-sensitive,
+         *     but they also aren't needed here; admins read full provider config from the
+         *     auth-gated `/api/config` surface instead.)
+         */
         get: operations["auth_providers"];
         put?: never;
         post?: never;
@@ -1490,10 +2200,15 @@ export interface paths {
         put?: never;
         /**
          * POST /api/auth/refresh — Exchange a refresh token for a new access token.
-         * @description When the access token expires, clients can call this endpoint with the
-         *     refresh token received during login instead of forcing a full re-authorization.
-         *     If the request body omits `refresh_token`, the server looks up the token store
-         *     for a previously stored refresh token (from the OAuth callback).
+         * @description When the access token expires, clients call this instead of forcing a full re-authorization, presenting either:
+         *
+         *     * `refresh_token` — the one `/api/auth/callback` returned to it, which is the preferred path, or
+         *     * `access_token` — also returned by that callback, identifying the stored session whose server-side refresh token should be used, for a client that kept only this half.
+         *
+         *     There is no third path.
+         *     A blank string in either field counts as absent, so it reaches neither the store nor the provider.
+         *     The endpoint used to fall back to scanning the token store for any entry matching a `provider` hint, or for literally any entry with a refresh token, and it is reachable by any Admin — so a caller could refresh a *different* local user's upstream session and be handed their credentials, with every scope that token carried.
+         *     Both fallbacks are gone (#6629); a request that proves nothing gets a 400.
          */
         post: operations["auth_refresh"];
         delete?: never;
@@ -1515,6 +2230,109 @@ export interface paths {
          *     returns the decoded claims. Otherwise falls back to provider userinfo endpoint.
          */
         get: operations["auth_userinfo"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/authz/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/authz/check — admin-only **user-policy-only** decision query.
+         * @description Answers "would user X's per-user RBAC policy permit tool Y on channel
+         *     Z?" by calling [`AuthManager::resolve_decision_for_user`], which walks
+         *     Layer A (the user's own `tool_policy` / `tool_categories` /
+         *     `channel_tool_rules`) and Layer B (role-escalation: would an admin
+         *     have allowed it?).
+         *
+         *     **Scope is intentionally narrow — this is NOT the full runtime gate
+         *     decision.** The production tool-gate path additionally intersects with:
+         *     - per-agent [`ToolPolicy::check_tool`] (allow/blocklist from
+         *       `agent.toml` — varies per agent),
+         *     - global `ApprovalPolicy.channel_rules` (e.g. `shell_*` always
+         *       requires approval regardless of user policy),
+         *     - the existing per-call approval / capability gates.
+         *
+         *     Those layers depend on which agent is invoking the tool and the
+         *     runtime context, neither of which this query carries. So an `Allow`
+         *     here can still surface as `NeedsApproval` or `Deny` at runtime if a
+         *     per-agent ToolPolicy or channel rule says so. The response always
+         *     carries `scope: "user_policy_only"` to make this contract explicit
+         *     to operators debugging gate mismatches; widening to the full gate
+         *     path is a future RFC (would require an `agent_id` query param —
+         *     breaking API change).
+         *
+         *     Returns 404 when the user can't be matched, so external callers can
+         *     distinguish "not registered" from "registered but denied". The
+         *     runtime gate path treats unknown senders as guests; the diagnostic
+         *     surface here surfaces the configuration gap explicitly.
+         */
+        get: operations["check"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/authz/effective/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/authz/effective/{user_id} — admin-only effective-permissions snapshot.
+         * @description `user_id` accepts either a UUID (the canonical `UserId` form) or the
+         *     raw configured name (re-derived via `UserId::from_name`) so operators
+         *     can paste a name from `config.toml` directly into the URL — same
+         *     semantics as `/api/budget/users/{user_id}`.
+         *
+         *     Returns 404 when no user matches; we intentionally do NOT synthesize
+         *     "guest defaults" because the simulator's value is showing the operator
+         *     what they configured, not inventing inputs.
+         */
+        get: operations["effective_permissions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/authz/whoami": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/authz/whoami — the calling credential's own resolved identity (#7746).
+         * @description # Why it is not `require_admin`
+         *
+         *     The two sibling endpoints in this module report on *another* user and are gated at `Admin`.
+         *     This one reports on the caller and nothing else, so it discloses to a `Viewer` only what that `Viewer` already presented, and gating it at `Admin` would withhold it from exactly the person most likely to need it — the SSO user whose claims mapped to less than they expected.
+         *     An unauthenticated caller never reaches the handler at all: `/api/authz/*` is on no public allowlist, so `middleware::auth` has already answered 401.
+         *
+         *     # Why the IdP-derived membership is recomputed here
+         *
+         *     It is not stored anywhere to read.
+         *     `IdpGroupMembership` is put into request extensions by the OIDC middleware from the token this request carried, and dies with the request; `KernelConfig::effective_groups_for` unions it with the declared `[[groups]]` at the moment of the call.
+         *     That is what makes a revocation in the identity provider visible here as soon as the caller's token stops carrying the claim, with no local cleanup step.
+         */
+        get: operations["whoami"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1600,6 +2418,12 @@ export interface paths {
          * POST /api/backup — Create a backup archive of kernel state.
          * @description Returns the backup metadata including the filename. The archive is stored
          *     in `<home_dir>/backups/` with a timestamped filename.
+         *
+         *     The actual zip-build work (`walkdir` + `std::fs::read`/`write` over the
+         *     whole `~/.librefang/` tree) is dispatched onto
+         *     `tokio::task::spawn_blocking` — running it directly on the axum/tokio
+         *     worker would stall every other request scheduled on that worker for
+         *     the duration of the walk (seconds, on a multi-GB home).
          */
         post: operations["create_backup"];
         delete?: never;
@@ -1756,6 +2580,79 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budget/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/budget/providers — Per-provider spend snapshot.
+         * @description Returns one row per provider that is either configured at
+         *     `[budget.providers.<id>]` OR has emitted at least one usage event
+         *     in the current month. Rows are ordered ascending by `provider` so
+         *     the response is deterministic across processes (#3298 — same
+         *     rationale as `ExhaustionSnapshotRow`).
+         *
+         *     Each row carries:
+         *       - The four configured caps (`cap_hourly_usd`, `cap_daily_usd`,
+         *         `cap_monthly_usd`, `cap_tokens_per_hour`) — `0` / `0.0` means
+         *         "unlimited", matching the on-disk `ProviderBudget` contract.
+         *       - The four current rollups (`spend_hourly_usd`, `spend_daily_usd`,
+         *         `spend_monthly_usd`, `tokens_this_hour`) aggregated from
+         *         `usage_events`.
+         *       - `is_exhausted` + `exhaustion_reason` + `exhaustion_remaining_ms`
+         *         from the live `ProviderExhaustionStore` so the operator can see
+         *         which slots the fallback chain is currently skipping.
+         *       - `unconfigured: bool` — `true` when the row only exists because
+         *         of an observed `usage_events.provider` but no
+         *         `[budget.providers.<id>]` entry. Lets the dashboard surface
+         *         a "Set a cap" CTA for the unattended provider.
+         *
+         *     Read-only — no audit row. The PUT companion at
+         *     `/api/budget/providers/{provider_id}` records its own ConfigChange
+         *     audit entry on every mutation.
+         */
+        get: operations["provider_budget_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/budget/providers/{provider_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * PUT /api/budget/providers/{provider_id} — Upsert per-provider caps.
+         * @description Mutates `[budget.providers.<provider_id>]` on disk via the same
+         *     `persist_budget` pipeline the global `PUT /api/budget` uses, then
+         *     triggers the kernel reload so the new caps reach
+         *     `MeteringEngine::check_provider_budget` without a daemon restart.
+         *
+         *     Body shape: `{ "max_cost_per_hour_usd": 1.0, "max_cost_per_day_usd": 10.0,
+         *                    "max_cost_per_month_usd": 100.0, "max_tokens_per_hour": 1000000 }`
+         *     Missing or `null` fields keep their prior value (partial PUT). Field
+         *     validation mirrors `update_budget`: NaN, infinity, and negative
+         *     numbers are 400'd at the boundary so a bad input never gets burned
+         *     into `config.toml`.
+         */
+        put: operations["update_provider_budget"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/budget/users": {
         parameters: {
             query?: never;
@@ -1796,9 +2693,40 @@ export interface paths {
          *     can paste a name from `config.toml` directly into the URL.
          */
         get: operations["user_budget_detail"];
-        put?: never;
+        /**
+         * PUT /api/budget/users/{user_id} — admin-only per-user budget upsert.
+         * @description `user_id` accepts the same forms as the GET sibling (UUID or configured
+         *     name). The request body mirrors `UserBudgetConfig` and is a **full
+         *     replacement** of the user's budget — all four keys are required, any
+         *     missing key returns 400. Set a window to `0.0` to mean "unlimited on
+         *     that window" (same semantics as the kernel-side metering check); this
+         *     is **not** the same as omitting the key.
+         *
+         *     ```json
+         *     { "max_hourly_usd": 1.0, "max_daily_usd": 10.0, "max_monthly_usd": 100.0,
+         *       "alert_threshold": 0.8 }
+         *     ```
+         *
+         *     Full-replace was chosen over PATCH semantics so `curl -X PUT` with a
+         *     partial body cannot silently zero out other windows (`UserBudgetConfig`
+         *     derives `#[serde(default)]`, which would otherwise default any omitted
+         *     field to `0.0` / `0.8` and clear an existing cap).
+         *
+         *     On success the cap takes effect on the **next** LLM call — already-
+         *     billed responses are returned unchanged. Persists to `config.toml` via
+         *     `users::persist_users` and triggers a kernel reload (auth manager picks
+         *     up the new `UserConfig.budget`).
+         */
+        put: operations["update_user_budget"];
         post?: never;
-        delete?: never;
+        /**
+         * DELETE /api/budget/users/{user_id} — clear the per-user budget.
+         * @description Sets `UserConfig.budget` back to `None` and persists. Subsequent LLM
+         *     calls from this user are bounded only by global / per-agent /
+         *     per-provider caps. Returns 200 even when the user had no budget set
+         *     (idempotent — same shape as `delete_agent_budget`'s sibling pattern).
+         */
+        delete: operations["delete_user_budget"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1904,6 +2832,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/channels/sidecar/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** `DELETE /api/channels/sidecar/{name}` — remove a configured sidecar channel and stop its child process. */
+        delete: operations["delete_sidecar_channel"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/channels/sidecar/{name}/configure": {
         parameters: {
             query?: never;
@@ -1917,8 +2862,13 @@ export interface paths {
          * `POST /api/channels/sidecar/{name}/configure` — save schema-driven
          *     sidecar form values, splitting the payload across `secrets.env` and
          *     `config.toml`, then trigger a hot-reload so the kernel picks up the
-         *     new `[[sidecar_channels]]` block without a restart. `name` is the
-         *     `SIDECAR_CATALOG` key (`telegram`, `ntfy`, …).
+         *     new `[[sidecar_channels]]` block without a restart. `name` is always the
+         *     `SIDECAR_CATALOG` key (`telegram`, `ntfy`, …) — it picks the adapter's
+         *     schema/command/args and never changes across a rename. The
+         *     `[[sidecar_channels]].name` actually written is `body.instance_name`
+         *     when present, falling back to `name` (today's one-instance-per-type
+         *     behaviour) so multiple named instances of the same catalog type
+         *     (e.g. two Telegram bots) can be configured side by side.
          */
         post: operations["configure_sidecar_channel"];
         delete?: never;
@@ -1955,6 +2905,91 @@ export interface paths {
          *       panel ("Sidecar not running") than two indistinguishable 404s.
          */
         get: operations["get_channel_qr"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/clawhub-cn/browse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Browse skills on the ClawHub China mirror */
+        get: operations["clawhub_cn_browse"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/clawhub-cn/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Install a skill from the ClawHub China mirror */
+        post: operations["clawhub_cn_install"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/clawhub-cn/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search skills on the ClawHub China mirror */
+        get: operations["clawhub_cn_search"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/clawhub-cn/skill/{slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get skill details from the ClawHub China mirror */
+        get: operations["clawhub_cn_skill_detail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/clawhub-cn/skill/{slug}/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read skill source from the ClawHub China mirror */
+        get: operations["clawhub_cn_skill_code"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2168,7 +3203,28 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** POST /api/comms/task — Post a task to the agent task queue. */
+        /**
+         * POST /api/comms/task — Post a task to the agent task queue.
+         * @description The body is typed ([`librefang_types::comms::CommsTaskRequest`]), and that
+         *     is what splits the error contract in two:
+         *
+         *     * **422** — a body that is valid JSON but does not deserialize into the
+         *       request type: `"priority": 1.5`, `"timeout_secs": "soon"`, or any other
+         *       shape mismatch. The `Json` extractor rejects it before this handler runs,
+         *       because a fractional or negative-second limit must not be rounded,
+         *       clamped, or dropped on the way to a 201.
+         *     * **400** — a body that deserializes but is semantically wrong: an empty
+         *       `title`, or an `assigned_to` that names no known agent.
+         *
+         *     Sibling `POST /api/tasks` carries the same fields but reads them from an
+         *     untyped `serde_json::Value`, so every body mistake there — syntax included
+         *     — is its own 400. Both routes refuse the same inputs; the status differs
+         *     because one body is typed and the other is inspected field by field, and
+         *     this note is what makes that difference a contract rather than a surprise.
+         *
+         *     `priority` and `timeout_secs` are enforced, not merely recorded: they
+         *     reach the claim queue's `ORDER BY` and the sweeper's per-row deadline.
+         */
         post: operations["comms_task"];
         delete?: never;
         options?: never;
@@ -2202,6 +3258,27 @@ export interface paths {
         };
         /** GET /api/config — Get kernel configuration (secrets redacted). */
         get: operations["get_config"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/config/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/config/export — Download config.toml as a file attachment.
+         * @description Reads the raw config.toml from disk. If the file does not exist, falls back
+         *     to serializing the in-memory config so a download is always available.
+         */
+        get: operations["export_config"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2270,6 +3347,267 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/config/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/config/status — where the effective configuration came from, and whether it can be written.
+         * @description The dashboard branches on `writable` to decide whether to render write controls, rather than discovering managed mode by attempting a save and reading the `423` back (#6695).
+         *     Authenticated like every other `/api/*` route; it exposes a path and a checksum over the file's bytes, never a value from inside it.
+         */
+        get: operations["config_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/context-engine/chain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/context-engine/chain — Show the active context engine topology.
+         * @description Describes whether the engine is the default (no plugin), a single plugin,
+         *     or a stacked chain of plugins, and lists hook coverage for each.
+         */
+        get: operations["context_engine_chain"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/context-engine/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/context-engine/config — Live context engine configuration snapshot.
+         * @description Returns the `[context_engine]` section of the running daemon's configuration,
+         *     including `engine`, `plugin`, `plugin_stack`, and the full resolved hook
+         *     settings such as `hook_timeout_secs`, `on_hook_failure`, `max_retries`,
+         *     `persistent_subprocess`, and the Round 11 additions.
+         */
+        get: operations["context_engine_config"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/context-engine/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/context-engine/health — Lightweight smoke test of the active plugin engine.
+         * @description Verifies that all declared hook scripts exist on disk and are executable
+         *     (for native runtime). Does not invoke any hook subprocess.
+         *     Returns 200 when healthy, 503 when degraded.
+         */
+        get: operations["context_engine_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/context-engine/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/context-engine/metrics — Hook invocation metrics for the running context engine.
+         * @description Returns per-hook counters (calls, successes, failures, cumulative latency in ms).
+         *     Returns 204 when the active context engine does not expose metrics (e.g. the
+         *     default engine with no plugin configured).
+         */
+        get: operations["context_engine_metrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/context-engine/metrics/per-agent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get context engine metrics grouped by agent
+         * @description Returns per-agent hook invocation breakdown.
+         *     Per-agent tracking requires the `per_agent_metrics()` method on
+         *     `ContextEngine`. Returns an empty map with an explanatory note until
+         *     that extension is available on the trait.
+         */
+        get: operations["context_engine_per_agent_metrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/context-engine/metrics/prometheus": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scrape context engine hook metrics in Prometheus format
+         * @description Returns metrics for direct scraping by Prometheus or Grafana.
+         *     Returns 204 when no plugin engine is active.
+         */
+        get: operations["context_engine_metrics_prometheus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/context-engine/metrics/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a summary of context engine metrics
+         * @description Returns a unified summary of hook performance across all hooks, including
+         *     aggregate totals and per-hook error rates and average latencies.
+         */
+        get: operations["context_engine_metrics_summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/context-engine/sandbox-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/context-engine/sandbox-policy — Sandboxing policy for active plugins.
+         * @description Reports the effective filesystem and network isolation settings for every
+         *     plugin that is currently loaded in the context engine chain.  The policy
+         *     is derived from each plugin's `allow_filesystem`, `allow_network`, and
+         *     `max_memory_mb` fields together with the global context engine defaults.
+         */
+        get: operations["context_engine_sandbox_policy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/context-engine/traces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/context-engine/traces — Recent hook invocation traces (ring buffer, last 100).
+         * @description Returns per-invocation debug data: hook name, timestamp, elapsed_ms, success/failure,
+         *     input/output previews. Returns 204 when no plugin engine is active.
+         */
+        get: operations["context_engine_traces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/context-engine/traces/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List recent context engine traces
+         * @description Query trace history. Uses the in-memory ring buffer from the running
+         *     context engine as a best-effort source. `plugin` filter is applied as a
+         *     substring match against the hook name (HookTrace carries no plugin field).
+         */
+        get: operations["context_engine_trace_history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/context-engine/traces/{trace_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a context engine trace by ID
+         * @description The `trace_id` must be exactly 16 lowercase hex characters.  Returns 404 when
+         *     no matching trace is found in the persistent SQLite store.
+         */
+        get: operations["get_trace_by_id"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/credential-pools": {
         parameters: {
             query?: never;
@@ -2325,7 +3663,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /api/cron/jobs — List all cron jobs, optionally filtered by agent_id. */
+        /**
+         * GET /api/cron/jobs — List all cron jobs, optionally filtered by agent_id.
+         * @description Owner-scoping (#6753 follow-up): non-admins can't see cron jobs for agents they don't author — same leak class this PR closed for `/api/triggers`, since `JobMeta`/`CronJob` carries `prompt_template` and other user-authored content.
+         *     Mirrors `list_triggers` in `triggers.rs`: an explicit `?agent_id=` for an unowned agent returns an empty list rather than 404 (avoids leaking existence), and an unfiltered list is post-filtered down to jobs on agents the caller authors.
+         */
         get: operations["list_cron_jobs"];
         put?: never;
         /** POST /api/cron/jobs — Create a new cron job. */
@@ -2343,7 +3685,17 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * GET /api/cron/jobs/{id} — Get a single cron job by ID.
+         * @description Response carries the cron `JobMeta` plus two #3693 observability
+         *     fields:
+         *     - `session_message_count` (`usize`): messages in the persistent
+         *       `(agent, "cron")` session.
+         *     - `session_token_count` (`u64`): kernel-estimated tokens for those
+         *       messages (system prompt and tools excluded — same accounting as
+         *       the prune path).
+         */
+        get: operations["get_cron_job"];
         /**
          * PUT /api/cron/jobs/{id} — Update a cron job's configuration.
          * @description Returns 500 if the in-memory update succeeds but persistence to disk
@@ -2410,6 +3762,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dashboard/snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the dashboard snapshot scoped to the caller
+         * @description Replaces 7 parallel frontend requests (health, status, providers, channels,
+         *     skills, agents, workflows) with one round-trip, cutting poll overhead by ~7x.
+         *
+         *     The `agents` array is owner-scoped exactly like `GET /api/agents` (#6753): a caller below Admin only sees agents whose manifest author matches its name.
+         *     The memoized payload stays role-independent; the filter runs on every response after the cache lookup, so one caller's view never leaks into another's.
+         */
+        get: operations["dashboard_snapshot"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/extensions": {
         parameters: {
             query?: never;
@@ -2439,6 +3815,10 @@ export interface paths {
         /**
          * POST /api/extensions/install — Install a catalog entry (alias for
          *     POST /api/mcp/servers with template_id).
+         * @description Refused with `423 Locked` in managed mode (#6695), and refused **unconditionally** rather than per-store the way `persist_mcp_upsert` is.
+         *     The difference is not a policy choice: this handler calls `upsert_mcp_server_config` directly, with no `mcp_runtime_store` check, so it rewrites `config.toml` even when the store is `"db"`.
+         *     While that remains true the guard has to be unconditional or it would miss the write it exists to stop.
+         *     The route it aliases (`POST /api/mcp/servers`) honours the store, so a managed deployment that wants an install surface sets `mcp_runtime_store = "db"` and uses that route.
          */
         post: operations["install_extension"];
         delete?: never;
@@ -2456,7 +3836,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** POST /api/extensions/uninstall — Uninstall by catalog id (template_id). */
+        /**
+         * POST /api/extensions/uninstall — Uninstall by catalog id (template_id).
+         * @description Refused with `423 Locked` in managed mode (#6695), unconditionally, for the same reason as `install_extension`: it calls `remove_mcp_server_config` without consulting `mcp_runtime_store`.
+         *     Without the guard an uninstall would delete a `[[mcp_servers]]` entry the manifest declares and the next rollout would restore it, which is drift in both directions.
+         */
         post: operations["uninstall_extension"];
         delete?: never;
         options?: never;
@@ -2476,6 +3860,261 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/goals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List goals
+         * @description Goals are stored as a single JSON array in shared KV memory and returned
+         *     in one page — `offset=0` and `limit=None` always.
+         *
+         *     A substrate read failure is a 500, not an empty page (#6654).
+         *     Returning `200 {"items": [], "total": 0}` is indistinguishable on the wire from a daemon that genuinely has no goals, so a corrupt blob or an unreachable SQLite file rendered as "you have no goals" — and the dashboard then drew its template-picker empty state over live data it had simply failed to read.
+         *     `Ok(_)` (key absent, or present but not an array) stays a 200 empty page: that is the real not-yet-created shape, and the goal writers only ever store an array.
+         */
+        get: operations["list_goals"];
+        put?: never;
+        /** Create a goal */
+        post: operations["create_goal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/goals/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/goals/templates — List built-in goal templates. */
+        get: operations["list_goal_templates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/goals/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a goal by ID */
+        get: operations["get_goal"];
+        /** Update a goal by ID */
+        put: operations["update_goal_by_id"];
+        post?: never;
+        /** Delete a goal */
+        delete: operations["delete_goal"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/goals/{id}/children": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List child goals
+         * @description Mirrors [`list_goals`] on the failure path (#6653): a substrate read failure is a scrubbed 500.
+         *     The previous shape was a 200 carrying both an empty `children` array *and* a raw `format!("{e}")` — the worst of both, since a client checking the status code saw success while the body leaked the SQLite path and error chain to any caller.
+         *     `internal_scrub` logs the full error at `error!` and returns the generic message, matching [`get_goal`] directly above.
+         */
+        get: operations["get_goal_children"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/goals/{id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause a running goal
+         * @description The loop finishes the turn it is on, then checkpoints its iteration count
+         *     and progress and exits in the `paused` phase. Because the in-flight agent
+         *     turn is allowed to complete rather than being aborted, a `200` here means
+         *     "pause requested and will be honoured", not "already stopped" — poll
+         *     `GET /api/goals/{id}/run` for the phase to reach `paused`.
+         *
+         *     Mirrors [`stop_goal_run`]'s response shape: `paused` reports whether a live
+         *     run was there to signal.
+         */
+        post: operations["pause_goal_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/goals/{id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume a paused goal
+         * @description Differs from [`start_goal_run`] only in refusing when there is nothing to
+         *     resume: without that guard "resume" on a goal with no checkpoint would
+         *     silently restart it from iteration 0.
+         *
+         *     Optional body: `{ "max_iterations": <u32> }`, which **re-budgets** the resumed run — an operator extending a run that is about to hit its cap has no other way to say so.
+         *     Omitting it restores the cap the paused run was already under rather than substituting the default, which is what this route did before: with the iteration count restored from the same checkpoint, a smaller default ends the resumed run at the top of its first loop, and that exit clears the checkpoint, so the progress the resume was asked to continue is gone.
+         *     It is a total ceiling compared against the restored iteration count, not additional headroom on top of it — a value at or below that count is rejected with a 400 rather than silently destroying the checkpoint the same way.
+         */
+        post: operations["resume_goal_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/goals/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the current run of a goal */
+        get: operations["get_goal_run"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/goals/{id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a goal run
+         * @description Optional body: `{ "max_iterations": <u32>, "verify_max_retries": <u32> }` — each `>= 1`, validated like `max_iterations` (400 otherwise).
+         *
+         *     Whether the run is verified at all is a property of the goal
+         *     (`loop_engineering`, `verify_agent_id`, `evaluator_model`), not of the
+         *     request, so every caller — dashboard, CLI, script — gets the verification
+         *     the operator configured once. Only the per-run retry budget is a body
+         *     field.
+         *
+         *     A goal that was paused resumes from its checkpoint rather than restarting;
+         *     see [`resume_goal_run`] for the variant that requires one to exist. The
+         *     loop cadence is read from the goal document's own `tick_interval_secs`
+         *     (set via `POST /api/goals` / `PUT /api/goals/{id}`), not from this body.
+         */
+        post: operations["start_goal_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/goals/{id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a goal run
+         * @description Terminal: the run's resume checkpoint is discarded, so starting the goal
+         *     again begins from iteration 0. Use `POST /api/goals/{id}/pause` to suspend
+         *     a run that should later continue where it left off.
+         */
+        post: operations["stop_goal_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_groups"];
+        put?: never;
+        post: operations["create_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/groups/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_group"];
+        put: operations["update_group"];
+        post?: never;
+        delete: operations["delete_group"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/groups/{name}/members/{user}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["add_group_member"];
+        post?: never;
+        delete: operations["remove_group_member"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2566,6 +4205,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/hands/instances/{id}/message": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a message to a hand instance
+         * @description This is the primary user-facing chat endpoint.  Internally it proxies to
+         *     the underlying agent, but users never need to know the agent ID.
+         */
+        post: operations["hand_send_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/hands/instances/{id}/pause": {
         parameters: {
             query?: never;
@@ -2600,6 +4260,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/hands/instances/{id}/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the session of a hand instance */
+        get: operations["hand_get_session"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/hands/instances/{id}/stats": {
         parameters: {
             query?: never;
@@ -2611,6 +4288,63 @@ export interface paths {
         get: operations["hand_stats"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hands/instances/{id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the status of a hand instance
+         * @description Returns everything the dashboard needs in one call: hand metadata,
+         *     activation state, agent runtime info, and model details.
+         */
+        get: operations["hand_instance_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hands/marketplace/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/hands/marketplace/install — Install a hand from the remote
+         *     HandsHub marketplace.
+         * @description Runs the same security pipeline as the local installer plus a network
+         *     download: a caller-supplied `registry_url` is SSRF-checked and its
+         *     validated address is pinned onto a redirect-disabled HTTP client (#5954
+         *     F1); SHA-256 verification of the bundle against the registry digest — and
+         *     for a third-party registry a digest is *required* (#5954 F4); the shared
+         *     `librefang_skills::supply_chain::scan` audit (reused from the skills
+         *     marketplace); and a bundle-id == requested-id assertion (#5954 F3). The
+         *     verified content is funneled into the existing persisted-install path, so
+         *     the on-disk layout is identical to a local install. See
+         *     `HandRegistry::install_from_remote`.
+         *
+         *     Status contract: 200 with the installed `HandDefinition`; 409 when the hand
+         *     is already installed; 422 when the supply-chain audit blocks the bundle;
+         *     400 for everything else (bad id, rejected `registry_url`, download /
+         *     checksum failure, bundle-id mismatch, missing checksum from a third-party
+         *     registry, parse error).
+         */
+        post: operations["install_hand_from_marketplace"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2645,7 +4379,14 @@ export interface paths {
         get: operations["get_hand"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * DELETE /api/hands/{hand_id} — Uninstall a user-installed hand.
+         * @description Only hands that live under `home_dir/workspaces/{id}/` can be removed.
+         *     Built-in hands (shipped by librefang-registry under `home_dir/registry/hands/`)
+         *     cannot be uninstalled because the next registry sync would recreate them.
+         *     Hands with live instances must be deactivated first.
+         */
+        delete: operations["uninstall_hand"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2702,6 +4443,63 @@ export interface paths {
         put?: never;
         /** POST /api/hands/{hand_id}/install-deps — Auto-install missing dependencies for a hand. */
         post: operations["install_hand_deps"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hands/{hand_id}/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/hands/{hand_id}/manifest — Return the hand's HAND.toml as text.
+         * @description Reads the on-disk HAND.toml from either the registry or workspaces dir
+         *     so comments and original formatting survive. Falls back to serializing
+         *     the in-memory `HandDefinition` if the file isn't on disk (e.g. installed
+         *     programmatically), so the endpoint always has something to return for
+         *     any hand the registry knows about.
+         */
+        get: operations["get_hand_manifest"];
+        /**
+         * PUT /api/hands/{hand_id}/manifest — Overwrite the hand's HAND.toml.
+         * @description Admin/config-mutation endpoint — sits behind the authenticated middleware
+         *     like every other hand write (never added to the `is_public` allowlist).
+         *
+         *     The body is `{ "toml_content": "<HAND.toml text>" }`, matching
+         *     `POST /api/hands/install`. The content is validated by parsing it into a
+         *     `HandDefinition` before anything is written: invalid TOML (or an `id` that
+         *     no longer matches the hand being edited) is rejected with `400` and the
+         *     on-disk file is left untouched. On success the file is persisted and the
+         *     in-memory definitions are hot-reloaded from disk, so the next activation
+         *     and the dashboard listing pick up the change; a hand instance that is
+         *     already active keeps its old manifest until it is deactivated and
+         *     reactivated. Editing a built-in (registry) hand takes effect immediately
+         *     but is overwritten on the next registry sync.
+         */
+        put: operations["update_hand_manifest"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hands/{hand_id}/secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /api/hands/{hand_id}/secret — Set an environment variable (secret) for a hand requirement. */
+        post: operations["set_hand_secret"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2816,6 +4614,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/inbox/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/inbox/status — Return inbox configuration and file counts. */
+        get: operations["inbox_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/init": {
         parameters: {
             query?: never;
@@ -2831,6 +4646,98 @@ export interface paths {
          */
         post: operations["quick_init"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/knowledge — every base with its documents' totals and its holders. */
+        get: operations["list_bases"];
+        put?: never;
+        /** POST /api/knowledge — create an empty base. */
+        post: operations["create_base"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** DELETE /api/knowledge/{name} — remove the base and revoke it everywhere. */
+        delete: operations["delete_base"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge/{name}/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** PUT /api/knowledge/{name}/agents — set exactly which agents hold this base. */
+        put: operations["set_holders"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge/{name}/documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/knowledge/{name}/documents — list the documents in a base. */
+        get: operations["list_documents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge/{name}/documents/{filename}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * PUT /api/knowledge/{name}/documents/{filename} — write a document.
+         * @description The body is the file, raw. That is the convention `POST /api/agents/{id}/upload`
+         *     already set in this codebase, and it keeps `multipart` off the dependency list
+         *     for a payload that is one file.
+         */
+        put: operations["put_document"];
+        post?: never;
+        /** DELETE /api/knowledge/{name}/documents/{filename} — remove a document. */
+        delete: operations["delete_document"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2856,6 +4763,9 @@ export interface paths {
          *     when subscribing against a long-running daemon); every subsequent poll
          *     uses a cursor (`since_seq`) so bursts faster than the previous
          *     `recent(200)` sliding window are no longer silently truncated.
+         *
+         *     Admin-only, exactly like `/api/audit/*`: every event is a raw audit ledger row (attribution, detail string, outcome), so the stream goes through the same `require_admin` gate.
+         *     Callers below Admin, anonymous callers and the trusted loopback / no-auth identity get 403 and a `PermissionDenied` audit entry.
          */
         get: operations["logs_stream"];
         put?: never;
@@ -3001,6 +4911,69 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mcp/servers/{name}/auth/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * DELETE /api/mcp/servers/{name}/auth/revoke
+         * @description Revokes OAuth tokens for an MCP server and clears auth state.
+         */
+        delete: operations["auth_revoke"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp/servers/{name}/auth/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/mcp/servers/{name}/auth/start
+         * @description Initiates a UI-driven OAuth PKCE authorization flow for the specified
+         *     MCP server. Discovers OAuth metadata, performs Dynamic Client
+         *     Registration if needed, generates PKCE challenge, and returns the
+         *     authorization URL for the UI to redirect to.
+         */
+        post: operations["auth_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp/servers/{name}/auth/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/mcp/servers/{name}/auth/status
+         * @description Returns the current OAuth authentication state for an MCP server.
+         */
+        get: operations["auth_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mcp/servers/{name}/reconnect": {
         parameters: {
             query?: never;
@@ -3016,6 +4989,22 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/mcp/servers/{name}/taint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["patch_mcp_server_taint"];
         trace?: never;
     };
     "/api/mcp/taint-rules": {
@@ -3037,6 +5026,174 @@ export interface paths {
          *     `rule_sets` field.
          */
         get: operations["list_mcp_taint_rules"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate one or more images from a text prompt.
+         * @description The provider is taken from the request body's `provider` when set;
+         *     otherwise it is resolved from the `[capabilities] image_generation`
+         *     nomination and then the registry preference order.
+         */
+        post: operations["generate_image"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/music": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate music from a prompt and/or lyrics.
+         * @description At least one of `prompt` or `lyrics` must be present; `instrumental`
+         *     selects a lyric-free rendering.
+         */
+        post: operations["generate_music"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List available media providers with their capabilities and config status.
+         * @description The list is derived from the live catalog on every request rather than from
+         *     the snapshot `kernel::boot` hands `MediaDriverCache`. Nothing re-runs
+         *     `load_providers_from_registry` after boot, so a provider added by a catalog
+         *     update was invisible here until a restart — which is the same class of drift
+         *     this route was changed to fix — and one removed lingered with an empty
+         *     capability list.
+         *
+         *     `configured` reports whether the provider's credentials are present, and
+         *     `capabilities` is the set of `MediaCapability` values it advertises — the
+         *     same values the `[capabilities]` config block routes by.
+         */
+        get: operations["list_media_providers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/speech": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Synthesize speech from text (TTS).
+         * @description Returns an upload URL rather than inline audio; the bytes are written to
+         *     the uploads directory and served by `GET /api/uploads/{id}`.
+         */
+        post: operations["synthesize_speech"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/transcribe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Transcribe audio to text (STT).
+         * @description Accepts raw audio bytes with `Content-Type` set to the audio MIME type
+         *     (e.g. `audio/webm`, `audio/wav`). Returns the transcribed text.
+         *
+         *     The body is the audio itself, not a JSON envelope, and is capped at 10 MB.
+         *     The provider is resolved from `[capabilities] speech_to_text`, then
+         *     `[media] audio_provider`, then env-var auto-detection.
+         */
+        post: operations["transcribe_audio"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/video": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit a video generation task (async — returns a task ID for polling).
+         * @description Video generation is long-running everywhere it is offered, so this returns
+         *     `202 Accepted` with a provider-scoped `task_id`. Poll it with
+         *     `GET /api/media/video/{task_id}?provider=…` — the same provider must be
+         *     named, because the task id is only meaningful to the provider that issued
+         *     it.
+         */
+        post: operations["submit_video"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/video/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Poll video generation task status and retrieve result when complete.
+         * @description Query parameter `provider` is required to route the poll to the correct
+         *     driver (the task ID is provider-specific).
+         *
+         *     While the task is running the response is `{"status": …, "task_id": …}`;
+         *     on completion it carries a `result` object with the video URL and
+         *     dimensions. A failed task answers `200` with `status: "failed"` and an
+         *     `error` field — the HTTP status describes the poll, not the task.
+         */
+        get: operations["poll_video_task"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3097,6 +5254,23 @@ export interface paths {
         put?: never;
         /** Consolidate memories for an agent: merge duplicates, cleanup stale entries. */
         post: operations["memory_consolidate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/memory/agents/{id}/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Count memories for an agent, optionally filtered by level (user/session/agent). */
+        get: operations["memory_count_agent"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3207,6 +5381,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/memory/agents/{id}/relations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Query the knowledge graph for relations matching a pattern.
+         * @description All query parameters are optional — omitting all returns up to 100 relations.
+         *     Results include full source entity, relation, and target entity for each match.
+         */
+        get: operations["memory_query_relations"];
+        put?: never;
+        /**
+         * Store relation triples into the knowledge graph for an agent.
+         * @description Accepts an array of `{ subject, subject_type, relation, object, object_type }` triples.
+         *     Deduplicates automatically: existing identical relations are skipped.
+         */
+        post: operations["memory_store_relations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/memory/agents/{id}/search": {
         parameters: {
             query?: never;
@@ -3241,6 +5441,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/memory/bulk-delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Bulk-delete multiple memories by ID. */
+        post: operations["memory_bulk_delete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/memory/cleanup": {
         parameters: {
             query?: never;
@@ -3256,6 +5473,45 @@ export interface paths {
          *     Only session-level memories are affected — user and agent memories are persistent.
          */
         post: operations["memory_cleanup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/memory/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["memory_config_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["memory_config_patch"];
+        trace?: never;
+    };
+    "/api/memory/decay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Trigger manual confidence decay across all memories.
+         * @description Applies time-based exponential decay: memories not accessed recently
+         *     lose confidence, while frequently accessed memories get boosted.
+         *     Normally runs automatically during maintenance, but this endpoint
+         *     allows triggering it on demand.
+         */
+        post: operations["memory_decay"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3435,6 +5691,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/model-router/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/model-router/profiles — List the resolved model-router profiles.
+         * @description The catalog is the builtin asset with `~/.librefang/model_profiles.toml`
+         *     merged over it, so this is what the router will actually match against —
+         *     not just the compiled-in defaults. Profiles come back ordered by name.
+         *
+         *     `enabled` reports whether `[model_router]` is switched on kernel-wide; the
+         *     profile list is returned either way so an operator can review the catalog
+         *     before flipping the switch.
+         */
+        get: operations["list_model_router_profiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/models": {
         parameters: {
             query?: never;
@@ -3526,6 +5808,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/models/overrides/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/models/overrides/{id} — Get inference parameter overrides for a model. */
+        get: operations["get_model_overrides"];
+        /**
+         * PUT /api/models/overrides/{id} — Set inference parameter overrides for a model.
+         * @description The body is a whole `ModelOverrides` document, not a patch: a field omitted
+         *     from the body is cleared. Alongside the inference parameters it carries the
+         *     operator's capacity-limit corrections, `context_window` and
+         *     `max_output_tokens` (#7774) — both editable at any time, and both surviving a
+         *     registry sync because they live in `model_overrides.json` rather than on the
+         *     catalog entry the sync rewrites.
+         */
+        put: operations["set_model_overrides"];
+        post?: never;
+        /** DELETE /api/models/overrides/{id} — Remove inference parameter overrides for a model. */
+        delete: operations["delete_model_overrides"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/models/{id}": {
         parameters: {
             query?: never;
@@ -3551,6 +5860,28 @@ export interface paths {
         };
         /** GET /api/network/status — OFP network status summary. */
         get: operations["network_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/network/trusted-peers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * SECURITY (#3873): GET /api/network/trusted-peers — list every TOFU-pinned
+         *     peer this node will accept under each `node_id`. Operators read this to
+         *     verify what their daemon trusts and out-of-band-compare fingerprints
+         *     with remote operators before federating.
+         */
+        get: operations["network_trusted_peers"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3678,6 +6009,634 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/plugins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/plugins — List all installed context engine plugins. */
+        get: operations["list_plugins"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run a batch of plugin operations
+         * @description Request body:
+         *     ```json
+         *     {"operation": "enable", "plugins": ["plugin-a", "plugin-b"]}
+         *     {"operation": "disable", "plugins": ["plugin-a"]}
+         *     {"operation": "lint", "plugins": ["plugin-a", "plugin-b"]}
+         *     {"operation": "sign", "plugins": ["plugin-a"]}
+         *     ```
+         */
+        post: operations["batch_plugin_operation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/doctor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/plugins/doctor — Diagnose runtime availability + per-plugin readiness.
+         * @description Probes every supported runtime (`python`, `node`, `go`, ...) for its
+         *     launcher on PATH, then cross-references with every installed plugin to
+         *     flag which ones will fail at hook time because their runtime is missing.
+         */
+        get: operations["plugin_doctor"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/plugins/install — Install a plugin from registry, local path, or git URL.
+         * @description Honours `Idempotency-Key` (#3637): when set, a duplicate request
+         *     with the same key + same body replays the cached response instead
+         *     of re-installing. A different body under the same key is rejected
+         *     with 409 Conflict.
+         *
+         *     Request body:
+         *     ```json
+         *     {"source": "registry", "name": "qdrant-recall"}
+         *     {"source": "local", "path": "/path/to/plugin"}
+         *     {"source": "git", "url": "https://github.com/user/plugin.git", "branch": "main"}
+         *     ```
+         */
+        post: operations["install_plugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/install-with-deps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Install a plugin and its dependencies */
+        post: operations["install_plugin_with_deps_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/prewarm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Prewarm plugin hook process pools
+         * @description Request body:
+         *     ```json
+         *     {"plugins": ["my_plugin", "another_plugin"]}
+         *     ```
+         *     Omit `plugins` (or pass an empty array) to pre-warm all installed plugins.
+         */
+        post: operations["prewarm_plugins"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/registries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/plugins/registries — List configured plugin registries and their available plugins. */
+        get: operations["list_plugin_registries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/registry/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search plugins in a registry
+         * @description Search the plugin registry on GitHub for plugins matching a keyword.
+         *     Uses an `index.json` file at the root of the registry repo when available,
+         *     falling back to the GitHub Contents API (`plugins/` directory listing).
+         */
+        get: operations["plugin_registry_search"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/scaffold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/plugins/scaffold — Create a new plugin from template.
+         * @description Request body:
+         *     ```json
+         *     {
+         *       "name": "my-plugin",
+         *       "description": "My custom plugin",
+         *       "runtime": "python"  // optional: python (default) | v | node | deno | go | native
+         *     }
+         *     ```
+         */
+        post: operations["scaffold_plugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/uninstall": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/plugins/uninstall — Remove an installed plugin.
+         * @description Request body: `{"name": "plugin-name"}`
+         */
+        post: operations["uninstall_plugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/plugins/:name — Get details of a specific plugin. */
+        get: operations["get_plugin"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/advanced-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/plugins/:name/advanced-config — Round 11 hook configuration fields.
+         * @description Returns the advanced configuration fields added in Round 11:
+         *     `circuit_breaker`, `after_turn_queue_depth`, `prewarm_subprocesses`,
+         *     `allow_filesystem`, and `otel_endpoint`.  These fields are read directly
+         *     from the installed plugin's `plugin.toml` manifest.
+         */
+        get: operations["plugin_advanced_config"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/benchmark": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Benchmark a plugin hook
+         * @description Request body:
+         *     ```json
+         *     {
+         *       "hook": "ingest",
+         *       "input": {"type": "ingest", "agent_id": "test", "message": "hello", "peer_id": null},
+         *       "runs": 10
+         *     }
+         *     ```
+         */
+        post: operations["benchmark_plugin_hook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/plugins/:name/disable — Disable a plugin without uninstalling it.
+         * @description Creates a `.disabled` marker file. The running context engine must be
+         *     restarted for the change to take effect.
+         */
+        post: operations["disable_plugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/plugins/:name/enable — Enable a disabled plugin.
+         * @description Removes the `.disabled` marker file. The running context engine must be
+         *     restarted for the change to take effect.
+         */
+        post: operations["enable_plugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/env": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/plugins/:name/env — Plugin environment variable configuration.
+         * @description Returns the static `[env]` key-value pairs defined in the plugin manifest
+         *     (with sensitive values masked) and the `[hooks.env_schema]` declarations
+         *     that describe which environment variables the plugin requires or accepts.
+         *     Required variables (keys prefixed with `!`) are checked against the current
+         *     daemon environment and their presence is reported in `resolved`.
+         */
+        get: operations["plugin_env"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download a compressed plugin archive
+         * @description Returns a gzip-compressed tar of the plugin directory, suitable for
+         *     backup or transfer to another installation.
+         */
+        get: operations["export_plugin"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get plugin health information
+         * @description Returns the plugin's load status, per-hook statistics derived from the active
+         *     context engine metrics, recent traces filtered to the plugin, and circuit
+         *     breaker configuration.  When no plugin engine is active the hook stats and
+         *     recent traces sections are empty.
+         */
+        get: operations["plugin_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/install-deps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /api/plugins/:name/install-deps — Install Python dependencies for a plugin. */
+        post: operations["install_plugin_deps"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/lint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/plugins/:name/lint — Validate plugin manifest and hook script structure.
+         * @description Returns a lint report with errors (structural problems) and warnings
+         *     (best-practice suggestions). Does not execute any hook scripts.
+         */
+        get: operations["lint_plugin"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/prewarm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/plugins/:name/prewarm — Pre-warm persistent hook subprocesses.
+         * @description Triggers a warmup reload of the plugin so that when `persistent_subprocess = true`
+         *     the interpreter is already running before the first real hook call.  If the
+         *     plugin does not declare `persistent_subprocess = true` the response body will
+         *     indicate that pre-warming is not applicable; no error is returned.
+         *
+         *     Reloading the plugin manifest also picks up any changes to `plugin.toml`
+         *     without requiring a full daemon restart.
+         */
+        post: operations["prewarm_plugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/reload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/plugins/:name/reload — Re-read `plugin.toml` from disk and validate it.
+         * @description Script changes (edits to hook `.py` / binary files) take effect immediately
+         *     because scripts are re-executed fresh on every invocation. Manifest changes
+         *     (adding or removing hook declarations) are reflected in the response but
+         *     require an **agent restart** to become active in the running context engine.
+         */
+        post: operations["reload_plugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/sign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/plugins/:name/sign — Compute and write SHA-256 integrity hashes into plugin.toml.
+         * @description After signing, the plugin will be verified against these hashes on every load.
+         *     Re-run after editing any hook scripts to keep the hashes up to date.
+         */
+        post: operations["sign_plugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read plugin state
+         * @description Returns `{}` when the state file doesn't exist or shared state is not enabled.
+         */
+        get: operations["get_plugin_state"];
+        put?: never;
+        post?: never;
+        /** Reset plugin state */
+        delete: operations["reset_plugin_state"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/plugins/:name/status — Current runtime status of an installed plugin.
+         * @description Returns the plugin's manifest info plus whether it is currently active in the
+         *     running context engine (i.e. matches the configured `plugin` or appears in
+         *     `plugin_stack`).
+         */
+        get: operations["plugin_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/test-hook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/plugins/:name/test-hook — Invoke a specific hook with test input.
+         * @description Runs the hook subprocess with the given JSON input and returns the output.
+         *     Useful for debugging and validating hook scripts without sending real messages.
+         *
+         *     Request body:
+         *     ```json
+         *     {
+         *       "hook": "ingest",
+         *       "input": {"type": "ingest", "agent_id": "test", "message": "hello", "peer_id": null}
+         *     }
+         *     ```
+         */
+        post: operations["test_plugin_hook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/update-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Check for plugin updates
+         * @description Compares the installed version against the registry manifest. Uses the
+         *     configured default registry.
+         */
+        get: operations["plugin_update_check"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/{name}/upgrade": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/plugins/:name/upgrade — Upgrade an installed plugin from a new source.
+         * @description Removes the current version and reinstalls from the given source. The
+         *     `.disabled` state is preserved. Requires a context engine restart.
+         *
+         *     Request body (same as install):
+         *     ```json
+         *     {"source": "registry", "name": "qdrant-recall"}
+         *     {"source": "local", "path": "/path/to/newer-version"}
+         *     {"source": "git", "url": "https://github.com/user/plugin.git", "branch": "main"}
+         *     ```
+         */
+        post: operations["upgrade_plugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/profiles": {
         parameters: {
             query?: never;
@@ -3706,6 +6665,155 @@ export interface paths {
         get: operations["get_profile"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/prompts/experiments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a prompt experiment by ID */
+        get: operations["get_experiment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/prompts/experiments/{id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Complete a prompt experiment */
+        post: operations["complete_experiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/prompts/experiments/{id}/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get prompt experiment metrics */
+        get: operations["get_experiment_metrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/prompts/experiments/{id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pause a prompt experiment */
+        post: operations["pause_experiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/prompts/experiments/{id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start a prompt experiment */
+        post: operations["start_experiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/prompts/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List prompt version and experiment summaries
+         * @description Walks every non-hand agent in the registry and folds its prompt-version
+         *     store into one summary row. Hand agents are excluded for the same
+         *     reason `list_agents` excludes them by default — they are managed
+         *     through their HAND.toml, not as standalone prompt-owning agents.
+         *
+         *     This is a read-only aggregation over existing kernel methods
+         *     (`agent_registry().list_arcs()` + `list_prompt_versions`); it adds no
+         *     new storage and no new kernel trait method. A store error for any
+         *     single agent degrades that agent's row to a zero-version summary
+         *     rather than failing the whole response.
+         */
+        get: operations["list_prompts_overview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/prompts/versions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a prompt version by ID */
+        get: operations["get_prompt_version"];
+        put?: never;
+        post?: never;
+        /** Delete a prompt version */
+        delete: operations["delete_prompt_version"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/prompts/versions/{id}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Activate a prompt version */
+        post: operations["activate_prompt_version"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3780,6 +6888,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/providers/ollama/detect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Check for a local Ollama server */
+        get: operations["detect_ollama"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/providers/{name}": {
         parameters: {
             query?: never;
@@ -3812,6 +6937,37 @@ export interface paths {
          *     the in-memory override and config.toml so it persists across restarts.
          */
         post: operations["set_default_provider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/providers/{name}/discovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * PUT /api/providers/{name}/discovery — Toggle live model discovery (#6702).
+         * @description Body: `{ "discover_models": true }`.
+         *
+         *     Model discovery used to be reachable only through the hard-coded local
+         *     provider ids, so a custom OpenAI-compatible endpoint registered under its
+         *     own id stayed at `model_count: 0` forever with no UI action to change that.
+         *     Flipping the flag here puts the provider on exactly the same probe path as
+         *     a built-in local one: the periodic probe loop, `POST .../test`, and the
+         *     live-model filter applied to `/api/models`.
+         *
+         *     The preference is operator state, so it is stored where the operator's other provider preferences already live — `data/provider_discovery.json` — and applied over the catalog at boot.
+         *     It deliberately does not go into the provider's own `providers/{name}.toml`: the boot-time registry sync rewrites those files from the registry, and no registry-shipped file carries `discover_models` at all, so a toggle written there was cleared by the next restart (#8407).
+         *     The setting therefore survives restarts for every provider, built-in ids included.
+         */
+        put: operations["set_provider_discovery"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3902,6 +7058,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/provisioning/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/provisioning/status — what the deployment's provisioning tree owns, and whether it has drifted.
+         * @description `resources[].drifted` is true when the declaring file on disk no longer hashes to what was applied, which is the resource-level equivalent of comparing a ConfigMap's `checksum/config` annotation against `GET /api/config/status`.
+         *     A drifted resource means the tree moved and the daemon has not been rolled; it does **not** mean the running resource is broken.
+         *
+         *     `failures[]` carries one entry per file the last reconcile refused, with the reason already formatted for an operator.
+         *     A malformed manifest never fails the boot, so this endpoint is the only place that record survives after the boot log has scrolled.
+         *
+         *     Authenticated like every other `/api/*` route. It exposes paths and checksums, never manifest contents.
+         */
+        get: operations["provisioning_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/queue/status": {
         parameters: {
             query?: never;
@@ -3911,6 +7093,102 @@ export interface paths {
         };
         /** GET /api/queue/status — Command queue status and occupancy. */
         get: operations["queue_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/ready — Readiness probe (public, no auth required).
+         * @description Distinct from `/api/health` on purpose. `/api/health` answers "is this
+         *     process alive?" and always returns 200 while the HTTP server can respond,
+         *     so a Kubernetes `livenessProbe` pointed at it never restarts a pod over a
+         *     recoverable storage or provider incident. This endpoint answers "can this
+         *     process accept work?" and returns 503 when a dependency required to do so
+         *     is unavailable, which is what removes the pod from Service endpoints
+         *     without killing it.
+         *
+         *     The body is deliberately minimal — check names and a coarse status only.
+         *     It carries no version, hostname, provider id, model name, path, or error
+         *     text, because an unauthenticated caller reaches it; detailed diagnostics
+         *     remain behind `GET /api/health/detail`.
+         */
+        get: operations["ready"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/registry/content/{content_type}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace registry content
+         * @description Same as POST but always allows overwriting existing files.
+         */
+        put: operations["update_registry_content"];
+        /**
+         * Create registry content with optional overwrite
+         * @description Accepts JSON form values, converts to TOML, and writes to the appropriate
+         *     directory under `~/.librefang/`.
+         *
+         *     Query parameters:
+         *     - `allow_overwrite=true` — allow overwriting an existing file (default: false).
+         *
+         *     For provider files, the in-memory model catalog is refreshed after the write
+         *     so new models / provider changes are available immediately without a restart.
+         */
+        post: operations["create_registry_content"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/registry/schema": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List registry content schemas */
+        get: operations["registry_schema"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/registry/schema/{content_type}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a schema by registry content type */
+        get: operations["registry_schema_by_type"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3932,6 +7210,17 @@ export interface paths {
          * POST /api/restore — Restore kernel state from a backup archive.
          * @description Accepts a JSON body with `{"filename": "librefang_backup_20260315_120000.zip"}`.
          *     The file must exist in `<home_dir>/backups/`.
+         *
+         *     Two optional fields narrow what gets written:
+         *
+         *     - `keep_config` (bool, default `false`) skips `config.toml`, so the target
+         *       keeps its own API key, bind port and paths (clone mode).
+         *     - `components` (array of strings) limits the restore to the named
+         *       components — `config`, `cron_jobs`, `hand_state`, `custom_models`,
+         *       `agents`, `skills`, `workflows`, `data`. **Omit the field** to restore
+         *       everything; `[]` and any unrecognised name are rejected with `400` rather
+         *       than quietly restoring nothing. Archive entries no component owns are
+         *       restored regardless of the selection.
          *
          *     **Warning**: This overwrites existing state files. The daemon should be
          *     restarted after a restore for all changes to take effect.
@@ -4058,6 +7347,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/sessions/search?q=...&agent_id=... — Full-text search across session content. */
+        get: operations["search_sessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{id}": {
         parameters: {
             query?: never;
@@ -4069,7 +7375,14 @@ export interface paths {
         get: operations["get_session"];
         put?: never;
         post?: never;
-        /** DELETE /api/sessions/:id — Delete a session. */
+        /**
+         * DELETE /api/sessions/:id — Delete a session.
+         * @description Cascades to every descendant session (#7752) — deleting a session that
+         *     spawned sub-agent runs takes the whole delegated subtree with it. The
+         *     response body reports what actually came down rather than a bare 204, so
+         *     a caller who only asked to delete one id can tell a subtree was removed
+         *     (#7991 review).
+         */
         delete: operations["delete_session"];
         options?: never;
         head?: never;
@@ -4120,6 +7433,39 @@ export interface paths {
         patch: operations["patch_session_model"];
         trace?: never;
     };
+    "/api/sessions/{id}/reasoning": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * PATCH /api/sessions/:id/reasoning — Set or clear a per-session
+         *     reasoning-effort override (#8591).
+         * @description Body: `{"reasoning_effort": "xhigh"}` to pin, `{"reasoning_effort": null}`
+         *     to clear and restore the agent/global default. `reasoning_mode` is accepted
+         *     as a deprecated alias key (#8591 naming); `reasoning_effort` wins if both
+         *     are present.
+         *
+         *     The token is validated with [`librefang_types::config::ReasoningMode::new`]
+         *     — structural validation only (non-empty, bounded, no whitespace), because
+         *     the vocabulary is per-model catalog data and an open token like `minimal`
+         *     or a gateway-declared one must be settable. Whether the *effective* model
+         *     accepts it is enforced where the model is known: the catalog's declared
+         *     policy coerces an out-of-set token to the nearest supported rung with a
+         *     warning. The resolution order per turn is
+         *     frame > session > agent > global > compiled default.
+         */
+        patch: operations["patch_session_reasoning"];
+        trace?: never;
+    };
     "/api/shutdown": {
         parameters: {
             query?: never;
@@ -4137,6 +7483,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skillhub/browse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Browse Skillhub skills */
+        get: operations["skillhub_browse"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skillhub/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Install a Skillhub skill */
+        post: operations["skillhub_install"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skillhub/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search the Skillhub catalog */
+        get: operations["skillhub_search"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skillhub/skill/{slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Skillhub skill details */
+        get: operations["skillhub_skill_detail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/skills": {
         parameters: {
             query?: never;
@@ -4147,6 +7561,9 @@ export interface paths {
         /**
          * GET /api/skills — List installed skills.
          * @description `categories` always reflects all skills regardless of the `?category=` filter.
+         *
+         *     Each item carries both directions of a skill's tool relationship, named so they cannot be confused (#8445): `tools_count` counts the tools the skill *provides*, while `required_tools` / `required_tools_count` / `required_capabilities` echo the manifest's `[requirements]` table, i.e. what the agent must be granted for the skill to run.
+         *     The `required_*` lists are always present; a skill that declares nothing reports empty lists, which is a different fact from "unknown".
          */
         get: operations["list_skills"];
         put?: never;
@@ -4247,6 +7664,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skills/pending/{id}/propose-to-registry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/skills/pending/{id}/propose-to-registry — open a PR
+         *     contributing a *pending* candidate to the configured public skill
+         *     registry, without first approving it into the active registry (#5819).
+         * @description The candidate carries everything a contribution needs (`name`,
+         *     `description`, `prompt_context`). We stage it as an
+         *     [`librefang_skills::InstalledSkill`] in a throwaway temp directory and
+         *     reuse the same fork/push/PR machinery as the installed-skill route
+         *     (`run_registry_proposal`). For an update candidate (`kind = update`,
+         *     `target_skill_id` set), the target skill's evolution history is pulled in
+         *     so the PR description carries the version diff / changelog. The temp
+         *     directory is removed once the proposal returns.
+         */
+        post: operations["propose_pending_to_registry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/skills/pending/{id}/reject": {
         parameters: {
             query?: never;
@@ -4261,6 +7707,45 @@ export interface paths {
          *     without promoting.
          */
         post: operations["reject_pending_candidate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/registry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/skills/registry — List official skills from the local registry cache (~/.librefang/registry/skills). */
+        get: operations["list_skill_registry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/reload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/skills/reload — Rescan `~/.librefang/skills/` and refresh the in-memory registry.
+         *     Use this after dropping a skill directory into the skills folder manually (install/uninstall via API already reload automatically).
+         *     Outside Stable mode, returns `{"status":"reloaded","count":N}`.
+         *     In Stable mode the registry is frozen: new skill directories are NOT loaded, only the on-disk content of already-loaded skills is refreshed, and the response reports this honestly as `{"frozen":true,"refreshed":[...],"skipped_new":[...],"detail":...}` (#6540).
+         */
+        post: operations["reload_skills"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4284,6 +7769,213 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skills/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get detailed information about a specific skill, including linked files,
+         *     tags, evolution history, and readiness status.
+         * @description `tools` lists the tools the skill *provides*; `required_tools` and `required_capabilities` list what it *needs* from the host, from the manifest's `[requirements]` table (#8445).
+         *     Both `required_*` lists are always present and empty when the skill declares nothing.
+         */
+        get: operations["get_skill_detail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{name}/evolve/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /api/skills/{name}/evolve/delete — delete a locally-evolved skill. */
+        post: operations["evolve_delete_skill"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{name}/evolve/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /api/skills/{name}/evolve/file — add a supporting file. */
+        post: operations["evolve_write_file"];
+        /**
+         * DELETE /api/skills/{name}/evolve/file — remove a supporting file.
+         *     Path is supplied via the `?path=` query string since axum's DELETE
+         *     body handling is inconsistent across clients.
+         */
+        delete: operations["evolve_remove_file"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{name}/evolve/patch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /api/skills/{name}/evolve/patch — fuzzy find-and-replace. */
+        post: operations["evolve_patch_skill"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{name}/evolve/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /api/skills/{name}/evolve/rollback — roll back to previous version. */
+        post: operations["evolve_rollback_skill"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{name}/evolve/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /api/skills/{name}/evolve/update — full-rewrite prompt_context. */
+        post: operations["evolve_update_skill"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{name}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/skills/{name}/file?path=... — return the contents of a
+         *     supporting file so the dashboard can render it. Share the same
+         *     security rules as `skill_read_file` (no absolute paths, no traversal,
+         *     must resolve within the skill directory, size-capped).
+         */
+        get: operations["get_supporting_file"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{name}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/skills/{name}/history — how this skill changed over time.
+         * @description Returns an array of snapshots, newest first. Each entry carries the full
+         *     `skill.toml` and `prompt_context.md` so the dashboard can render a diff
+         *     between consecutive versions and offer a one-click restore.
+         */
+        get: operations["list_skill_history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{name}/history/{version_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/skills/{name}/history/{version_id}/restore — restore a skill to a
+         *     prior snapshot.
+         * @description The restore *is* the operation: the stored `skill.toml` +
+         *     `prompt_context.md` are written back under the per-skill lock, with
+         *     `[skill].version` bumped past the live one, and the resulting state is
+         *     recorded as a fresh `restore` snapshot — it is not a rollback to "the
+         *     version before this one". A row recorded before the skill's last
+         *     delete/uninstall is refused: the directory is a later install under the
+         *     same name.
+         */
+        post: operations["restore_skill_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{name}/propose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/skills/{name}/propose — open a PR contributing this skill
+         *     to the configured public skill registry.
+         * @description Forks the registry repo under the authenticated GitHub user, pushes
+         *     the skill files to a fresh branch, and opens a pull request with an
+         *     auto-generated description (metadata + evolution changelog). Requires
+         *     a `GITHUB_TOKEN` (env or vault).
+         */
+        post: operations["propose_skill_to_registry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/status": {
         parameters: {
             query?: never;
@@ -4300,6 +7992,133 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List tasks filtered by status or assignee
+         * @description This is the primary RESTful list endpoint. The legacy /api/tasks/list endpoint
+         *     remains for backwards compatibility.
+         *
+         *     Every filter and the window go into the SQL statement. They used to be applied to the fully materialised list — `?assigned_to=` by `retain`, `?limit=` by `truncate` — so asking for ten tasks assigned to one agent still built one `serde_json::Value` for every row in the table first, and `task_queue` only ever loses terminal rows (#8219).
+         *     `total` keeps its meaning: rows matching the filters before the window, not the page length.
+         */
+        get: operations["task_queue_list_root"];
+        put?: never;
+        /**
+         * POST /api/tasks — Enqueue a task on behalf of an external caller.
+         * @description Body: `{"title": "...", "description": "...", "assigned_to": "<agent-id|name>"?, "created_by": "<agent-id>"?, "priority": <int>?, "timeout_secs": <uint>?}`
+         *
+         *     Wraps `KernelHandle::task_post` so HTTP clients (skill subprocesses,
+         *     cron scripts, external integrations) can enqueue tasks without a
+         *     runtime/agent context. The agent-side `task_post` tool keeps the
+         *     caller's agent id automatically.
+         *     Authenticated HTTP requests use the caller's stable user id for
+         *     provenance and ignore a body-supplied `created_by` value.
+         *
+         *     `priority` orders the claim queue (higher first, ties by age) and
+         *     `timeout_secs` overrides `[task_board] claim_ttl_secs` for this task —
+         *     both are enforced by the kernel, not merely recorded.
+         *
+         *     An `assigned_to` that names no known agent is rejected with 400 rather
+         *     than stored: `task_claim` refuses an unknown agent, so such a row would
+         *     sit `pending` forever with nothing to say why.
+         */
+        post: operations["task_queue_post_root"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List tasks filtered by status
+         * @description `total` is the number of rows matching the filter, not the length of the page, so a client that passes `?limit=` can tell how many more there are.
+         */
+        get: operations["task_queue_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get task queue status */
+        get: operations["task_queue_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a queued task */
+        get: operations["task_queue_get"];
+        put?: never;
+        post?: never;
+        /** Delete a queued task */
+        delete: operations["task_queue_delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update task status
+         * @description Body: `{"status": "pending"}` or `{"status": "cancelled"}`
+         *     - `pending`: resets a failed task so it can be re-claimed; active tasks
+         *       must not be re-queued because that can cause duplicate execution
+         *     - `cancelled`: cancels a pending/in_progress task
+         *
+         *     A transition the task's current state does not allow (for example `pending` on a completed task, or `cancelled` on an already-cancelled one) answers 409 Conflict; 404 is reserved for an id that does not exist.
+         */
+        patch: operations["task_queue_patch"];
+        trace?: never;
+    };
+    "/api/tasks/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retry a task
+         * @description In-progress tasks cannot be retried to prevent duplicate execution.
+         */
+        post: operations["task_queue_retry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/templates": {
         parameters: {
             query?: never;
@@ -4310,7 +8129,11 @@ export interface paths {
         /** GET /api/templates — List available agent templates. */
         get: operations["list_agent_templates"];
         put?: never;
-        post?: never;
+        /**
+         * POST /api/templates — Create an operator-authored agent type.
+         * @description The body is the flat editor shape; `name` is required here because there is no URL segment to take it from.
+         */
+        post: operations["create_agent_type"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4326,12 +8149,230 @@ export interface paths {
         };
         /** GET /api/templates/:name — Get template details. */
         get: operations["get_agent_template"];
+        /**
+         * PUT /api/templates/:name — Apply the flat editor shape as a **patch** over the stored manifest.
+         * @description This is a read-modify-write, and that is load-bearing rather than incidental (#7740).
+         *     The flat shape carries seven of `AgentManifest`'s fifty-eight fields.
+         *     Rebuilding the document from the request body and writing it over the file — which is what the endpoint did on the branch this replaces — resets the other fifty-one to their defaults and answers 200: `[[triggers]]`, `[compaction]`, `max_history_messages`, `mcp_servers`, `tool_allowlist`, `session_mode`, `[workspaces]`, `channels`, `[exec_policy]` and `fallback_models` all disappear the first time anyone opens the editor and saves.
+         *
+         *     So the stored manifest is parsed first and the body applied over it.
+         *     A key the client did not send leaves its field untouched; a key it did send is written through verbatim, including an empty string, because "the operator cleared this" and "the client did not mention it" are different instructions and only a typed `Option` can tell them apart.
+         */
+        put: operations["update_agent_type"];
+        post?: never;
+        /**
+         * DELETE /api/templates/:name — Remove an operator-authored agent type.
+         * @description Only reaches `agent-types/`. A name that resolves to a live agent is refused with the same
+         *     managed-elsewhere conflict `PUT` uses — deleting an agent is `DELETE /api/agents/{id}`.
+         */
+        delete: operations["delete_agent_type"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/templates/{name}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/templates/{name}/history — how this template's config changed over time. */
+        get: operations["list_template_history"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/templates/{name}/history/{version_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /api/templates/{name}/history/{version_id}/restore — restore a template to a prior version. */
+        post: operations["restore_template_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/templates/{name}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/templates/:name/promote — open a PR contributing this agent
+         *     type to the configured public registry.
+         * @description Runs the privacy scan first and refuses to publish when a finding sits
+         *     inside a field the sanitiser keeps (`removed_by_sanitizer == false`),
+         *     so a credential or private endpoint pasted into free text cannot reach
+         *     a public git history. Then it sanitizes the manifest (stripping private
+         *     fields), renders it as TOML, forks the registry repo, pushes the file to
+         *     `agent-types/<name>/agent.toml`, and opens a pull request.
+         *     Requires `GITHUB_TOKEN` (env or vault).
+         */
+        post: operations["promote_agent_type"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/templates/{name}/registry-diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/templates/:name/registry-diff — Compare local agent type with its registry original.
+         * @description Scoped to `TemplateSource::AgentType` like `restore_from_registry` — a name that only resolves
+         *     through a live agent's own workspace manifest has nothing `restore` can ever act on, so a diff
+         *     offered for it is a comparison for a control that cannot succeed (#8042).
+         */
+        get: operations["get_agent_type_registry_diff"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/templates/{name}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/templates/:name/restore — Overwrite local agent type with the registry version.
+         * @description Records two snapshots, because this write destroys the local copy by design.
+         *     A manifest whose current content came from a hand-edit of the file has no snapshot anywhere, so the pre-restore content is recorded first (`pre-registry-restore`) — otherwise, after the overwrite, that content is gone from disk and was never in history either, leaving nothing to go back to.
+         *     That first snapshot is a precondition, not a courtesy: if it fails the route answers 500 and writes nothing, because proceeding would destroy the only copy of the content it just failed to save.
+         *     The post-restore content is then recorded too (`registry-restore`), so `GET /api/templates/{name}/history` reports the registry copy as current rather than the previous dashboard save.
+         *     That second one is best-effort — losing it costs a history row, not the manifest.
+         */
+        post: operations["restore_agent_type_from_registry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/templates/{name}/toml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/templates/:name/toml — Get the raw TOML content of a template. */
+        get: operations["get_agent_template_toml"];
+        /**
+         * PUT /api/templates/:name/toml — Replace the template manifest with raw TOML.
+         * @description Accepts the full manifest as `text/plain` TOML. Parses, validates, and persists it.
+         *     This is the full-manifest counterpart of the flat-shape `PUT /templates/{name}`.
+         *
+         *     Three contracts worth stating before touching this handler:
+         *
+         *     - **Identity is pinned to the URL.** The document's `name` key is overwritten with the path segment, so an operator who edits `name = "…"` in the raw-TOML tab gets a 200 whose response carries the URL's name — the same deliberate pin the flat `PUT /templates/{name}` makes.
+         *       It is asserted by `toml_put_pins_the_name_to_the_url_rather_than_the_body`.
+         *     - **Keys the manifest does not recognize are reported, not dropped in silence.**
+         *       `AgentManifest` is `#[serde(default)]` without `deny_unknown_fields` (forward compatibility with manifests written by a newer daemon), so a typo like `sesion_mode` would otherwise parse cleanly, persist, and vanish from the file.
+         *       The handler round-trips the submitted document through `AgentManifest` and reports any top-level key that did not survive as `unknown_keys` in the 200 response, with a `WARN` log naming the template.
+         *     - **Every save is snapshotted into the version history**, with the change source `"toml"`, the same way create and the flat `PUT` snapshot theirs.
+         *       A write path that skips the snapshot makes `GET /api/templates/{name}/history` report the previous save as current while the file on disk is something else, and a history that is silently incomplete is worse than none because nothing distinguishes the two.
+         */
+        put: operations["put_agent_template_toml"];
+        /**
+         * POST /api/templates/{name}/toml — Create a new agent type from raw TOML, in one write (#8028).
+         * @description The dashboard's original create flow was `POST /api/templates` (name + description over a
+         *     default manifest) followed immediately by `PUT /api/templates/{name}/toml` (the manifest the
+         *     operator actually authored). That leaves a half-built stub on disk if the second call fails —
+         *     with no way to retry it, since a repeated `POST /api/templates` now answers 409 — and records
+         *     two version-history snapshots for the one document the operator meant to create.
+         *
+         *     This endpoint takes the full manifest up front and claims the name atomically, the same claim
+         *     [`create_agent_type`] uses for the flat-shape create, so the type exists in exactly one form
+         *     from the first successful write and history carries exactly one snapshot for it.
+         */
+        post: operations["post_agent_template_toml"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/terminal/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Check terminal availability */
+        get: operations["terminal_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/terminal/windows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List terminal windows */
+        get: operations["list_terminal_windows"];
+        put?: never;
+        /** Create a terminal window */
+        post: operations["create_terminal_window"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/terminal/windows/{window_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a terminal window */
+        delete: operations["delete_terminal_window"];
+        options?: never;
+        head?: never;
+        /** Rename a terminal window */
+        patch: operations["rename_terminal_window"];
         trace?: never;
     };
     "/api/tools": {
@@ -4496,6 +8537,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/usage/by-model/performance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/usage/by-model/performance — Get model performance metrics including latency statistics. */
+        get: operations["usage_by_model_performance"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/usage/daily": {
         parameters: {
             query?: never;
@@ -4505,6 +8563,23 @@ export interface paths {
         };
         /** GET /api/usage/daily — Get daily usage breakdown for the last 7 days. */
         get: operations["usage_daily"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/usage/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/usage/export — Stream raw usage events for a date range as CSV. */
+        get: operations["usage_export"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4562,6 +8637,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/users/me/avatar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/users/me/avatar — the calling credential's own stored image.
+         * @description # Why this route exists at all
+         *
+         *     The dashboard attaches the bearer token by allowlist (`AUTHENTICATED_IMAGE_PATH_RE` in `dashboard/src/api.ts`), and that allowlist admits only `[A-Za-z0-9_-]+` per path segment — deliberately, so that `/` and `.` cannot appear where an id is expected.
+         *     A **user name** is not such a segment: `encodeURIComponent("Juan Pérez")` is `Juan%20P%C3%A9rez`, and `%` is not in the class, so the image would simply never load.
+         *     Widening the class to admit `%XX` would readmit `%2F`, which decodes to `/` — the traversal the allowlist exists to prevent — so the fix belongs here rather than in the regex.
+         *
+         *     `me` is a literal, so this path has **no client-controlled segment at all**: the subject comes from the credential, exactly as it does for [`crate::routes::authz::whoami`].
+         *     That is the same property [`librefang_types::media::avatar_path`] documents for the agent route — no part of the path comes from the request — restored for the one caller that cannot express it by name.
+         *
+         *     The `{name}` sibling stays, because an Admin legitimately reads someone else's picture.
+         *
+         *     # A user literally named `me`
+         *
+         *     `matchit` resolves the static segment first, so `/api/users/me/avatar` never reaches the `{name}` route — and because this node is `GET`-only it owns the whole path, which means the `POST` and `DELETE` registered on the sibling do not answer under it either.
+         *     A `[[users]]` entry named `me` therefore cannot be fetched by an Admin, and cannot be *given* an avatar through the API at all.
+         *
+         *     They are not locked out of their own: this route resolves the credential and then calls the same handler, so a person named `me` still sees their own picture, and every non-avatar route on that name (`PATCH /api/users/me/identity`, `PUT /api/users/me`, the policy and provider-key siblings) is unaffected because none of them has a literal namesake.
+         *
+         *     The corner is the price of the read path having no client-controlled segment, and it is recorded here rather than papered over.
+         *     Widening the literal node to carry the write verbs would remove it, at the cost of giving `/users/me/avatar` a second meaning — "the caller's avatar" for writes while `{name}` keeps it for everyone else — which is a larger change than this route needs.
+         */
+        get: operations["serve_my_avatar"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/users/{name}": {
         parameters: {
             query?: never;
@@ -4573,6 +8687,141 @@ export interface paths {
         put: operations["update_user"];
         post?: never;
         delete: operations["delete_user"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{name}/avatar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/users/{name}/avatar — the stored image.
+         * @description Authenticated like every other `/api/` route, which is the point: the alternative placement under `~/.librefang/dashboard/` would have been an unauthenticated GET.
+         */
+        get: operations["serve_user_avatar"];
+        put?: never;
+        /**
+         * POST /api/users/{name}/avatar — store an image as this user's avatar.
+         * @description `POST` rather than `PUT`, matching `POST /api/agents/{id}/avatar`: the two are one feature on two resources, and a caller reading one route should not have to discover that the other spells the same operation differently.
+         *
+         *     Not reachable for a `[[users]]` entry named `me`, whose path is shadowed by the literal read route — see [`serve_my_avatar`].
+         */
+        post: operations["upload_user_avatar"];
+        /** DELETE /api/users/{name}/avatar — remove the stored image. */
+        delete: operations["delete_user_avatar"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{name}/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["user_groups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{name}/identity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** PATCH /api/users/{name}/identity — store or clear this user's emoji. */
+        patch: operations["update_user_identity"];
+        trace?: never;
+    };
+    "/api/users/{name}/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_user_policy"];
+        /**
+         * PUT /api/users/{name}/policy — upsert the per-user RBAC M3 policy slice.
+         * @description Body shape:
+         *     ```json
+         *     {
+         *       "tool_policy":        {...} | null,
+         *       "tool_categories":    {...} | null,
+         *       "memory_access":      {...} | null,
+         *       "channel_tool_rules": {"telegram": {...}, ...}
+         *     }
+         *     ```
+         *
+         *     Each top-level key is independently optional:
+         *       * key absent       → preserve existing value (so a partial edit
+         *                            from the dashboard never clobbers a section
+         *                            the form didn't expose),
+         *       * key present null → clear the field,
+         *       * key present obj  → replace.
+         *
+         *     `channel_tool_rules` collapses absent/null to "preserve" (use an empty
+         *     object `{}` to clear all rules), since a `null` map is rarely what an
+         *     operator means.
+         *
+         *     Owner-only — covered by `middleware::is_owner_only_write` which gates
+         *     every mutating call under `/api/users*`. Per-user policy edits change
+         *     someone's authorization surface, which is unambiguously an Owner action.
+         */
+        put: operations["update_user_policy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{name}/provider-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_user_provider_keys"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{name}/provider-keys/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["set_user_provider_key"];
+        post?: never;
+        delete: operations["delete_user_provider_key"];
         options?: never;
         head?: never;
         patch?: never;
@@ -4622,6 +8871,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/vault/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["vault_list_keys"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vault/keys/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["vault_put_key"];
+        post?: never;
+        delete: operations["vault_delete_key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/version": {
         parameters: {
             query?: never;
@@ -4656,6 +8937,157 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/webhooks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List webhook subscriptions with secrets redacted */
+        get: operations["list_webhooks"];
+        put?: never;
+        /**
+         * Create a webhook subscription
+         * @description Honours `Idempotency-Key` (#3637): when set, a duplicate request
+         *     with the same key + same body replays the cached response instead
+         *     of creating a second subscription. A different body under the same
+         *     key is rejected with 409 Conflict.
+         */
+        post: operations["create_webhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/webhooks/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List event webhook subscriptions */
+        get: operations["list_event_webhooks"];
+        put?: never;
+        /** Create an event webhook subscription */
+        post: operations["create_event_webhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/webhooks/events/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update an event webhook subscription */
+        put: operations["update_event_webhook"];
+        post?: never;
+        /** Delete an event webhook subscription */
+        delete: operations["delete_event_webhook"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/webhooks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a webhook subscription */
+        get: operations["get_webhook"];
+        /** Update a webhook subscription */
+        put: operations["update_webhook"];
+        post?: never;
+        /** Delete a webhook subscription */
+        delete: operations["delete_webhook"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/webhooks/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a test event to a webhook
+         * @description Includes HMAC-SHA256 signature in `X-Webhook-Signature` header when
+         *     the webhook has a secret configured.
+         */
+        post: operations["test_webhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflow-templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/workflow-templates — List all workflow templates with optional search/filter. */
+        get: operations["list_workflow_templates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflow-templates/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/workflow-templates/:id — Get full template details. */
+        get: operations["get_workflow_template"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflow-templates/{id}/instantiate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /api/workflow-templates/:id/instantiate — Create a live workflow from a template. */
+        post: operations["instantiate_template"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workflows": {
         parameters: {
             query?: never;
@@ -4674,7 +9106,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/workflows/{id}": {
+    "/api/workflows/operator/pending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List workflow runs waiting for an operator
+         * @description Returns `200` with a (possibly empty) array of rows in the same shape
+         *     as the single-run GET endpoint.
+         */
+        get: operations["list_pending_operator_workflow_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/workflows/runs/:run_id — Get detailed info for a single workflow run. */
+        get: operations["get_workflow_run"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/runs/{run_id}/cancel": {
         parameters: {
             query?: never;
             header?: never;
@@ -4682,11 +9152,167 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
+        put?: never;
+        /**
+         * POST /api/workflows/runs/:run_id/cancel — Cancel a workflow run.
+         * @description Transitions `Pending`, `Running`, or `Paused` runs to `Cancelled`.
+         *     Returns 200 with `{"run_id": ..., "state": "cancelled"}` on success,
+         *     400 for a malformed run ID, 404 if the run does not exist, or 409 if
+         *     the run is already in a terminal state (includes `{"state": <state>}`
+         *     so callers can distinguish completed vs failed vs cancelled conflicts).
+         */
+        post: operations["cancel_workflow_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/runs/{run_id}/operator": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect an operator pause in a workflow run
+         * @description - 200 — `{run_id, workflow_id, workflow_name, step_name,
+         *       operator_step_index, artifact, actions, started_at, paused_at}`
+         *     - 400 — malformed run ID.
+         *     - 404 — run not found.
+         *     - 409 — run is not paused or not at an operator step (so the
+         *       dashboard can render a "not awaiting operator review" hint instead
+         *       of an empty button bar).
+         */
+        get: operations["inspect_workflow_operator_pause"];
+        put?: never;
+        /**
+         * POST /api/workflows/runs/:run_id/operator — Resolve a paused operator
+         *     step with an operator decision and drive the workflow forward (#5133).
+         * @description Auth: goes through the normal auth layer (NOT on the public allowlist).
+         *     The authenticated operator is the security boundary for this resolution
+         *     — no resume token is required (unlike the generic `/resume` endpoint).
+         *
+         *     - 200 `{"run_id":..,"state":"running"}` — resolution accepted; the run
+         *       resumes asynchronously (Approve/Edit/Input) or has been marked Failed
+         *       (Reject).
+         *     - 400 — malformed run ID / unknown action / missing required payload.
+         *     - 404 — run not found.
+         *     - 409 — run not paused, not an operator-step pause, or the action is
+         *       not authorised at this step.
+         */
+        post: operations["operator_action_workflow_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/runs/{run_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/workflows/runs/:run_id/pause — Pause a workflow run.
+         * @description Returns 200 with `{"run_id": "...", "resume_token": "<uuid>"}` on success.
+         *
+         *     **SECURITY**: the `resume_token` in the response body is the ONLY surface
+         *     from which the plaintext token is ever visible. Do not log this response.
+         *
+         *     Returns 404 if the run is not found, 409 if the run is already paused
+         *     (with the existing token hash) or already terminal.
+         */
+        post: operations["pause_workflow_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/runs/{run_id}/rerun": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/workflows/runs/:run_id/rerun — Re-run a previous run with the same parameters.
+         * @description Looks up the original run and starts a fresh run of the same workflow with the original run's `input`, returning the new run's id.
+         *     The original run is left untouched, so this is a non-destructive repeat of what actually executed rather than a re-submission of caller-supplied params.
+         *     Returns 202 with `{"run_id": ...}` on success, 400 for a malformed run id, and 404 if the original run (or the workflow it referenced) no longer exists.
+         */
+        post: operations["rerun_workflow_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/runs/{run_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/workflows/runs/:run_id/resume — Resume a paused workflow run.
+         * @description Returns 200 with `{"run_id": "...", "state": "running"}` immediately after
+         *     the resume is initiated. The actual workflow continues asynchronously.
+         *
+         *     Returns 401 if the resume token does not match.
+         *     Returns 404 if the run is not found.
+         *     Returns 409 if the run is not paused or is a DAG workflow (unsupported).
+         */
+        post: operations["resume_workflow_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/workflows/:id — Get a single workflow by ID. */
+        get: operations["get_workflow"];
         /** PUT /api/workflows/:id — Update an existing workflow. */
         put: operations["update_workflow"];
         post?: never;
         /** DELETE /api/workflows/:id — Remove a workflow. */
         delete: operations["delete_workflow"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/{id}/dry-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /api/workflows/:id/dry-run — Validate and preview a workflow without executing it. */
+        post: operations["dry_run_workflow"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -4707,10 +9333,11 @@ export interface paths {
          *     in the background and a 202 is returned immediately with `{"run_id":"..."}`.
          *     The caller can poll `GET /api/workflows/runs/{run_id}` to track progress.
          *
-         *     With `?wait=true` the request blocks until completion (original behavior,
-         *     kept for backward compat). With `?wait=true&timeout_ms=N` the block is
-         *     capped at N milliseconds; if the run hasn't finished, 202 is returned
-         *     and the run continues in the background.
+         *     With `?wait=true` the request blocks until the executor returns (original behavior, kept for backward compat).
+         *     With `?wait=true&timeout_ms=N` the block is capped at N milliseconds; if the run hasn't finished, 202 is returned and the run continues in the background.
+         *
+         *     "The executor returned" is not the same as "the workflow finished": a run that reaches a `mode = "approval"` / `mode = "operator"` step suspends there, and a suspended run answers `202 {"status":"paused"}` with the pause reason rather than `200 {"status":"completed"}`.
+         *     Its `output` is the artifact put in front of the reviewer, not the workflow's result.
          */
         post: operations["run_workflow"];
         delete?: never;
@@ -4726,7 +9353,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /api/workflows/:id/runs — List runs for a workflow. */
+        /**
+         * GET /api/workflows/:id/runs — List runs for the workflow named in the path.
+         * @description `steps_completed` and `total_steps` are deliberately not a fraction, and a client that renders them as one will be wrong in both directions.
+         *     `steps_completed` counts *executions* — the entries in `step_results` — while `total_steps` counts the steps the workflow *defines*.
+         *     A `StepMode::Loop` step pushes one result per iteration, so a one-step workflow looping five times reports `steps_completed: 5, total_steps: 1`; a `StepMode::Conditional` step that is skipped pushes none, so a fully completed four-step workflow can report `steps_completed: 2, total_steps: 4`.
+         *     The field `total_steps` actually bounds is `current_step_index`, which is an index into the workflow's step list; that pair is the one safe to render as "step 2 of 4".
+         */
         get: operations["list_workflow_runs"];
         put?: never;
         post?: never;
@@ -4876,11 +9509,80 @@ export interface components {
             /** Format: int64 */
             sessions_24h: number;
         };
+        /**
+         * @description POST /api/approvals/session/{session_id}/approve_all — Approve all pending
+         *     approvals for the given session on a best-effort per-item basis.
+         *
+         *     Mirrors Hermes-Agent's `resolve_gateway_approval(session_key, "once",
+         *     resolve_all=True)`.  TOTP pre-check is enforced — if any pending request
+         *     requires TOTP, the entire batch is rejected before any mutation.
+         */
+        ApproveAllForSessionRequest: {
+            /**
+             * @description Optional count of approvals the caller expects to be pending.
+             *     If provided, the server verifies the actual pending count matches
+             *     before approving.  Returns 409 Conflict if the count changed.
+             */
+            expected_count?: number | null;
+            /**
+             * @description Optional list of approval IDs the caller expects to be pending.
+             *     If provided, the server verifies the actual pending set matches before
+             *     approving.  Returns 409 Conflict if a new high-risk approval landed
+             *     between the operator viewing the list and clicking approve_all.
+             */
+            expected_ids?: string[] | null;
+        };
         /** @description A file attachment reference (from a prior upload). */
         AttachmentRef: {
             content_type?: string;
             file_id: string;
             filename?: string;
+        };
+        /**
+         * @description Response body for `GET /api/authz/check`.
+         *
+         *     Dashboard surfaces (when added) MUST display the disclaimer that
+         *     goes with `scope = "user_policy_only"`: "User-policy decision only —
+         *     runtime gate may differ" because per-agent `ToolPolicy` and global
+         *     `ApprovalPolicy.channel_rules` are not consulted by this endpoint.
+         *     Today no dashboard page consumes this endpoint; new consumers must
+         *     honour that contract before shipping.
+         */
+        AuthzCheckResponse: {
+            /** @description Echoes the `action` query parameter. */
+            action: string;
+            /** @description Convenience flag — true only when `decision == "allow"`. */
+            allowed: boolean;
+            /** @description Echoes the `channel` query parameter, or `null` when omitted. */
+            channel?: string | null;
+            /** @description Decision label: `"allow"`, `"deny"`, or `"needs_approval"`. */
+            decision: string;
+            /**
+             * @description Human-readable reason when the decision is not `allow`. `None`
+             *     for `allow`.
+             */
+            reason?: string | null;
+            /**
+             * @description **Always** `"user_policy_only"`. Marker that this decision is
+             *     computed from the user's RBAC slice alone (Layer A + Layer B in
+             *     [`AuthManager::resolve_decision_for_user`]) and does NOT include
+             *     per-agent `ToolPolicy::check_tool`, global
+             *     `ApprovalPolicy.channel_rules`, or the per-call approval gate.
+             *     The runtime tool-gate may therefore deny or require approval for
+             *     a tool that this endpoint reports as allowed.
+             */
+            scope: string;
+            /** @description Echoes the `user` query parameter (UUID or name as supplied). */
+            user: string;
+        };
+        BaseHolderRequest: {
+            agent_id: string;
+            /**
+             * @description `"rw"` or `"r"`. Defaults to read-only: a knowledge base is a thing to
+             *     read, and an agent that can rewrite the documents every other agent
+             *     reads is a decision the operator should have to make explicitly.
+             */
+            mode?: string | null;
         };
         /** @description Outcome of a single bulk action (delete/start/stop). */
         BulkActionResult: {
@@ -4900,6 +9602,16 @@ export interface components {
         /** @description Outcome of a single bulk-create item. */
         BulkCreateResult: {
             agent_id?: string | null;
+            /**
+             * @description Machine-readable failure reason (`template_not_found`,
+             *     `template_read_failed`, `manifest_too_large`, `signature_invalid`,
+             *     `invalid_manifest`, `agent_already_exists`, `spawn_failed`, …), the
+             *     same codes `POST /api/agents` returns as the response `code` field.
+             *     `error` alone is already translated into nine locales, so a caller
+             *     cannot branch on it to tell "template missing" apart from "template
+             *     unreadable" without substring-matching localized prose (#8112).
+             */
+            code?: string | null;
             error?: string | null;
             index: number;
             name?: string | null;
@@ -4947,6 +9659,13 @@ export interface components {
             hand?: string | null;
             /** @description ClawHub skill slug (e.g., "github-helper"). */
             slug: string;
+            /**
+             * @description Requested version (e.g., "latest"). The dashboard always sends this;
+             *     the installer currently resolves to the latest published version, so
+             *     the field is accepted to keep the request well-formed under
+             *     `deny_unknown_fields` rather than driving version selection yet.
+             */
+            version?: string | null;
         };
         /** @description Request body for cloning an agent. */
         CloneAgentRequest: {
@@ -4970,9 +9689,98 @@ export interface components {
          *     fields (numbers etc.) would need a richer shape.
          */
         ConfigureSidecarBody: {
+            /**
+             * @description Per-instance default agent (`[[sidecar_channels]].agent`) — inbound
+             *     messages on this instance with no more specific binding route here.
+             *     `None` / empty clears the field; omitted entirely leaves an existing
+             *     value untouched only insofar as the whole `agent` key is untouched by
+             *     this form — unlike `values`, there is no partial-update semantics
+             *     here because there's exactly one field, so send the field's current
+             *     value back to keep it.
+             */
+            agent?: string | null;
+            /**
+             * @description Multi-instance support: the unique `[[sidecar_channels]].name` to
+             *     write. Defaults to the path `{name}` (the catalog type) when absent
+             *     or blank, which is exactly today's one-instance-per-type behaviour —
+             *     existing dashboard builds and API callers that never send this field
+             *     keep working unchanged. Set it to a distinct value to configure a
+             *     second (or third, …) instance of the same catalog type — e.g. two
+             *     Telegram bots named `telegram` and `telegram-support`.
+             */
+            instance_name?: string | null;
             values: {
                 [key: string]: string;
             };
+        };
+        CreateBaseRequest: {
+            name: string;
+        };
+        CreateWindowRequest: {
+            name?: string | null;
+        };
+        /** @description Aggregate across the runs retained for one parent. */
+        EphemeralRunRollupView: {
+            /** Format: double */
+            cost_usd: number;
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            input_tokens: number;
+            /** Format: int64 */
+            output_tokens: number;
+            /** Format: int64 */
+            runs: number;
+        };
+        /**
+         * @description Wire-shape for one ephemeral worker run under a parent agent (refs #7752).
+         *
+         *     Mirrors [`librefang_memory::EphemeralRunRow`], defined here as a `utoipa::ToSchema` view so the OpenAPI doc and generated SDKs pick up the shape without forcing utoipa into the memory crate.
+         */
+        EphemeralRunView: {
+            /** @description Agent type whose template supplied the worker's persona, when one was named. */
+            agent_type?: string | null;
+            /**
+             * Format: double
+             * @description Cost billed to the parent for this run.
+             */
+            cost_usd: number;
+            /** @description Why the run failed, when it did. */
+            error?: string | null;
+            finished_at: string;
+            id: string;
+            /** Format: int64 */
+            input_tokens: number;
+            /** Format: int64 */
+            iterations: number;
+            /** @description Caller-supplied mission label, before sanitization into a directory name. */
+            label: string;
+            /** Format: int64 */
+            latency_ms: number;
+            model: string;
+            /** Format: int64 */
+            output_tokens: number;
+            provider: string;
+            /** @description The worker's answer, clipped to the store's text cap. Empty for a failed run. */
+            response: string;
+            started_at: string;
+            /** @description `completed` or `failed`. */
+            status: string;
+            /** @description The task the parent delegated, clipped to the store's text cap. */
+            task: string;
+            /** Format: int64 */
+            tool_calls: number;
+            /**
+             * @description True when the worker hit its per-turn iteration cap and delivered a
+             *     partial answer (#8556) — the run completed, but was cut off.
+             */
+            truncated: boolean;
+            /** @description Uid-style name the worker ran under (`<label>-<8 hex>`). */
+            worker_name: string;
+        };
+        EphemeralRunsResponse: {
+            rollup: components["schemas"]["EphemeralRunRollupView"];
+            runs: components["schemas"]["EphemeralRunView"][];
         };
         /** @description Request to install an extension (integration). */
         ExtensionInstallRequest: {
@@ -4983,6 +9791,53 @@ export interface components {
         ExtensionUninstallRequest: {
             /** @description Extension/integration ID to remove. */
             name: string;
+        };
+        /**
+         * @description Payload for creating or replacing a group.
+         *
+         *     `deny_unknown_fields` matches the users surface: a typo'd key is a 422
+         *     rather than a silently ignored field, which is the difference between an
+         *     operator noticing that `member` should have been `members` and a group
+         *     quietly having nobody in it.
+         */
+        GroupUpsert: {
+            description?: string;
+            members?: string[];
+            name: string;
+            roles?: string[];
+        };
+        /**
+         * @description Wire view of a group.
+         *
+         *     `members` and `roles` are always sorted and de-duplicated — they are stored
+         *     that way, so this view does not re-sort; it just carries the invariant to
+         *     the client. `member_count` is redundant with `members.len()` and present
+         *     because the dashboard's list renders a count per row and should not have to
+         *     depend on the full membership array staying in the list payload if it is
+         *     ever trimmed.
+         */
+        GroupView: {
+            description: string;
+            member_count: number;
+            members: string[];
+            name: string;
+            roles: string[];
+            /**
+             * @description Members that do not resolve to a `[[users]]` entry. Not an error (see
+             *     the module doc-comment on dangling members) — surfaced so the dashboard
+             *     can badge the row rather than the operator discovering it by accident.
+             */
+            unknown_members: string[];
+        };
+        /** @description Request to install a hand from the remote HandsHub marketplace. */
+        HandsHubInstallRequest: {
+            /** @description Stable hand id in the registry index (also the download key). */
+            hand_id: string;
+            /**
+             * @description Override the registry base URL (self-hosted forks, integration tests).
+             *     Falls back to the client's compiled default when omitted.
+             */
+            registry_url?: string | null;
         };
         /** @description Request to inject a message into a running agent's tool-execution loop (#956). */
         InjectMessageRequest: {
@@ -5000,6 +9855,9 @@ export interface components {
         JsonArray: Record<string, never>[];
         /** @description Arbitrary JSON object */
         JsonObject: Record<string, never>;
+        LaneBody: {
+            session_id?: string | null;
+        };
         /** @description Request to send a message to an agent. */
         MessageRequest: {
             /** @description Optional file attachments (uploaded via /upload endpoint). */
@@ -5035,6 +9893,33 @@ export interface components {
             /** @description Whether this message originated from a group chat (vs DM). */
             is_group?: boolean;
             message: string;
+            /**
+             * @description Per-task reasoning effort: `"none"` | `"low"` | `"medium"` | `"high"`
+             *     | `"xhigh"` | `"max"` | `"minimal"` — or any token the target model's
+             *     catalog entry declares (#7946, open vocabulary #8591).
+             *
+             *     Top rung of the resolution order — per-call > per-session
+             *     (`PATCH /api/sessions/{id}/reasoning`) > per-agent (`agent.toml`
+             *     `[thinking] reasoning_effort`) > global (`config.toml` `[thinking]
+             *     reasoning_effort`) > compiled default (the `budget_tokens` bucket).
+             *
+             *     Added alongside [`Self::thinking`] rather than widening it, because the
+             *     boolean is in the wire contract of every existing client and a JSON
+             *     `true` cannot grow a third value without breaking them. The two are not
+             *     redundant either: `thinking: false` merely omits the reasoning opt-in,
+             *     while `reasoning_effort: "none"` sends the provider's explicit non-think
+             *     toggle — the difference between "we did not ask it to think" and "we
+             *     asked it not to", which is the whole point on a model that reasons by
+             *     default.
+             *
+             *     `reasoning_mode` is accepted as a deprecated alias on the wire
+             *     (#8591); responses and documentation use `reasoning_effort`. A body
+             *     carrying both keys fails deserialization as a duplicate field (HTTP
+             *     422) rather than silently picking one — the hand-parsed WS frame and
+             *     session PATCH route do accept both, with `reasoning_effort` winning.
+             * @example high
+             */
+            reasoning_effort?: string | null;
             /** @description Optional sender ID (platform-specific user ID). */
             sender_id?: string | null;
             /** @description Optional sender display name. */
@@ -5062,6 +9947,10 @@ export interface components {
              *     - `Some(true)`: force thinking on (even if the manifest has it off)
              *     - `Some(false)`: force thinking off (even if the manifest has it on)
              *     - `None`: use the manifest/global default
+             *
+             *     Kept as a boolean for backward compatibility. Prefer
+             *     [`Self::reasoning_effort`], which is strictly more expressive and wins
+             *     when both are present (#7946).
              */
             thinking?: boolean | null;
             /** @description Whether the bot was @mentioned in a group message. */
@@ -5106,6 +9995,12 @@ export interface components {
              *     (BC-01 — Telegram/Discord/Slack continue to function unchanged).
              */
             owner_notice?: string | null;
+            /**
+             * @description Set when the conversation was already working and the message went to
+             *     the durable turn queue instead of running: the response is `202` and
+             *     this is the id the queue surface uses to show, discard or wait for it.
+             */
+            queued_admission_id?: string | null;
             response: string;
             /**
              * @description Issue #5199 — session id the kernel actually used for this turn.
@@ -5159,31 +10054,102 @@ export interface components {
         /** @description Request body for patching agent config (name, description, prompt, identity, model). */
         PatchAgentConfigRequest: {
             api_key_env?: string | null;
+            /** @description Personality, written into the front matter of the agent's `.identity/IDENTITY.md`, which is what reaches the prompt (#8447). */
             archetype?: string | null;
+            /** @description Appearance, stored in the agent registry. */
             avatar_url?: string | null;
             base_url?: string | null;
+            /** @description Appearance, stored in the agent registry. */
             color?: string | null;
+            /**
+             * Format: int64
+             * @description Context-window override in tokens — a limit, not a preference.
+             *     Same tri-state as [`Self::max_tokens`]; `null` returns resolution to
+             *     the registry / probe chain.
+             */
+            context_window?: number | null;
             description?: string | null;
+            /** @description Appearance, stored in the agent registry. */
             emoji?: string | null;
             fallback_models?: unknown[] | null;
+            /**
+             * Format: float
+             * @description Frequency penalty (-2.0–2.0). Same tri-state as [`Self::max_tokens`].
+             */
+            frequency_penalty?: number | null;
+            /** @description Personality, written into the front matter of the agent's `.identity/IDENTITY.md`, which is what reaches the prompt (#8447). */
             greeting_style?: string | null;
             /**
+             * Format: int64
+             * @description Maximum-output-tokens override for this endpoint — a limit, not a
+             *     preference. Same tri-state as [`Self::context_window`].
+             */
+            max_output_tokens?: number | null;
+            /**
              * Format: int32
-             * @description Maximum tokens for LLM response. Controls conversation window size.
+             * @description Maximum tokens to request for the LLM response.
+             *
+             *     Tri-state: omit the key to leave it unchanged, send `null` to hand the
+             *     field back to "inherit" (the per-model override, then the system
+             *     default, supplies it), or send a number to pin it for this agent.
              */
             max_tokens?: number | null;
+            /**
+             * Format: float
+             * @description Minimum-probability (min-p) sampling (0.0–1.0). Same tri-state as [`Self::max_tokens`].
+             */
+            min_p?: number | null;
             model?: string | null;
             name?: string | null;
+            /**
+             * Format: float
+             * @description Presence penalty (-2.0–2.0). Same tri-state as [`Self::max_tokens`].
+             */
+            presence_penalty?: number | null;
             provider?: string | null;
+            /**
+             * Format: float
+             * @description Repetition penalty (0.01–2.0, `1.0` = off). Same tri-state as [`Self::max_tokens`].
+             */
+            repeat_penalty?: number | null;
             system_prompt?: string | null;
             /**
              * Format: float
              * @description Sampling temperature (0.0–2.0). Lower values are more deterministic.
+             *     Same tri-state as [`Self::max_tokens`].
              */
             temperature?: number | null;
+            /**
+             * Format: int32
+             * @description Top-k sampling (≥ 1). Same tri-state as [`Self::max_tokens`].
+             */
+            top_k?: number | null;
+            /**
+             * Format: float
+             * @description Top-p / nucleus sampling (0.0–1.0). Same tri-state as [`Self::max_tokens`].
+             */
+            top_p?: number | null;
+            /** @description Personality, written into the front matter of the agent's `.identity/IDENTITY.md`, which is what reaches the prompt (#8447). */
             vibe?: string | null;
             /** @description Web search augmentation mode: "off", "auto", or "always". */
             web_search_augmentation?: string | null;
+        };
+        /** @description Response for a successful set / delete of a provider key. */
+        ProviderKeyMutationResponse: {
+            provider: string;
+            /**
+             * @description Present on delete only — whether a stored value was actually removed
+             *     (`false` when the user had no key for that provider).
+             */
+            removed?: boolean | null;
+            status: string;
+        };
+        /**
+         * @description Response for the provider-keys list — provider NAMES only, never any
+         *     secret value.
+         */
+        ProviderKeysResponse: {
+            providers: string[];
         };
         /** @description Request to push a proactive outbound message from an agent to a channel. */
         PushMessageRequest: {
@@ -5198,13 +10164,30 @@ export interface components {
         };
         /** @description Request body for the refresh token endpoint. */
         RefreshRequest: {
+            /**
+             * @description The access token this caller received from its own login callback, proving which stored session it owns (#6629).
+             *
+             *     **Prefer `refresh_token` when the client still has it.**
+             *     `/api/auth/callback` returns both values — see the `SECURITY` note on `CallbackResponse::refresh_token`, which hands the refresh token to the client deliberately — so this field is a convenience for a client that kept only the access token it authenticates with, not the only credential a legitimate caller can present.
+             *     Presenting it resolves the matching entry without letting the caller name someone else's session: the value is high-entropy, issued by the identity provider, and never disclosed by any read route.
+             *
+             *     The trade this accepts: an access token travels on every request as a `Bearer` header, so it is the more exposed of the two credentials, and exchanging one for a refresh token extends a leaked short-lived credential past its own lifetime.
+             *     It is bounded by the store's 24 h TTL and does not widen what a holder of that access token can already do while it is live, which is why the path is offered at all — but a client that holds its refresh token should send that instead.
+             *
+             *     An expired access token still matches — entries live in the store for 24 h regardless of the access token's own lifetime, which is exactly the state a caller is in when it needs to refresh.
+             */
+            access_token?: string | null;
             /** @description Optional provider hint (if the user logged in with a specific provider). */
             provider?: string | null;
             /**
              * @description The refresh token obtained from the initial login callback.
-             *     If omitted, the server looks up a stored refresh token from the token store.
+             *
+             *     When omitted, `access_token` must be supplied instead — the server no longer searches the token store for "some" stored session (#6629).
              */
             refresh_token?: string | null;
+        };
+        RenameWindowRequest: {
+            name: string;
         };
         /**
          * @description Response payload for `POST /api/users/{name}/rotate-key`.
@@ -5223,31 +10206,157 @@ export interface components {
             sessions_invalidated: number;
             status: string;
         };
+        /** @description Request body for saving a live agent as an agent type. */
+        SaveAsAgentTypeRequest: {
+            /** @description Name for the saved agent type, `[A-Za-z0-9_-]{1,64}`. */
+            template_name: string;
+        };
+        /**
+         * @description Lightweight context-window usage indicator for an agent session.
+         *
+         *     Distinct from `GET /api/agents/{id}/session`: that endpoint returns the full
+         *     message history and exposes only the X numerator
+         *     (`context_window_tokens`). This endpoint resolves the Y denominator (the
+         *     model's context window, via the same precedence chain the agent loop uses)
+         *     and the percentage, so the dashboard can render a cheap polled "how full is
+         *     the window" bar without pulling the heavy history payload.
+         */
+        SessionContextResponse: {
+            /**
+             * @description Resolved model context window. Falls back to
+             *     `UNKNOWN_MODEL_CONTEXT_WINDOW` (8192) for an unknown model, so this is
+             *     always positive.
+             */
+            max_context_tokens: number;
+            /**
+             * @description True when `max_context_tokens` is a guess rather than a fact about the
+             *     model — i.e. the source is `fallback` (refs #7774).
+             *
+             *     The condition behind the report that opened the issue: a gateway-served
+             *     model reports no window, the runtime assumes 8192, and a conversation
+             *     well inside the model's real window is refused for an overflow that
+             *     exists only in that assumption.
+             *     Clients render the warning off this flag rather than string-matching the
+             *     source.
+             */
+            max_context_tokens_assumed: boolean;
+            /**
+             * @description Which layer of the precedence chain produced `max_context_tokens`
+             *     (refs #7774): `agent_override`, `model_override`, `catalog`,
+             *     `session_hint` or `fallback`.
+             *
+             *     Without this the number is unreadable: a window an operator set, one the
+             *     registry declared and one the runtime invented are all the same integer.
+             */
+            max_context_tokens_source: string;
+            /** @description The agent's model id. */
+            model: string;
+            /**
+             * Format: double
+             * @description Usage percentage, clamped to 100 with one decimal of precision.
+             */
+            pct: number;
+            /** @description Pressure level: `low` / `medium` / `high` / `critical`. */
+            pressure: string;
+            /** @description Estimated tokens currently in the context window (chars/4 heuristic). */
+            used_tokens: number;
+        };
+        /** @description Body of `PUT /api/agents/{id}/channels`. */
+        SetAgentChannelsRequest: {
+            /**
+             * @description `channel_type` strings the agent may receive messages from.
+             *     An empty list clears the allowlist, which means "all channels" (`mode = "all"`).
+             */
+            channels: string[];
+            /**
+             * @description Manifest ETag from `GET /api/agents/{id}/manifest` (#8424).
+             *     When present and no longer current the request is refused with 409 instead of silently overwriting a write made after the read.
+             */
+            expected_version?: string | null;
+        };
         /** @description Request body for writing a workspace identity file. */
         SetAgentFileRequest: {
             content: string;
         };
+        /** @description PUT /api/agents/{id}/mcp_servers — Update an agent's MCP server allowlist. */
+        SetAgentMcpServersRequest: {
+            /**
+             * @description Manifest ETag from `GET /api/agents/{id}/manifest` (#8424).
+             *     When present and no longer current the request is refused with 409 instead of silently overwriting a write made after the read.
+             */
+            expected_version?: string | null;
+            /**
+             * @description MCP server names assigned to the agent.
+             *     An empty list disables MCP servers for the agent; `["*"]` enables all connected servers.
+             */
+            mcp_servers: string[];
+        };
         /** @description Request body for updating an agent's tool configuration. */
         SetAgentToolsRequest: {
-            /** @description Declared tools (capabilities.tools). `None` = no change, `Some([])` = unrestricted. */
+            /**
+             * @description Declared tools (capabilities.tools) — the grant surface.
+             *     A builtin or skill tool has to be admitted here to reach the agent at all.
+             *     `None` = no change, `Some([])` = unrestricted.
+             *     Glob patterns allowed.
+             */
             capabilities_tools?: string[] | null;
-            /** @description Tool allowlist — additional filter. `None` = no change, `Some([])` = clear. */
+            /**
+             * @description `agent.toml: tools_disabled` — the master switch that removes every tool from the agent before any of the three filters above are consulted.
+             *     `None` = no change, `Some(true)` = disable all tools, `Some(false)` = re-enable them.
+             *
+             *     Named `disabled` to match the key `GET /api/agents/{id}/tools` already returns.
+             *     Until #7742 the GET returned it and no request could write it, and every successful write forced it back to `false` — so an operator editing a blocklist re-enabled every tool without asking.
+             */
+            disabled?: boolean | null;
+            /**
+             * @description Manifest ETag from `GET /api/agents/{id}/manifest` (#8424).
+             *     When present and no longer current the request is refused with 409 instead of silently overwriting a write made after the read.
+             */
+            expected_version?: string | null;
+            /**
+             * @description Tool allowlist — a **narrowing** filter over what `capabilities_tools` already admits, never a grant.
+             *     It is applied after `capabilities_tools` as a retain, so an entry naming a tool the declared set excludes has no effect; grant such a tool by adding it to `capabilities_tools` instead.
+             *     `None` = no change, `Some([])` = clear.
+             *     Glob patterns allowed (`file_*`, `mcp_*`).
+             */
             tool_allowlist?: string[] | null;
-            /** @description Tool blocklist — exclusion filter. `None` = no change, `Some([])` = clear. */
+            /**
+             * @description Tool blocklist — exclusion filter, applied after the allowlist.
+             *     `None` = no change, `Some([])` = clear.
+             *     Glob patterns allowed.
+             */
             tool_blocklist?: string[] | null;
         };
         SetEnabledRequest: {
             enabled: boolean;
         };
+        SetHoldersRequest: {
+            /**
+             * @description The complete set of agents that should hold this base. Agents absent
+             *     from the list have it revoked, which is what makes "share with nobody"
+             *     expressible as `[]` rather than needing a separate route.
+             */
+            agents: components["schemas"]["BaseHolderRequest"][];
+        };
         /** @description Request to change an agent's operational mode. */
         SetModeRequest: {
             mode: string;
+        };
+        /**
+         * @description Body for `PUT /api/users/{name}/provider-keys/{provider}` — carries the
+         *     plaintext upstream API key to store. The key is written straight into
+         *     the vault and is never echoed back in any response.
+         */
+        SetProviderKeyRequest: {
+            api_key: string;
         };
         SidecarSchema: {
             description: string;
             display_name: string;
             fields: components["schemas"]["SidecarSchemaField"][];
             name: string;
+            /** @description The `librefang-sdk` version the adapter reported on `--describe`. */
+            sdk_version?: string | null;
         };
         SidecarSchemaField: {
             advanced?: boolean;
@@ -5268,6 +10377,67 @@ export interface components {
         SkillUninstallRequest: {
             name: string;
         };
+        /**
+         * @description Body of `POST /api/agents/spawn-ephemeral`.
+         *
+         *     `provider` and `model` are flat rather than a nested object because that is the shape every other authoring surface already speaks — the agent-type editor, `AgentTypeSpec`, `PATCH /api/agents/{id}/model`.
+         *     They are assembled into an [`EphemeralModelOverride`] here, which deliberately carries only those two fields: a `base_url` / `api_key_env` reachable from this endpoint would let a caller name any environment variable and any destination host.
+         */
+        SpawnEphemeralRequest: {
+            /** @description Agent type whose template manifest supplies the worker's system prompt, model and declared tools. */
+            agent_type?: string | null;
+            /**
+             * @description Short human-meaningful label for the mission, used to name the mission workspace and the worker.
+             *
+             *     Defaults to `agent_type` when one is given, and to `worker` otherwise, so the common "run this type on this task" call needs only two fields.
+             */
+            label?: string | null;
+            /**
+             * Format: int32
+             * @description Iteration ceiling, clamped down to the operator's configured `agent_max_iterations`.
+             */
+            max_iterations?: number | null;
+            /** @description The task the worker is being asked to perform. */
+            message: string;
+            /** @description Model id override. */
+            model?: string | null;
+            /**
+             * @description The agent the worker runs on behalf of — UUID or name.
+             *
+             *     Not optional: it names the ledger the spend is billed to, the `[resources]` quota that is enforced, and the ceiling on the worker's tool set.
+             */
+            parent: string;
+            /** @description Provider id override (`anthropic`, `openai`, …). */
+            provider?: string | null;
+            /** @description System prompt for the worker; overrides the agent type's when both are given. */
+            system_prompt?: string | null;
+            /** @description Tool names the worker may use. Omit for "everything the effective manifest grants", which is itself capped by the parent's own set. */
+            tools?: string[] | null;
+        };
+        /**
+         * @description What one ephemeral worker turn produced.
+         *
+         *     Mirrors `librefang_types::ephemeral::EphemeralSpawnResult` field for field.
+         *     It is restated here rather than annotated there because `librefang-types` does not depend on `utoipa`, and adding a web-documentation dependency to the crate every other crate depends on to buy one schema is the wrong trade.
+         */
+        SpawnEphemeralResponse: {
+            /**
+             * Format: double
+             * @description Cost billed to the parent, when one could be estimated.
+             */
+            cost_usd?: number | null;
+            /**
+             * Format: int32
+             * @description Loop iterations consumed.
+             */
+            iterations: number;
+            /** @description Display name the worker ran under (`<label>-<8 hex>`), also its mission workspace directory name. */
+            name: string;
+            /** @description The worker's final assistant text. */
+            response: string;
+            /** @description Tool names the worker was given — which, by construction, is also the set it could execute. */
+            tools: string[];
+        };
         /** @description Request to spawn an agent from a TOML manifest string or a template name. */
         SpawnRequest: {
             /** @description Agent manifest as TOML string (optional if `template` is provided). */
@@ -5283,7 +10453,11 @@ export interface components {
              */
             signed_manifest?: string | null;
             /**
-             * @description Template name from `~/.librefang/workspaces/agents/{template}/agent.toml`.
+             * @description Template name, resolved in order against the agent-type store
+             *     (`~/.librefang/agent-types/{template}.toml`), the agent instance at
+             *     `~/.librefang/workspaces/agents/{template}/agent.toml`, and the
+             *     read-only registry checkout at
+             *     `~/.librefang/registry/agents/{template}/agent.toml`.
              *     When provided and `manifest_toml` is empty, the template is loaded automatically.
              */
             template?: string | null;
@@ -5293,21 +10467,86 @@ export interface components {
             agent_id: string;
             name: string;
         };
-        /** @description Request body for updating agent visual identity. */
+        /** @description POST /api/approvals/totp/confirm — Confirm TOTP enrollment by verifying a code. */
+        TotpConfirmBody: {
+            code: string;
+        };
+        /**
+         * @description POST /api/approvals/totp/revoke — Revoke TOTP enrollment.
+         *
+         *     Requires a valid TOTP or recovery code to authorize revocation.
+         */
+        TotpRevokeBody: {
+            code: string;
+        };
+        /**
+         * @description POST /api/approvals/totp/setup — Generate a new TOTP secret and return a provisioning URI.
+         *
+         *     The secret is stored in the vault but not yet active. The user must call
+         *     `/api/approvals/totp/confirm` with a valid code to activate TOTP.
+         *
+         *     If TOTP is already confirmed, the request body must include a valid
+         *     `current_code` (TOTP or recovery code) to authorize the reset.
+         */
+        TotpSetupBody: {
+            /** @description Required when resetting an already-confirmed TOTP enrollment. */
+            current_code?: string | null;
+        };
+        /**
+         * @description Request body for updating an agent's identity.
+         *
+         *     The fields have two owners (#8447).
+         *     Appearance (`emoji`, `avatar_url`, `color`) is stored in the agent registry and drawn by the dashboard.
+         *     Personality (`archetype`, `vibe`, `greeting_style`) is written into the front matter of `{workspace}/.identity/IDENTITY.md`, the file the system prompt injects, and is read back from that file (`GET /api/agents/{id}/files/IDENTITY.md`).
+         *
+         *     Every field is optional and carries PATCH semantics: an omitted or `null` field preserves the current value, and an empty string stores an empty string (`GET /api/agents/{id}` then reports `""`, not `null`; a personality key is written as a bare `key:`).
+         *     See `merge_agent_identity` in the parent module for why `null` cannot mean "clear".
+         */
         UpdateIdentityRequest: {
+            /** @description Personality, written into IDENTITY.md's front matter. */
             archetype?: string | null;
+            /** @description Appearance, stored in the registry. */
             avatar_url?: string | null;
+            /** @description Appearance, stored in the registry. */
             color?: string | null;
+            /** @description Appearance, stored in the registry. */
             emoji?: string | null;
+            /** @description Personality, written into IDENTITY.md's front matter. */
             greeting_style?: string | null;
+            /** @description Personality, written into IDENTITY.md's front matter. */
             vibe?: string | null;
+        };
+        /**
+         * @description Response of `GET /api/users/{name}/groups`.
+         *
+         *     `roles` is the resolved union that `KernelConfig::roles_for_user` computes:
+         *     each group's own name plus every entry in its `roles` list. It deliberately
+         *     excludes `UserConfig.role` — that is the RBAC privilege level, a different
+         *     ladder, and #7746 is where an operator gets to connect the two under an
+         *     explicit mapping.
+         */
+        UserGroupsView: {
+            groups: string[];
+            name: string;
+            roles: string[];
+        };
+        /** @description `PATCH /api/users/{name}/identity` — the emoji that stands for this user. */
+        UserIdentityUpdate: {
+            /** @description The glyph to store, `null` or `""` to clear the stored one; an omitted key keeps the current glyph. */
+            emoji?: string | null;
         };
         /**
          * @description Payload for creating or replacing a user. `api_key_hash` is accepted
          *     pre-hashed (Argon2 phc string) — the dashboard hashes locally before
-         *     sending. `None` clears any existing hash on update; absent on create.
+         *     sending.
+         *
+         *     `api_key_hash` is tri-state on update (both `PUT /api/users/{name}` and an import row that matches an existing user).
+         *     An absent key keeps the stored hash, because the dashboard's edit modal, identity wizard and CSV import never send it and would otherwise revoke the user's key on every edit.
+         *     An explicit `null` or an empty string clears the stored hash, and a PHC string replaces it.
+         *     On create, absent, `null` and empty all mean "no key".
          */
         UserUpsert: {
+            /** @description Outer `None` = key absent (keep), `Some(None)` = explicit `null` (clear). */
             api_key_hash?: string | null;
             channel_bindings?: {
                 [key: string]: string;
@@ -5326,20 +10565,83 @@ export interface components {
             channel_bindings: {
                 [key: string]: string;
             };
+            /**
+             * @description The glyph the operator chose to stand for this user, or `null` when none was chosen (#8339).
+             *     Stored on the `[[users]]` row, so it survives a rename and travels with the config file.
+             */
+            emoji?: string | null;
             has_api_key: boolean;
+            /**
+             * @description True when an avatar image for this user is on disk (#8339).
+             *
+             *     Derived by probing the avatar directory rather than read from a stored flag, because the file is the only thing that can answer the question honestly: a copy on the `[[users]]` row would be a second answer, free to survive a restore that did not bring the image back.
+             */
+            has_avatar: boolean;
             /** @description True when the user has a per-user budget cap configured. */
             has_budget: boolean;
             /** @description True when the user has a custom memory namespace ACL. */
             has_memory_access: boolean;
             /**
-             * @description True when the user has any per-user tool policy configured —
-             *     either an allow/deny list, tool-category overrides, or
-             *     per-channel rules. Summary only; the contents stay behind
-             *     `/api/users/{name}/policy`.
+             * @description True when the user has any per-user tool policy configured — either an allow/deny list, tool-category overrides, or per-channel rules.
+             *     Summary only; the contents are served by `GET /api/users/{name}/policy`, which is on the same generic GET rule as this list rather than behind a higher role floor — see the module docs.
              */
             has_policy: boolean;
             name: string;
             role: string;
+        };
+        VaultSetRequest: {
+            /** @description The secret to store. Surrounding whitespace is trimmed — a token pasted with a trailing newline is the common case and would otherwise be sent in an `Authorization` header verbatim. */
+            value: string;
+        };
+        /**
+         * @description Response of `GET /api/authz/whoami`.
+         *
+         *     The four fields answer the four questions an operator debugging an SSO denial actually has, in the order they ask them: who does the daemon think I am, what privilege did that resolve to, which teams am I on, and what did those teams confer.
+         */
+        WhoamiView: {
+            /**
+             * @description The glyph chosen for this caller's `[[users]]` row, or `null` when none was chosen or the credential names no row (#8339).
+             *
+             *     Carried here so the WebUI can paint the signed-in identity — avatar, glyph, role — from the one response it already has to fetch before it can render anything.
+             *     A second `GET /api/users/{name}` would be a round trip on every page load for a field the client already has the name for.
+             */
+            emoji?: string | null;
+            /** @description Every `[[groups]]` entry the caller effectively belongs to: declared members unioned with the identity provider's mapped claims. */
+            groups: string[];
+            /**
+             * @description True when an avatar image for this caller is on disk (#8339), derived the same way and for the same reason as [`crate::routes::users::UserView::has_avatar`].
+             *
+             *     The route that serves it is `GET /api/users/me/avatar` — a literal, resolved from the same credential this response describes, so the client fetches it with no name-building and therefore no encoding question. This field answers *whether* there is something to fetch, not *where*.
+             *
+             *     It is what lets the dashboard gate that fetch instead of issuing it for every identity and reading the 404: a credential that names no `[[users]]` row has no image, and now says so before anything is requested.
+             */
+            has_avatar: boolean;
+            /**
+             * @description The subset of `groups` that came from this request's token rather than from `[[groups]] members`.
+             *     Empty for every non-OIDC credential.
+             *
+             *     Present as its own field because the difference is the thing an operator is trying to see: a name in `groups` but not here is something they have to remove from `config.toml` by hand, and a name in both is a grant that the identity provider can no longer retract.
+             */
+            idp_groups: string[];
+            /**
+             * @description Display name the credential resolved to.
+             *     `root` for the master api key, a trusted loopback caller, or an `allow_no_auth` deployment.
+             */
+            name: string;
+            /**
+             * @description The caller's [`librefang_types::principal::Principal`] in canonical `kind:uuid` form, or `null` for the synthetic root credential — which names no `[[users]]` entry and is therefore not a principal that can own anything.
+             *     Mirrors `AuthenticatedApiUser::owner_principal`.
+             */
+            principal?: string | null;
+            /** @description RBAC privilege level, `viewer` / `user` / `admin` / `owner`. */
+            role: string;
+            /**
+             * @description Group-conferred role strings — each effective group's own name plus its declared `roles`.
+             *     The channel-binding vocabulary, deliberately **not** the RBAC ladder: `role` above is a separate answer and no entry here contributes to it.
+             */
+            roles: string[];
+            /** @description Canonical `UserId` — the value that reaches `authorize()` and every audit entry. */
+            user_id: string;
         };
     };
     responses: never;
@@ -5458,6 +10760,20 @@ export interface operations {
                     "application/json": components["schemas"]["JsonObject"];
                 };
             };
+            /** @description No task with this id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Task already completed, failed or cancelled (A2A TaskNotCancelable) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     a2a_list_external_agents: {
@@ -5485,7 +10801,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Id */
+                /** @description Canonical URL or agent name */
                 id: string;
             };
             cookie?: never;
@@ -5500,6 +10816,50 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+            /** @description No external A2A agent found for the given identity */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    a2a_approve_external: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Discovery URL of the pending agent (URL-encoded) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Agent approved and promoted to trusted list */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description The pending-agent identity is not a valid HTTP(S) URL */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No pending agent found for the given URL */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -5599,6 +10959,10 @@ export interface operations {
                 sort?: string;
                 /** @description Sort order: asc or desc */
                 order?: string;
+                /** @description Include Hand agents */
+                include_hands?: boolean;
+                /** @description Filter by owner */
+                owner?: string;
             };
             header?: never;
             path?: never;
@@ -5811,6 +11175,166 @@ export interface operations {
             };
         };
     };
+    spawn_ephemeral_agent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpawnEphemeralRequest"];
+            };
+        };
+        responses: {
+            /** @description The worker ran and returned its result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpawnEphemeralResponse"];
+                };
+            };
+            /** @description Malformed body, unknown agent type, or a tool the parent cannot call */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description The parent is suspended, or the spawn depth ceiling was reached */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No such parent agent */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description The parent's resource quota or the global budget is exhausted */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    list_experiments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List prompt experiments for an agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    create_experiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Create a prompt experiment for an agent */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    list_prompt_versions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List prompt versions for an agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    create_prompt_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Save a prompt version for an agent */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     get_agent: {
         parameters: {
             query?: never;
@@ -5877,6 +11401,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description This agent is provisioned by the deployment; its manifest cannot be changed through the API */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
         };
     };
     patch_agent: {
@@ -5889,7 +11422,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description Partial agent fields to update */
+        /** @description Partial agent fields to update. `expected_version` (optional) is the `ETag` from `GET /api/agents/{id}/manifest`; a mismatch answers 409 (#8424). */
         requestBody: {
             content: {
                 "application/json": components["schemas"]["JsonObject"];
@@ -5898,6 +11431,285 @@ export interface operations {
         responses: {
             /** @description Partially update an agent (name, description, model, system prompt) */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description The manifest changed after this editor read it; reload before saving (#8424) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description This agent is provisioned by the deployment; its manifest cannot be changed through the API */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    serve_agent_avatar: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The image, one of the four sniffable image types */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": unknown;
+                    "image/jpeg": unknown;
+                    "image/gif": unknown;
+                    "image/webp": unknown;
+                };
+            };
+            /** @description Unchanged since the caller's `If-None-Match` */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid agent id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Agent not found or not visible to the caller, or no avatar set */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    upload_agent_avatar: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The image, raw. PNG, JPEG, GIF or WebP, decided by the bytes — the request's `Content-Type` and any filename it carries are ignored. */
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Stored; the body carries the `avatar_url` to keep */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid agent id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No such agent */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Image larger than the cap */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Bytes are not a supported image */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description This agent is provisioned by the deployment; its manifest cannot be changed through the API */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description The avatar directory or file could not be written, or the stored avatar reference could not be updated */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    delete_agent_avatar: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid agent id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No such agent */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description This agent is provisioned by the deployment; its manifest cannot be changed through the API */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    get_agent_channels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get an agent's channel allowlist info */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    set_agent_channels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description Object containing the channel allowlist. `expected_version` (optional) is the `ETag` from `GET /api/agents/{id}/manifest`; a mismatch answers 409 (#8424). */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAgentChannelsRequest"];
+            };
+        };
+        responses: {
+            /** @description Update an agent's channel allowlist */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Malformed request body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description The `expected_version` no longer matches the live manifest; another writer saved after the read. Reload and re-apply (#8424) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description This agent is provisioned by the deployment; its manifest cannot be changed through the API */
+            423: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5924,8 +11736,8 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Clone an agent with its workspace files */
-            200: {
+            /** @description Agent created; response reports any partial identity-copy failures */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5961,11 +11773,50 @@ export interface operations {
                     "application/json": components["schemas"]["JsonObject"];
                 };
             };
+            /** @description A field is malformed: an invalid agent ID, colour or avatar URL, a personality value containing a line break, or personality values that would grow IDENTITY.md past the 32 KiB identity-file cap. A rejected personality value changes nothing */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Agent not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description The new name is taken, or a personality field was sent and the agent's IDENTITY.md cannot be edited in place (missing, not a regular file, or its front matter is never closed). When a personality field was sent, nothing was changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description This agent is provisioned by the deployment; its manifest cannot be changed through the API */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
         };
     };
     get_agent_deliveries: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Receipt limit (maximum 500) */
+                limit?: number;
+            };
             header?: never;
             path: {
                 /** @description Agent ID */
@@ -5983,6 +11834,46 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+        };
+    };
+    list_agent_ephemeral_runs: {
+        parameters: {
+            query?: {
+                /** @description Max rows (default 30, max 200) */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Parent agent ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ephemeral worker runs spawned by this agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EphemeralRunsResponse"];
+                };
+            };
+            /** @description Invalid agent id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -6285,15 +12176,51 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description Identity fields to update */
+        /** @description Identity fields to update. Appearance (`emoji`, `avatar_url`, `color`) is stored in the agent registry; personality (`archetype`, `vibe`, `greeting_style`) is written into the front matter of the agent's `.identity/IDENTITY.md`, which is what reaches the prompt, leaving the rest of that file untouched. PATCH semantics: an omitted or `null` field preserves the current value, and a partial body never nulls the fields it does not mention. A field cannot be set back to `null`, because `null` already means "not provided"; sending an empty string stores an empty string, which is the closest thing to clearing one. Identical in behaviour to the six identity fields of `PATCH /api/agents/{id}/config`. */
         requestBody: {
             content: {
                 "application/json": components["schemas"]["UpdateIdentityRequest"];
             };
         };
         responses: {
-            /** @description Update an agent's visual identity */
+            /** @description Update an agent's appearance and personality */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description A colour, avatar URL or personality value is malformed; nothing was changed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Agent not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description The agent's IDENTITY.md cannot be edited in place (missing, not a regular file, or its front matter is never closed); nothing was changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description This agent is provisioned by the deployment; its manifest cannot be changed through the API */
+            423: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6402,6 +12329,131 @@ export interface operations {
             };
         };
     };
+    get_agent_manifest_toml: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Agent manifest as raw TOML */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/toml": unknown;
+                };
+            };
+            /** @description Invalid agent ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_agent_manifest_history: {
+        parameters: {
+            query?: {
+                /** @description Max entries to return (default 30, max 200) */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Agent UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Manifest version history, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid agent id or limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found or not accessible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    restore_agent_manifest_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent UUID */
+                id: string;
+                /** @description Version row id to restore */
+                version_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Agent manifest restored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid agent id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent or version not found, the version belongs to another agent, or the agent is not accessible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description This agent is provisioned by the deployment; its manifest cannot be changed through the API */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     get_agent_mcp_servers: {
         parameters: {
             query?: never;
@@ -6435,15 +12487,42 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description Array of MCP server names */
+        /** @description Object containing the MCP server allowlist. `expected_version` (optional) is the `ETag` from `GET /api/agents/{id}/manifest`; a mismatch answers 409 (#8424). */
         requestBody: {
             content: {
-                "application/json": components["schemas"]["JsonArray"];
+                "application/json": components["schemas"]["SetAgentMcpServersRequest"];
             };
         };
         responses: {
             /** @description Update an agent's MCP server allowlist */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Malformed request body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description The `expected_version` no longer matches the live manifest; another writer saved after the read. Reload and re-apply (#8424) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description This agent is provisioned by the deployment; its manifest cannot be changed through the API */
+            423: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6674,6 +12753,111 @@ export interface operations {
                     "application/json": components["schemas"]["JsonObject"];
                 };
             };
+            /** @description This agent is provisioned by the deployment; its manifest cannot be changed through the API */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    get_agent_model_routing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description An agent's model routing mode and router override, plus `routing_inert_reason` (`"stable_mode"` when the kernel mode makes routing inert, else null) and `pinned_model` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Malformed agent id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Agent not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    set_agent_model_routing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description Mode, allowed profiles, cost budget and default profile */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Updated model routing settings, with the same fields as the GET; `routing_inert_reason` is `"stable_mode"` when the saved settings have no effect under the current kernel mode, else null */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid agent id, mode or cost budget */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Agent not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description This agent is provisioned by the deployment; its manifest cannot be changed through the API */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
         };
     };
     push_message: {
@@ -6721,6 +12905,111 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_agent_queue: {
+        parameters: {
+            query?: {
+                /** @description Session ID. Defaults to the main session */
+                session_id?: string;
+            };
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Inspect the turn queue for an agent session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    pause_agent_queue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LaneBody"];
+            };
+        };
+        responses: {
+            /** @description Pause an agent session queue */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    resume_agent_queue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LaneBody"];
+            };
+        };
+        responses: {
+            /** @description Resume an agent session queue */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    discard_agent_turn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+                /** @description Admission ID */
+                admission_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discard a queued turn by admission ID */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
             };
         };
     };
@@ -6791,11 +13080,74 @@ export interface operations {
             };
         };
     };
+    save_agent_as_agent_type: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description Name to save the agent type under */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveAsAgentTypeRequest"];
+            };
+        };
+        responses: {
+            /** @description Agent type created from live agent */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Malformed agent id, or a template_name outside [A-Za-z0-9_-]{1,64} */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The source agent is a hand-spawned agent, the template name is already taken, or it belongs to a different live agent */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description JSON body present but missing the required 'template_name' field */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The agent type could not be rendered or written */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_agent_session: {
         parameters: {
             query?: {
                 /** @description Optional session id to load instead of the canonical active session */
                 session_id?: string;
+                /** @description Create the empty canonical row when absent (default false) */
+                materialize?: boolean;
             };
             header?: never;
             path: {
@@ -6837,6 +13189,46 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+        };
+    };
+    get_agent_session_context: {
+        parameters: {
+            query?: {
+                /** @description Optional session id to report on instead of the canonical active session */
+                session_id?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Context window usage for the requested (or active) session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionContextResponse"];
+                };
+            };
+            /** @description Invalid agent or session ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent or session not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -6988,6 +13380,20 @@ export interface operations {
                     "application/json": components["schemas"]["JsonObject"];
                 };
             };
+            /** @description Malformed export, unsupported export version, export from another agent, or no messages */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     export_session: {
@@ -7054,6 +13460,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description WebSocket session event stream */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Server-sent events stream of session events */
             200: {
                 headers: {
@@ -7177,15 +13590,33 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description Array of skill names */
+        /** @description Object with the `skills` array to store. `expected_version` (optional) is the `ETag` from `GET /api/agents/{id}/manifest`; a mismatch answers 409 (#8424). */
         requestBody: {
             content: {
-                "application/json": components["schemas"]["JsonArray"];
+                "application/json": components["schemas"]["JsonObject"];
             };
         };
         responses: {
             /** @description Update an agent's skill allowlist */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description The `expected_version` no longer matches the live manifest; another writer saved after the read. Reload and re-apply (#8424) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description This agent is provisioned by the deployment; its manifest cannot be changed through the API */
+            423: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7281,7 +13712,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Get an agent's tool allowlist and blocklist */
+            /** @description Get an agent's tool allowlist and blocklist. `capabilities_tools` is the grant surface; `tool_allowlist` and `tool_blocklist` are applied afterwards and only narrow what it already admits, so a tool listed in `tool_allowlist` but absent from `capabilities_tools` is not granted (MCP tools excepted — they are not filtered by `capabilities_tools`). Refs #6609. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -7302,15 +13733,33 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description Tool configuration fields */
+        /** @description Tool configuration fields. `capabilities_tools` is the grant surface; `tool_allowlist` and `tool_blocklist` only ever narrow what it already admits, because the kernel applies them afterwards as a retain. An allowlist entry naming a builtin or skill tool that `capabilities_tools` excludes therefore grants nothing — add it to `capabilities_tools` instead. MCP tools are the exception: they are not filtered by `capabilities_tools`, so an `mcp_*` allowlist entry does select among them (#6609). `disabled` is the `tools_disabled` master switch, evaluated before all three filters. Every field is a tri-state: omit it to leave the stored value alone, send it to write exactly what it says (#7742). */
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SetAgentToolsRequest"];
             };
         };
         responses: {
-            /** @description Update an agent's tool allowlist and blocklist */
+            /** @description Updated tool configuration, echoing the stored `capabilities_tools`, `tool_allowlist`, `tool_blocklist` and `disabled` values. Carries an additional `warnings` array of strings naming each stored `tool_allowlist` entry that provably cannot admit any tool; the key is absent when there is nothing to report. The check runs whenever the request submits `tool_allowlist` or `capabilities_tools` — narrowing the grant surface is itself a way to render a stored entry inert — and is skipped for a request that submits only `tool_blocklist` or only `disabled`, and for an agent left with `tools_disabled = true`, where no allowlist entry can admit anything anyway. */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description The `expected_version` no longer matches the live manifest; another writer saved after the read. Reload and re-apply (#8424) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description This agent is provisioned by the deployment; its manifest cannot be changed through the API */
+            423: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7408,7 +13857,315 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Approval created */
+            /** @description Approval registered */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid approval request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Agent pending-approval limit reached */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Approval registration failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    audit_log: {
+        parameters: {
+            query?: {
+                /** @description Max entries */
+                limit?: number;
+                /** @description Offset */
+                offset?: number;
+                /** @description Filter by agent */
+                agent_id?: string;
+                /** @description Filter by tool */
+                tool_name?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Audit log entries */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    batch_resolve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description All batch items resolved successfully */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Batch contains one or more per-item errors */
+            207: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid batch request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    approval_count: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pending approval count */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    list_approvals_for_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Session ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pending approvals for session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    approve_all_for_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Session ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveAllForSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Best-effort session approval results */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description TOTP required for one or more items */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Pending set changed since request was issued */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    reject_all_for_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Session ID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Best-effort session rejection results */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    totp_confirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpConfirmBody"];
+            };
+        };
+        responses: {
+            /** @description Confirm enrollment using a TOTP code */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    totp_revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpRevokeBody"];
+            };
+        };
+        responses: {
+            /** @description Revoke TOTP enrollment with a TOTP or recovery code */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    totp_setup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpSetupBody"];
+            };
+        };
+        responses: {
+            /** @description Begin TOTP enrollment or reset an existing enrollment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Resource conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    totp_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read TOTP enrollment status */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -7474,6 +14231,69 @@ export interface operations {
                     "application/json": components["schemas"]["JsonObject"];
                 };
             };
+            /** @description No such pending request */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Request was already resolved */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    modify_request: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Approval ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Request modified */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No such pending request */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Request was already resolved */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
         };
     };
     reject_request: {
@@ -7490,6 +14310,24 @@ export interface operations {
         responses: {
             /** @description Request rejected */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No such pending request */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Request was already resolved */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7573,7 +14411,10 @@ export interface operations {
     };
     audit_recent: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Number of recent entries (maximum 1000) */
+                n?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -7613,14 +14454,23 @@ export interface operations {
     };
     auth_callback: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OAuth authorization code */
+                code?: string;
+                /** @description State returned by the identity provider */
+                state?: string;
+                /** @description OAuth error code */
+                error?: string;
+                /** @description OAuth error details */
+                error_description?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description OAuth callback — completes login flow */
+            /** @description OAuth callback completed */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -7628,6 +14478,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+            /** @description Invalid callback parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -7690,6 +14547,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Configuration is managed by the deployment; rotate the credential in the manifest */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
             };
         };
     };
@@ -7827,6 +14693,257 @@ export interface operations {
             };
         };
     };
+    authentication_options: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Request options + ceremony id */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No passkeys registered */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Passkey login not enabled */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    authentication_verify: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Session token (same shape as dashboard-login) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Assertion verification failed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Credential changed during authentication */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Credential persistence failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Passkey login not enabled */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_credentials: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Registered passkeys */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    revoke_credential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Base64url credential id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such credential for this account */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    registration_options: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Creation options + ceremony id */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Caller is not the passkey principal */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Passkey login not enabled */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    registration_verify: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Credential stored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Verification failed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Caller is not the passkey principal */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Passkey login not enabled */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     auth_providers: {
         parameters: {
             query?: never;
@@ -7904,6 +15021,97 @@ export interface operations {
                 };
             };
             /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    check: {
+        parameters: {
+            query: {
+                /** @description User UUID or configured name */
+                user: string;
+                /** @description Tool / action name */
+                action: string;
+                /** @description Channel context (telegram, slack, api, ...) */
+                channel?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description User-policy decision payload (scope = user_policy_only) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthzCheckResponse"];
+                };
+            };
+            /** @description Unknown user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    effective_permissions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User UUID or configured name */
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Effective permissions snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Unknown user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    whoami: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The calling credential's resolved identity */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WhoamiView"];
+                };
+            };
+            /** @description No credential established */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -8086,7 +15294,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Backup deleted */
-            200: {
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8151,7 +15359,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Binding removed */
-            200: {
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8293,6 +15501,72 @@ export interface operations {
             };
         };
     };
+    provider_budget_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Per-provider budget snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    update_provider_budget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Provider identifier (e.g. `openai`, `groq`, `anthropic`) */
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description Partial per-provider budget. Missing fields keep their prior value; 0 / 0.0 means unlimited. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Updated per-provider budget */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Submitted budget is malformed (NaN/infinity/negative cap, non-numeric type, blank provider id) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Persist or reload failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     user_budget_ranking: {
         parameters: {
             query?: {
@@ -8336,6 +15610,89 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+        };
+    };
+    update_user_budget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User UUID or configured name */
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Budget written and reloaded — body is the canonical UserBudgetConfig (max_hourly_usd, max_daily_usd, max_monthly_usd, alert_threshold) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid or partial budget payload */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Caller is not an admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No user matches the given id/name */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_user_budget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User UUID or configured name */
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Budget cleared (or already absent) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Caller is not an admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No user matches the given id/name */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -8448,6 +15805,47 @@ export interface operations {
             };
         };
     };
+    delete_sidecar_channel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Configured sidecar channel name to remove */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed; reload plan returned. Body fields: `status` ("removed"), `hot_actions_applied` ([String]), `restart_required` (bool). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No configured sidecar channel with that name */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Configuration is managed by the deployment; remove the entry from the manifest instead. */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     configure_sidecar_channel: {
         parameters: {
             query?: never;
@@ -8491,8 +15889,17 @@ export interface operations {
                     "application/json": components["schemas"]["JsonObject"];
                 };
             };
-            /** @description config.toml uses `include` and an existing `[[sidecar_channels]]` entry lives in an included file — would silently shadow. */
+            /** @description config.toml uses `include` and an existing `[[sidecar_channels]]` entry lives in an included file — would silently shadow; or `instance_name` already names a differently-typed instance. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Configuration is managed by the deployment; declare the sidecar in the manifest instead. */
+            423: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8550,11 +15957,165 @@ export interface operations {
             };
         };
     };
+    clawhub_cn_browse: {
+        parameters: {
+            query?: {
+                /** @description Sort order */
+                sort?: string;
+                /** @description Maximum results to return */
+                limit?: number;
+                /** @description Pagination cursor from the previous response */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Browse skills on the ClawHub China mirror */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    clawhub_cn_install: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClawHubInstallRequest"];
+            };
+        };
+        responses: {
+            /** @description Install a skill from the ClawHub China mirror */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    clawhub_cn_search: {
+        parameters: {
+            query: {
+                /** @description Search query */
+                q: string;
+                /** @description Maximum results to return */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Search skills on the ClawHub China mirror */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    clawhub_cn_skill_detail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get skill details from the ClawHub China mirror */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    clawhub_cn_skill_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read skill source from the ClawHub China mirror */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     clawhub_browse: {
         parameters: {
             query?: {
-                /** @description Search query */
-                q?: string;
+                /** @description Sort order */
+                sort?: string;
+                /** @description Maximum results to return */
+                limit?: number;
+                /** @description Pagination cursor from the previous response */
+                cursor?: string;
             };
             header?: never;
             path?: never;
@@ -8599,9 +16160,11 @@ export interface operations {
     };
     clawhub_search: {
         parameters: {
-            query?: {
+            query: {
                 /** @description Search query */
-                q?: string;
+                q: string;
+                /** @description Maximum results to return */
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -8750,6 +16313,15 @@ export interface operations {
                     "application/json": components["schemas"]["JsonObject"];
                 };
             };
+            /** @description The process-wide communication stream limit is exhausted */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
         };
     };
     comms_send: {
@@ -8789,8 +16361,26 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Post a task to the agent task queue */
-            200: {
+            /** @description Task enqueued */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Missing title, or an unknown assignee */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Body does not deserialize into the request type (wrong type or out-of-range value) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8836,6 +16426,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    export_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description config.toml file download */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/toml": unknown;
                 };
             };
         };
@@ -8905,6 +16515,305 @@ export interface operations {
             };
         };
     };
+    config_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configuration provenance and writability */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    context_engine_chain: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Engine chain topology */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    context_engine_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Context engine configuration */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    context_engine_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Engine healthy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No plugin engine configured */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Engine degraded — hook scripts missing or invalid */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    context_engine_metrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Hook metrics snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No metrics available (no plugin engine active) */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    context_engine_per_agent_metrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get context engine metrics grouped by agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    context_engine_metrics_prometheus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scrape context engine hook metrics in Prometheus format */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description Metrics unavailable */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    context_engine_metrics_summary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a summary of context engine metrics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Metrics unavailable */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    context_engine_sandbox_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sandbox policy for active plugins */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No plugin engine configured */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    context_engine_traces: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Hook invocation traces */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No plugin engine active */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    context_engine_trace_history: {
+        parameters: {
+            query?: {
+                /** @description Plugin name */
+                plugin?: string;
+                /** @description Hook name */
+                hook?: string;
+                /** @description Maximum results to return */
+                limit?: number;
+                /** @description Only return failed traces */
+                failures_only?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List recent context engine traces */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    get_trace_by_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Trace ID */
+                trace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a context engine trace by ID */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     list_credential_pools: {
         parameters: {
             query?: never;
@@ -8927,7 +16836,10 @@ export interface operations {
     };
     list_cron_jobs: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Filter by agent ID */
+                agent_id?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -8966,6 +16878,36 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+        };
+    };
+    get_cron_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Cron job ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cron job details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -9095,6 +17037,26 @@ export interface operations {
             };
         };
     };
+    dashboard_snapshot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get the dashboard snapshot scoped to the caller */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     list_extensions: {
         parameters: {
             query?: never;
@@ -9137,6 +17099,15 @@ export interface operations {
                     "application/json": components["schemas"]["JsonObject"];
                 };
             };
+            /** @description Configuration is managed by the deployment; declare the server in the manifest, or use POST /api/mcp/servers with `mcp_runtime_store = "db"`. */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
         };
     };
     uninstall_extension: {
@@ -9154,6 +17125,15 @@ export interface operations {
         responses: {
             /** @description Uninstall a catalog-backed MCP server */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Configuration is managed by the deployment; remove the server from the manifest instead. */
+            423: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9183,6 +17163,522 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+        };
+    };
+    list_goals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List goals */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    create_goal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Create a goal */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    list_goal_templates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Goal templates */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    get_goal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a goal by ID */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    update_goal_by_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Update a goal by ID */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    delete_goal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delete a goal */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_goal_children: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List child goals */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    pause_goal_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pause a running goal */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    resume_goal_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"] | null;
+            };
+        };
+        responses: {
+            /** @description Resume a paused goal */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    get_goal_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get the current run of a goal */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    start_goal_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"] | null;
+            };
+        };
+        responses: {
+            /** @description Start a goal run */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    stop_goal_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stop a goal run */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    list_groups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List of configured groups, ordered by name */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupView"][];
+                };
+            };
+        };
+    };
+    create_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupUpsert"];
+            };
+        };
+        responses: {
+            /** @description Group created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupView"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Group already exists */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Group name (case-sensitive) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Group detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupView"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Group name (case-sensitive) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupUpsert"];
+            };
+        };
+        responses: {
+            /** @description Group updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupView"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rename collides with an existing group */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Group name (case-sensitive) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Group deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    add_group_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Group name (case-sensitive) */
+                name: string;
+                /** @description User name to add (case-sensitive) */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Membership after the add */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupView"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Group not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    remove_group_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Group name (case-sensitive) */
+                name: string;
+                /** @description User name to remove (case-sensitive) */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Membership after the removal */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupView"];
+                };
+            };
+            /** @description Group not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -9296,6 +17792,40 @@ export interface operations {
             };
         };
     };
+    hand_send_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MessageRequest"];
+            };
+        };
+        responses: {
+            /** @description Send a message to a hand instance */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     pause_hand: {
         parameters: {
             query?: never;
@@ -9342,6 +17872,29 @@ export interface operations {
             };
         };
     };
+    hand_get_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read the session of a hand instance */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     hand_stats: {
         parameters: {
             query?: never;
@@ -9362,6 +17915,67 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+        };
+    };
+    hand_instance_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read the status of a hand instance */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    install_hand_from_marketplace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandsHubInstallRequest"];
+            };
+        };
+        responses: {
+            /** @description Install a hand from the HandsHub marketplace */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Hand already installed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bundle blocked by the supply-chain audit */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -9405,6 +18019,43 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+        };
+    };
+    uninstall_hand: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Hand ID */
+                hand_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Hand uninstalled */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Hand not found or is a built-in */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Hand is still active — deactivate first */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -9478,6 +18129,97 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Auto-install missing dependencies for a hand */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    get_hand_manifest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Hand ID */
+                hand_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description HAND.toml content */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/toml": unknown;
+                };
+            };
+        };
+    };
+    update_hand_manifest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Hand ID */
+                hand_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description HAND.toml updated; returns the reloaded HandDefinition */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid TOML, id mismatch, or blocked by the supply-chain audit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Hand not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    set_hand_secret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Hand ID */
+                hand_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Secret saved */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -9654,6 +18396,26 @@ export interface operations {
             };
         };
     };
+    inbox_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Inbox status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     quick_init: {
         parameters: {
             query?: never;
@@ -9674,7 +18436,7 @@ export interface operations {
             };
         };
     };
-    logs_stream: {
+    list_bases: {
         parameters: {
             query?: never;
             header?: never;
@@ -9683,8 +18445,263 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Shared knowledge bases */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    create_base: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateBaseRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description A base of that name already exists, or one that differs from it only by case */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    delete_base: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Knowledge base name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No such base */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    set_holders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Knowledge base name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetHoldersRequest"];
+            };
+        };
+        responses: {
+            /** @description Holders updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No such base */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    list_documents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Knowledge base name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Documents */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No such base */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    put_document: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Knowledge base name */
+                name: string;
+                /** @description Document filename */
+                filename: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Written */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No such base */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Document too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    delete_document: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Knowledge base name */
+                name: string;
+                /** @description Document filename */
+                filename: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No such base or document */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    logs_stream: {
+        parameters: {
+            query?: {
+                /** @description Filter by log level */
+                level?: string;
+                /** @description Text filter */
+                filter?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
             /** @description SSE log stream */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Admin role required */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9931,6 +18948,103 @@ export interface operations {
             };
         };
     };
+    auth_revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description MCP server name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Auth revoked */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description MCP server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    auth_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description MCP server name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Auth flow started — returns auth URL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Server has no HTTP transport or discovery failed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description MCP server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    auth_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description MCP server name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Auth status for the MCP server */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description MCP server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     reconnect_mcp_server_handler: {
         parameters: {
             query?: never;
@@ -9961,6 +19075,60 @@ export interface operations {
                     "application/json": components["schemas"]["JsonObject"];
                 };
             };
+            /** @description The server's own configuration blocks the reconnect — no transport declared, or an OAuth authorization the operator has not completed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description The MCP server did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    patch_mcp_server_taint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Server name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Taint settings updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
         };
     };
     list_mcp_taint_rules: {
@@ -9983,11 +19151,396 @@ export interface operations {
             };
         };
     };
+    generate_image: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Generated images, saved to the uploads directory and returned as URLs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid request, unsupported capability, or provider content filter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No provider configured for image generation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Upstream provider rate limit */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Upstream provider error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    generate_music: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Generated audio, saved to the uploads directory and returned as a URL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Neither prompt nor lyrics supplied, or unsupported capability */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No provider configured for music generation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Upstream provider rate limit */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Failed to persist the generated audio */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Upstream provider error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    list_media_providers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Known media providers with their capabilities and configuration status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    synthesize_speech: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Synthesized audio, saved to the uploads directory and returned as a URL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid request or unsupported capability */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No provider configured for text-to-speech */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Upstream provider rate limit */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Failed to persist the generated audio */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Upstream provider error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    transcribe_audio: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Raw audio bytes; `Content-Type` must be an `audio/*` type */
+        requestBody: {
+            content: {
+                "audio/webm": string;
+            };
+        };
+        responses: {
+            /** @description Transcript, with the provider and model that produced it */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Empty body or a non-audio Content-Type */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Audio larger than 10 MB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Transcription failed, or the temp file could not be written */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    submit_video: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Task accepted; poll `task_id` for the result */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid request or unsupported capability */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No provider configured for video generation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Upstream provider rate limit */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Upstream provider error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    poll_video_task: {
+        parameters: {
+            query: {
+                /** @description Provider that issued the task id — required, the id is not portable */
+                provider: string;
+            };
+            header?: never;
+            path: {
+                /** @description Provider-scoped task id returned by POST /api/media/video */
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task status, or the finished video when complete */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Missing `provider` query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Unknown task id for this provider */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Upstream provider error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     memory_list: {
         parameters: {
             query?: {
                 /** @description Optional category filter */
                 category?: string;
+                /** @description Optional memory level filter */
+                level?: string;
                 /** @description Pagination offset (default 0) */
                 offset?: number;
                 /** @description Page size (default 10, max 100) */
@@ -10007,6 +19560,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+            /** @description Invalid memory level filter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -10039,6 +19599,8 @@ export interface operations {
             query?: {
                 /** @description Optional category filter */
                 category?: string;
+                /** @description Optional memory level filter */
+                level?: string;
                 /** @description Pagination offset (default 0) */
                 offset?: number;
                 /** @description Page size (default 10, max 100) */
@@ -10061,6 +19623,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+            /** @description Invalid memory level filter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -10100,6 +19669,32 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Consolidation result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    memory_count_agent: {
+        parameters: {
+            query?: {
+                /** @description Memory level filter (user, session, agent) */
+                level?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Memory count */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -10308,11 +19903,72 @@ export interface operations {
             };
         };
     };
+    memory_query_relations: {
+        parameters: {
+            query?: {
+                /** @description Source entity name or ID */
+                source?: string;
+                /** @description Relation type */
+                relation?: string;
+                /** @description Target entity name or ID */
+                target?: string;
+                /** @description Restrict results to one peer of this agent */
+                peer_id?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching relations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    memory_store_relations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Relations stored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     memory_search_agent: {
         parameters: {
             query: {
                 /** @description Search query */
                 q: string;
+                /** @description Optional memory level filter */
+                level?: string;
                 /** @description Max results (default 10) */
                 limit: number;
             };
@@ -10333,6 +19989,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+            /** @description Invalid memory level filter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -10359,6 +20022,30 @@ export interface operations {
             };
         };
     };
+    memory_bulk_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Bulk delete results */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     memory_cleanup: {
         parameters: {
             query?: never;
@@ -10369,6 +20056,70 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Cleanup result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    memory_config_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Memory configuration */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    memory_config_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Memory configuration updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    memory_decay: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Decay result */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -10457,6 +20208,8 @@ export interface operations {
             query: {
                 /** @description Search query */
                 q: string;
+                /** @description Optional memory level filter */
+                level?: string;
                 /** @description Max results (default 10) */
                 limit: number;
             };
@@ -10474,6 +20227,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+            /** @description Invalid memory level filter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -10608,9 +20368,36 @@ export interface operations {
             };
         };
     };
-    list_all_models: {
+    list_model_router_profiles: {
         parameters: {
             query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List resolved model-router profiles */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    list_all_models: {
+        parameters: {
+            query?: {
+                /** @description Filter by provider */
+                provider?: string;
+                /** @description Filter by model tier */
+                tier?: string;
+                /** @description Only show available models */
+                available?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -10738,6 +20525,84 @@ export interface operations {
             };
         };
     };
+    get_model_overrides: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Override key, `provider:model_id` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The model's stored overrides, or `{}` when none are set */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    set_model_overrides: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Override key, `provider:model_id` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description The persisted overrides */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Overrides could not be persisted */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_model_overrides: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Override key, `provider:model_id` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Overrides removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_model: {
         parameters: {
             query?: never;
@@ -10781,6 +20646,26 @@ export interface operations {
             };
         };
     };
+    network_trusted_peers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List TOFU-pinned peers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     pairing_complete: {
         parameters: {
             query?: never;
@@ -10802,6 +20687,34 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+            /** @description Invalid device metadata */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Pairing capacity reached */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Pairing token expired or already used */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Pairing completion failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -10859,7 +20772,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Notification sent */
+            /** @description Notification delivery results */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -10867,6 +20780,20 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+            /** @description Notification message missing */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description All notification deliveries failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -10945,6 +20872,827 @@ export interface operations {
             };
         };
     };
+    list_plugins: {
+        parameters: {
+            query?: {
+                /** @description Filter by enabled state */
+                enabled?: boolean;
+                /** @description Filter by lint errors */
+                has_errors?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List installed plugins */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    batch_plugin_operation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Run a batch of plugin operations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    plugin_doctor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Runtime availability + per-plugin diagnostics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    install_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Plugin installed */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Plugin already installed or Idempotency-Key conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    install_plugin_with_deps_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Install a plugin and its dependencies */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    prewarm_plugins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Prewarm plugin hook process pools */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    list_plugin_registries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured registries with available plugins */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    plugin_registry_search: {
+        parameters: {
+            query?: {
+                /** @description Search query */
+                q?: string;
+                /** @description Registry owner and repository */
+                registry?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Search plugins in a registry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    scaffold_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Plugin scaffolded */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Plugin already exists */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    uninstall_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Plugin removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Plugin not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Plugin name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plugin details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Plugin not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    plugin_advanced_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Plugin name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Advanced hook configuration */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Plugin not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    benchmark_plugin_hook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Benchmark a plugin hook */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    disable_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Plugin name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plugin disabled */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Plugin not found or already disabled */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    enable_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Plugin name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plugin enabled */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Plugin not found or already enabled */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    plugin_env: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Plugin name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plugin environment configuration */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Plugin not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    export_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Download a compressed plugin archive */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/gzip": number[];
+                };
+            };
+        };
+    };
+    plugin_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get plugin health information */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    install_plugin_deps: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Plugin name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Dependencies installed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Installation failed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    lint_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Plugin name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Lint report */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Plugin not found */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    prewarm_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Plugin name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Prewarm result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Plugin not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    reload_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Plugin name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Manifest reloaded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Reload failed (invalid name or bad manifest) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    sign_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Plugin name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Hashes written to plugin.toml */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Plugin not found or no hooks declared */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_plugin_state: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read plugin state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    reset_plugin_state: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Reset plugin state */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    plugin_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Plugin name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plugin status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Plugin not found or invalid name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    test_plugin_hook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Plugin name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Hook output */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Hook not declared or invocation failed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    plugin_update_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Check for plugin updates */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    upgrade_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Plugin name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Plugin upgraded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Plugin not installed or upgrade failed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_profiles: {
         parameters: {
             query?: never;
@@ -10978,6 +21726,212 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Profile details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    get_experiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a prompt experiment by ID */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    complete_experiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Complete a prompt experiment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    get_experiment_metrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get prompt experiment metrics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    pause_experiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pause a prompt experiment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    start_experiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Start a prompt experiment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    list_prompts_overview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List prompt version and experiment summaries */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    get_prompt_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a prompt version by ID */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    delete_prompt_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delete a prompt version */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    activate_prompt_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Activate a prompt version */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -11051,6 +22005,26 @@ export interface operations {
             };
         };
     };
+    detect_ollama: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Check for a local Ollama server */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     get_provider: {
         parameters: {
             query?: never;
@@ -11094,7 +22068,7 @@ export interface operations {
         /** @description Optional `{ "model": "model-id" }` to override the auto-selected default */
         requestBody?: {
             content: {
-                "application/json": null | components["schemas"]["JsonObject"];
+                "application/json": components["schemas"]["JsonObject"] | null;
             };
         };
         responses: {
@@ -11117,6 +22091,47 @@ export interface operations {
                 };
             };
             /** @description No model found for provider */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Provider not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    set_provider_discovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Provider identifier */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Discovery setting updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid provider name or request body */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11262,6 +22277,26 @@ export interface operations {
             };
         };
     };
+    provisioning_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Provisioned resources, their provenance, and reconcile failures */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     queue_status: {
         parameters: {
             query?: never;
@@ -11272,6 +22307,135 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Queue status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    ready: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description All required dependencies are ready */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description A required dependency is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    update_registry_content: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Content type */
+                content_type: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Replace registry content */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    create_registry_content: {
+        parameters: {
+            query?: {
+                /** @description Allow replacement of existing content */
+                allow_overwrite?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Content type */
+                content_type: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Create registry content with optional overwrite */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    registry_schema: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List registry content schemas */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    registry_schema_by_type: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Content type */
+                content_type: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a schema by registry content type */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -11516,6 +22680,49 @@ export interface operations {
             };
         };
     };
+    search_sessions: {
+        parameters: {
+            query: {
+                /** @description FTS5 search query */
+                q: string;
+                /** @description Optional agent ID filter */
+                agent_id?: string;
+                /** @description Max items (default 50, max 500) */
+                limit?: number;
+                /** @description Items to skip */
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Search results */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Missing query parameter or malformed agent_id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description agent_id filter names an agent the caller may not access */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_session: {
         parameters: {
             query?: never;
@@ -11558,12 +22765,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Session deleted */
+            /** @description Session deleted, cascading to descendants */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
             };
         };
     };
@@ -11635,6 +22844,47 @@ export interface operations {
             };
         };
     };
+    patch_session_reasoning: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Session ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Reasoning override updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid session ID or reasoning effort */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     shutdown: {
         parameters: {
             query?: never;
@@ -11655,9 +22905,148 @@ export interface operations {
             };
         };
     };
-    list_skills: {
+    skillhub_browse: {
+        parameters: {
+            query?: {
+                /** @description Sort order */
+                sort?: string;
+                /** @description Maximum results to return */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Browse Skillhub skills */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    skillhub_install: {
         parameters: {
             query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClawHubInstallRequest"];
+            };
+        };
+        responses: {
+            /** @description Install a Skillhub skill */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    skillhub_search: {
+        parameters: {
+            query: {
+                /** @description Search query */
+                q: string;
+                /** @description Maximum results to return */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Search the Skillhub catalog */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    skillhub_skill_detail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get Skillhub skill details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_skills: {
+        parameters: {
+            query?: {
+                /** @description Filter by skill category */
+                category?: string;
+                /** @description Items to skip */
+                offset?: number;
+                /** @description Maximum page size */
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -11820,6 +23209,73 @@ export interface operations {
                     "application/json": components["schemas"]["JsonObject"];
                 };
             };
+            /** @description Update candidate targets a skill that no longer exists */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    propose_pending_to_registry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Candidate UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description PR opened against the registry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid candidate id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No GitHub token configured */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Candidate not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid skills.promotion configuration */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description GitHub request failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     reject_pending_candidate: {
@@ -11854,6 +23310,46 @@ export interface operations {
             };
         };
     };
+    list_skill_registry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Official skills available in the FangHub registry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    reload_skills: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Rescan the skills directory from disk */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     uninstall_skill: {
         parameters: {
             query?: never;
@@ -11878,6 +23374,452 @@ export interface operations {
             };
         };
     };
+    get_skill_detail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Skill name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Skill detail with evolution history */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Skill not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    evolve_delete_skill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Skill name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Skill deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Non-local skill — deletion refused */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Skill not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    evolve_write_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Skill name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description File written */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid path / over size limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Skill not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    evolve_remove_file: {
+        parameters: {
+            query: {
+                /** @description Relative path of the file to remove */
+                path: string;
+            };
+            header?: never;
+            path: {
+                /** @description Skill name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description File removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Missing 'path' parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Skill or file not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    evolve_patch_skill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Skill name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Skill patched */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid request / fuzzy match failed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Skill not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    evolve_rollback_skill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Skill name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Skill rolled back */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Skill or snapshot not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    evolve_update_skill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Skill name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Skill updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid request / security-blocked content */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Skill not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_supporting_file: {
+        parameters: {
+            query: {
+                /** @description Relative file path inside the skill directory */
+                path: string;
+            };
+            header?: never;
+            path: {
+                /** @description Skill name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description File contents */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid path */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Skill or file not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_skill_history: {
+        parameters: {
+            query?: {
+                /** @description Max entries (default 30, max 200) */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Skill name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Skill version history, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid skill name or limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Skill not installed */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    restore_skill_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Skill name */
+                name: string;
+                /** @description Version row id to restore */
+                version_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Skill restored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid skill name, refused content, or version recorded before the skill's last removal */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Skill or version not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Stored version is corrupt and cannot be restored */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    propose_skill_to_registry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Skill name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description PR opened against the registry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No GitHub token configured */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Skill not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid skills.promotion configuration */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description GitHub request failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     status: {
         parameters: {
             query?: never;
@@ -11888,6 +23830,216 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Daemon status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    task_queue_list_root: {
+        parameters: {
+            query?: {
+                /** @description Task status */
+                status?: string;
+                /** @description Assigned agent */
+                assigned_to?: string;
+                /** @description Maximum results to return */
+                limit?: number;
+                /** @description Number of results to skip */
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List tasks filtered by status or assignee */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    task_queue_post_root: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Task enqueued */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid title, description, priority, timeout_secs, or unknown assignee */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    task_queue_list: {
+        parameters: {
+            query?: {
+                /** @description Task status */
+                status?: string;
+                /** @description Maximum results to return */
+                limit?: number;
+                /** @description Number of results to skip */
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List tasks filtered by status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    task_queue_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get task queue status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    task_queue_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a queued task */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    task_queue_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delete a queued task */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    task_queue_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Update task status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    task_queue_retry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Retry a task */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -11918,6 +24070,44 @@ export interface operations {
             };
         };
     };
+    create_agent_type: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Agent type created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Missing or invalid name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Name already taken by an agent type or a live agent */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_agent_template: {
         parameters: {
             query?: never;
@@ -11930,7 +24120,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Template details */
+            /** @description Template details, plus the flat editor projection and a read-only privacy pass over the manifest for registry promotion */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -11938,6 +24128,587 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+        };
+    };
+    update_agent_type: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent type name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Agent type updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No such agent type */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The name belongs to a live agent, which is edited through /api/agents */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_agent_type: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent type name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Agent type deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No such agent type */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The name belongs to a live agent, which is deleted through /api/agents */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_template_history: {
+        parameters: {
+            query?: {
+                /** @description Max entries (default 30, max 200) */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Template name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Template version history */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid template name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Template not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    restore_template_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Template name */
+                name: string;
+                /** @description Version row id to restore */
+                version_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Template restored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid template name or version id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Template or version not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Template belongs to a live agent */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    promote_agent_type: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent type name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description PR opened against the registry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid manifest or name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No GitHub token configured */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent type not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Manifest still contains private details that require review */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid skills.promotion configuration */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description GitHub request failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_agent_type_registry_diff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent type name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Diff between local and registry versions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Agent type or registry version not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The name belongs to a live agent */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    restore_agent_type_from_registry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent type name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Agent type restored from registry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Agent type or registry version not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The name belongs to a live agent */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The pre-restore snapshot could not be recorded; nothing was overwritten */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_agent_template_toml: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Template name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Template TOML content as plain text */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+        };
+    };
+    put_agent_template_toml: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Template name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "text/plain": string;
+            };
+        };
+        responses: {
+            /** @description Template updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid TOML */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such agent type */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Name belongs to a live agent */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    post_agent_template_toml: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Template name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "text/plain": string;
+            };
+        };
+        responses: {
+            /** @description Agent type created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid TOML or name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Name already taken by an agent type or a live agent */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    terminal_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Check terminal availability */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    list_terminal_windows: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List terminal windows */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonArray"];
+                };
+            };
+            /** @description Service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_terminal_window: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateWindowRequest"];
+            };
+        };
+        responses: {
+            /** @description Create a terminal window */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_terminal_window: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Window ID */
+                window_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delete a terminal window */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    rename_terminal_window: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Window ID */
+                window_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameWindowRequest"];
+            };
+        };
+        responses: {
+            /** @description Rename a terminal window */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -12072,7 +24843,7 @@ export interface operations {
         };
         responses: {
             /** @description Trigger created */
-            200: {
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12082,6 +24853,27 @@ export interface operations {
             };
             /** @description Invalid trigger definition */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Owner or target agent not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unexpected kernel failure */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Trigger registration temporarily unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12207,7 +24999,12 @@ export interface operations {
     };
     usage_stats: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Inclusive start of the reporting window, `YYYY-MM-DD` (UTC calendar day). */
+                start_date?: string | null;
+                /** @description Inclusive end of the reporting window, `YYYY-MM-DD` (UTC calendar day). */
+                end_date?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -12223,11 +25020,25 @@ export interface operations {
                     "application/json": components["schemas"]["JsonObject"];
                 };
             };
+            /** @description Malformed or inverted date range */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
         };
     };
     usage_by_model: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Inclusive start of the reporting window, `YYYY-MM-DD` (UTC calendar day). */
+                start_date?: string | null;
+                /** @description Inclusive end of the reporting window, `YYYY-MM-DD` (UTC calendar day). */
+                end_date?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -12243,11 +25054,64 @@ export interface operations {
                     "application/json": components["schemas"]["JsonObject"];
                 };
             };
+            /** @description Malformed or inverted date range */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    usage_by_model_performance: {
+        parameters: {
+            query?: {
+                /** @description Inclusive start of the reporting window, `YYYY-MM-DD` (UTC calendar day). */
+                start_date?: string | null;
+                /** @description Inclusive end of the reporting window, `YYYY-MM-DD` (UTC calendar day). */
+                end_date?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Model performance metrics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Malformed or inverted date range */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
         };
     };
     usage_daily: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Inclusive start of the reporting window, `YYYY-MM-DD` (UTC calendar day). */
+                start_date?: string | null;
+                /** @description Inclusive end of the reporting window, `YYYY-MM-DD` (UTC calendar day). */
+                end_date?: string | null;
+                /**
+                 * @description How many days back from now to report on. Defaults to 7, capped at 366.
+                 *     Mutually exclusive with `start_date` / `end_date`.
+                 */
+                days?: number | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -12263,11 +25127,61 @@ export interface operations {
                     "application/json": components["schemas"]["JsonObject"];
                 };
             };
+            /** @description Malformed range, out-of-bounds `days`, or `days` combined with a date range */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    usage_export: {
+        parameters: {
+            query?: {
+                /** @description Inclusive start of the export window, `YYYY-MM-DD` (UTC calendar day). */
+                start_date?: string | null;
+                /** @description Inclusive end of the export window, `YYYY-MM-DD` (UTC calendar day). */
+                end_date?: string | null;
+                /** @description Output format. Only `csv` is supported; omitted means `csv`. */
+                format?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description CSV stream of usage events */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            /** @description Malformed or inverted date range, or unsupported format */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
         };
     };
     usage_summary: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Inclusive start of the reporting window, `YYYY-MM-DD` (UTC calendar day). */
+                start_date?: string | null;
+                /** @description Inclusive end of the reporting window, `YYYY-MM-DD` (UTC calendar day). */
+                end_date?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -12276,6 +25190,15 @@ export interface operations {
         responses: {
             /** @description Overall usage summary */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Malformed or inverted date range */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12367,6 +25290,42 @@ export interface operations {
             };
         };
     };
+    serve_my_avatar: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The image */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": unknown;
+                };
+            };
+            /** @description Unchanged since the caller's `If-None-Match` */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The credential names no user, or that user has no avatar set */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
     get_user: {
         parameters: {
             query?: never;
@@ -12451,13 +25410,403 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description User deleted */
-            200: {
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
             /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    serve_user_avatar: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User name (case-sensitive) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The image */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": unknown;
+                };
+            };
+            /** @description Unchanged since the caller's `If-None-Match` */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such user, or no avatar set */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    upload_user_avatar: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User name (case-sensitive) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        /** @description The image, raw. PNG, JPEG, GIF or WebP, decided by the bytes — the request's `Content-Type` and any filename it carries are ignored. */
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Stored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No such user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Image larger than the cap */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Bytes are not a supported image */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    delete_user_avatar: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User name (case-sensitive) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No such user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description The stored image could not be removed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    user_groups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User name (case-sensitive) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Groups the user belongs to and the roles that confers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserGroupsView"];
+                };
+            };
+        };
+    };
+    update_user_identity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User name (case-sensitive) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserIdentityUpdate"];
+            };
+        };
+        responses: {
+            /** @description Identity updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserView"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description No such user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description The config file is deployment-managed */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    get_user_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User name (case-sensitive) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Per-user policy slice */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_user_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User name (case-sensitive) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Updated user policy slice */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_user_provider_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Provider names the user has a stored key for */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderKeysResponse"];
+                };
+            };
+            /** @description User not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    set_user_provider_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetProviderKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Provider key stored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderKeyMutationResponse"];
+                };
+            };
+            /** @description Invalid provider or empty key */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description User not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_user_provider_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Provider key removed (or absent) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderKeyMutationResponse"];
+                };
+            };
+            /** @description Invalid provider */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description User not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -12489,6 +25838,153 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    vault_list_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Writable vault keys, whether the vault holds each one, and the effective source the daemon resolves it from (`unset` / `vault` / `environment`) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Owner credential required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Owner role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    vault_put_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Vault key name */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VaultSetRequest"];
+            };
+        };
+        responses: {
+            /** @description Secret stored; `source` reports whether the daemon will actually use it or the process environment still overrides it */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Empty or oversized value */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Owner credential required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Owner role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Key is not writable over HTTP */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Vault could not be unlocked or written */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    vault_delete_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Vault key name */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Vault copy removed (or already absent); `source` still reports `environment` when the process environment continues to supply the key */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Owner credential required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Owner role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Key is not writable over HTTP */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Vault could not be unlocked or written */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12536,6 +26032,348 @@ export interface operations {
             };
         };
     };
+    list_webhooks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List webhook subscriptions with secrets redacted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    create_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Create a webhook subscription */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    list_event_webhooks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List event webhook subscriptions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonArray"];
+                };
+            };
+        };
+    };
+    create_event_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Create an event webhook subscription */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    update_event_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Update an event webhook subscription */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    delete_event_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delete an event webhook subscription */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a webhook subscription */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    update_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Update a webhook subscription */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    delete_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delete a webhook subscription */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    test_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Send a test event to a webhook */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    list_workflow_templates: {
+        parameters: {
+            query?: {
+                /** @description Search name, description, tags */
+                q?: string;
+                /** @description Filter by category */
+                category?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List of workflow templates */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown[];
+                };
+            };
+            /** @description Template serialization failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_workflow_template: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Template ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Template details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Template not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Template serialization failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    instantiate_template: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Template ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Workflow created from template */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Invalid parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Template not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_workflows: {
         parameters: {
             query?: never;
@@ -12580,6 +26418,348 @@ export interface operations {
             };
             /** @description Invalid workflow definition */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_pending_operator_workflow_runs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List workflow runs waiting for an operator */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+        };
+    };
+    get_workflow_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workflow run ID */
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workflow run details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Run not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    cancel_workflow_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workflow run ID */
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Run cancelled */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Malformed run ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Run not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Run already in terminal state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    inspect_workflow_operator_pause: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Run ID */
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Inspect an operator pause in a workflow run */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Resource conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    operator_action_workflow_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workflow run ID */
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Operator action accepted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Malformed run ID / action / payload */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Run not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an operator pause or action not authorised */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    pause_workflow_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workflow run ID */
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Run paused */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Malformed run ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Run not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Run already paused or terminal */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    rerun_workflow_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workflow run ID to re-run */
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description New run started */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Malformed run ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Original run or its workflow not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    resume_workflow_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workflow run ID */
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Run resumed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Malformed run ID or missing token */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Token mismatch */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Run not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Run not paused or DAG unsupported */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_workflow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workflow ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workflow details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Workflow not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12656,9 +26836,48 @@ export interface operations {
             };
         };
     };
-    run_workflow: {
+    dry_run_workflow: {
         parameters: {
             query?: never;
+            header?: never;
+            path: {
+                /** @description Workflow ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonObject"];
+            };
+        };
+        responses: {
+            /** @description Dry-run preview */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JsonObject"];
+                };
+            };
+            /** @description Workflow not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    run_workflow: {
+        parameters: {
+            query?: {
+                /** @description Wait for a result instead of returning a run ID immediately */
+                wait?: boolean;
+                /** @description Maximum synchronous wait in milliseconds */
+                timeout_ms?: number;
+            };
             header?: never;
             path: {
                 /** @description Workflow ID */
@@ -12701,7 +26920,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description List workflow runs */
+            /** @description List workflow runs; `steps_completed` counts step executions (a loop step contributes one per iteration) while `total_steps` counts defined steps — the two are not a fraction */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -12709,6 +26928,13 @@ export interface operations {
                 content: {
                     "application/json": unknown[];
                 };
+            };
+            /** @description Invalid workflow ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

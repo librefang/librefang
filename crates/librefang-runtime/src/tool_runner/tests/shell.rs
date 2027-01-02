@@ -882,7 +882,9 @@ async fn test_capability_enforcement_allowed() {
             // Windows: a missing intermediate dir yields ERROR_PATH_NOT_FOUND
             // (os error 3) and the file form yields ERROR_FILE_NOT_FOUND (os
             // error 2); both render as "cannot find the path/file specified".
-            || result.content.contains("cannot find"),
+            || result.content.contains("cannot find")
+            || (cfg!(windows)
+                && (result.content.contains("(os error 2)") || result.content.contains("(os error 3)"))),
         "Expected file-not-found error, got: {}",
         result.content
     );

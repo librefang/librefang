@@ -15,78 +15,31 @@ tokio = { version = "1", features = ["full"] }
 ```rust
 use librefang::LibreFang;
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = LibreFang::new("http://localhost:4545");
-
-    // List skills
-    let skills = client.skills().list().await?;
-    println!("Skills: {}", skills.skills.len());
-
-    // List models
-    let models = client.models().list().await?;
-    println!("Models: {}", models.models.len());
-
-    // List providers
-    let providers = client.providers().list().await?;
-    println!("Providers: {}", providers.providers.len());
-
-    // Create an agent
-    let agent = client.agents()
-        .create(librefang::agents::CreateAgentRequest {
-            template: Some("assistant".to_string()),
-            name: None,
-        })
-        .await?;
-    println!("Created agent: {}", agent.id);
-
-    // Send a message
-    let response = client.agents()
-        .message(&agent.id, "Hello!")
-        .await?;
-    println!("Response: {}", response.response);
-
-    // Stream a response
-    use futures::stream::StreamExt;
-    let response = client.agents().stream(&agent.id, "Tell me a joke").await?;
-    let mut stream = response.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        if let Ok(bytes) = chunk {
-            print!("{}", String::from_utf8_lossy(&bytes));
-        }
-    }
-    println!();
-
+    let skills = client.skills.list_skills().await?;
+    let items = skills["items"].as_array().ok_or("missing skills array")?;
+    println!("Skills on this page: {}", items.len());
+    println!("Models: {}", client.models.list_all_models().await?);
+    println!("Providers: {}", client.models.list_providers().await?);
     Ok(())
 }
 ```
 
 ## API
 
-### Client
+Resources are fields on `LibreFang`. Calls that accept JSON use `serde_json::Value`.
+Add `serde_json = "1"` if you construct request bodies with `json!`.
 
-- `LibreFang::new(base_url)` - Create a new client
+- `client.agents.spawn_agent(data).await` creates an agent.
+- `client.agents.send_message(id, data).await` sends a message.
+- `client.agents.send_message_stream(id, data)` returns a Tokio receiver. Read events with `recv().await` until it returns `None` and check the `error` field.
+- `client.agents.kill_agent(id, Some("true")).await` deletes an agent.
+- `client.workflows.run_workflow_with_query(id, data, Some("true"), Some("1200")).await` waits up to 1,200 milliseconds.
+- Avatar and attachment downloads return `Result<Vec<u8>>` so callers receive the exact file bytes.
 
-### Resources
-
-- `client.agents()` - Agent operations
-  - `list()` - List all agents
-  - `get(id)` - Get agent by ID
-  - `create(request)` - Create an agent
-  - `delete(id)` - Delete an agent
-  - `message(id, text)` - Send a message
-  - `stream(id, text)` - Stream a response
-
-- `client.skills()` - Skill management
-  - `list()` - List all skills
-  - `install(name)` - Install a skill
-  - `uninstall(name)` - Uninstall a skill
-
-- `client.models()` - Model management
-  - `list()` - List all models
-
-- `client.providers()` - Provider configuration
-  - `list()` - List all providers
+See [basic.rs](examples/basic.rs) for more examples.
 
 ## License
 

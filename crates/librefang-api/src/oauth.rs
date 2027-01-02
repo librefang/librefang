@@ -794,7 +794,21 @@ struct CallbackUser {
 }
 
 /// GET /api/auth/callback — Handle the OAuth2 authorization code callback (browser redirect).
-#[utoipa::path(get, path = "/api/auth/callback", tag = "auth", responses((status = 200, description = "OAuth callback — completes login flow", body = crate::types::JsonObject)))]
+#[utoipa::path(
+    get,
+    path = "/api/auth/callback",
+    tag = "auth",
+    params(
+        ("code" = Option<String>, Query, description = "OAuth authorization code"),
+        ("state" = Option<String>, Query, description = "State returned by the identity provider"),
+        ("error" = Option<String>, Query, description = "OAuth error code"),
+        ("error_description" = Option<String>, Query, description = "OAuth error details"),
+    ),
+    responses(
+        (status = 200, description = "OAuth callback completed", body = crate::types::JsonObject),
+        (status = 400, description = "Invalid callback parameters"),
+    )
+)]
 pub async fn auth_callback(
     State(state): State<Arc<AppState>>,
     Query(query): Query<CallbackQuery>,

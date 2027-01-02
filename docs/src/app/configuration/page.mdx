@@ -24,7 +24,7 @@ Complete reference for `config.toml`, covering every configurable field in the L
   - [\[a2a\]](#a2a)
   - [\[\[fallback\_providers\]\]](#fallback_providers)
   - [\[\[users\]\]](#users)
-  - [Channel Overrides](#channel-overrides)
+  - [Channel Overrides](#channel-overrides-legacy-removed)
   - [\[browser\]](#browser)
   - [\[reload\]](#reload)
   - [\[exec\_policy\]](#exec_policy)
@@ -838,7 +838,7 @@ All 45 channel adapters are configured under `[channels.<name>]`. Each channel i
 |-------|------|---------|-------------|
 | `default_agent` | string or null | `null` | Agent name to route messages to by default. |
 | `account_id` | string or null | `null` | Unique identifier for this bot instance. Used for multi-bot routing via `[[bindings]]` match rules. |
-| `overrides` | object | (defaults) | Per-channel behavior overrides. See [Channel Overrides](#channel-overrides). |
+| `overrides` | object | (defaults) | Per-channel behavior overrides. See [Channel Overrides](#channel-overrides-legacy-removed). |
 
 #### Telegram
 
@@ -915,7 +915,7 @@ note in the CHANGELOG.
 
 #### WhatsApp (sidecar)
 
-WhatsApp migrated to a Python sidecar (`librefang.sidecar.adapters.whatsapp`). The in-process `[channels.whatsapp]` block is no longer recognised. Both modes (Meta Cloud API + Web/QR Baileys gateway) are preserved. See [WhatsApp in the channels configuration guide](/configuration/channels#whatsapp-sidecar).
+WhatsApp migrated to a Python sidecar (`librefang.sidecar.adapters.whatsapp`). The in-process `[channels.whatsapp]` block is no longer recognised. Both modes (Meta Cloud API + Web/QR Baileys gateway) are preserved. See [WhatsApp in the channels configuration guide](/configuration/channels#whats-app-sidecar).
 
 #### Signal (sidecar)
 
@@ -960,7 +960,7 @@ Secret via `~/.librefang/secrets.env`: `MATRIX_ACCESS_TOKEN` (the bot's access t
 
 #### Email (IMAP + SMTP) (sidecar)
 
-Email is provided by the Python sidecar adapter (`librefang.sidecar.adapters.email`). The in-process `[channels.email]` config block was removed in the sidecar migration. Declare email as a `[[sidecar_channels]]` entry instead — see [Email in the channels configuration guide](/configuration/channels#email-imap--smtp-sidecar).
+Email is provided by the Python sidecar adapter (`librefang.sidecar.adapters.email`). The in-process `[channels.email]` config block was removed in the sidecar migration. Declare email as a `[[sidecar_channels]]` entry instead — see [Email in the channels configuration guide](/configuration/channels#email-imap-smtp-sidecar).
 
 #### Microsoft Teams (sidecar)
 
@@ -1167,7 +1167,7 @@ channel_type = "webex"
 
 #### DingTalk (sidecar)
 
-DingTalk is provided by the Python sidecar adapter (`librefang.sidecar.adapters.dingtalk`), stream mode only. The in-process `[channels.dingtalk]` config block was removed in the sidecar migration. Declare DingTalk as a `[[sidecar_channels]]` entry instead — see [DingTalk in the channels configuration guide](/configuration/channels#dingtalk-sidecar).
+DingTalk is provided by the Python sidecar adapter (`librefang.sidecar.adapters.dingtalk`), stream mode only. The in-process `[channels.dingtalk]` config block was removed in the sidecar migration. Declare DingTalk as a `[[sidecar_channels]]` entry instead — see [DingTalk in the channels configuration guide](/configuration/channels#ding-talk-sidecar).
 
 The legacy in-process `webhook` mode (HMAC-SHA256 over `timestamp + secret + body`) is NOT ported — operators who relied on webhook mode must switch to stream subscription in the DingTalk admin console.
 
@@ -1236,7 +1236,7 @@ Secret via `~/.librefang/secrets.env`: `WECOM_BOT_SECRET` (the bot secret from t
 
 #### WeChat (sidecar)
 
-WeChat (personal account via iLink) is provided by the Python sidecar adapter (`librefang.sidecar.adapters.wechat`). The in-process `[channels.wechat]` config block was removed in the sidecar migration. Declare WeChat as a `[[sidecar_channels]]` entry instead — see [WeChat in the channels configuration guide](/configuration/channels#wechat-sidecar).
+WeChat (personal account via iLink) is provided by the Python sidecar adapter (`librefang.sidecar.adapters.wechat`). The in-process `[channels.wechat]` config block was removed in the sidecar migration. Declare WeChat as a `[[sidecar_channels]]` entry instead — see [WeChat in the channels configuration guide](/configuration/channels#we-chat-sidecar).
 
 ---
 
@@ -1419,7 +1419,7 @@ slack = "U0ABCDEFG"
 
 ### Channel Overrides (legacy — removed)
 
-The `[channels.<name>.overrides]` sub-table is **no longer recognised** — see the [migration mapping in the channels configuration guide](/configuration/channels#channel-overrides-legacy--removed). The historical reference below documents the **pre-migration** shape only.
+The `[channels.<name>.overrides]` sub-table is **no longer recognised** — see the [migration mapping in the channels configuration guide](/configuration/channels#channel-overrides-legacy-removed). The historical reference below documents the **pre-migration** shape only.
 
 ### Channel Overrides (historical reference)
 

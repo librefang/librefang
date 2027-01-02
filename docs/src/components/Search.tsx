@@ -21,7 +21,7 @@ import {
 } from "react";
 import Highlighter from "react-highlight-words";
 
-import { zhNavigation, enNavigation } from "@/components/Navigation";
+import { enNavigation, zhNavigation } from "@/components/Navigation";
 import type { Result } from "@/mdx/search";
 import { useMobileNavigationStore } from "./MobileNavigation";
 
@@ -336,6 +336,7 @@ function SearchDialog({
 	const pathname = usePathname();
 	const searchParams = useSearchParams();
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: route changes must close the dialog even when the setter stays stable.
 	useEffect(() => {
 		setOpen(false);
 	}, [pathname, searchParams, setOpen]);

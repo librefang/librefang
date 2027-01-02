@@ -113,17 +113,138 @@ async fn do_req_raw(
     .await
 }
 
-async fn send_and_parse(req: reqwest::RequestBuilder) -> Result<Value> {
-    let res = req.send().await?;
-    let status = res.status();
-    let text = res.text().await?;
+async fn error_body(mut response: reqwest::Response) -> String {
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+            Ok(None) => return String::from_utf8_lossy(&bytes).into_owned(),
+            Err(error) => {
+                return format!(
+                    "{} (body read failed: {})",
+                    String::from_utf8_lossy(&bytes),
+                    error
+                )
+            }
+        }
+    }
+}
+
+async fn checked_response(req: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    let response = req.send().await?;
+    let status = response.status();
     if !status.is_success() {
         return Err(Error::Api {
             status: status.as_u16(),
-            body: text,
+            body: error_body(response).await,
         });
     }
+    Ok(response)
+}
+
+async fn send_and_parse(req: reqwest::RequestBuilder) -> Result<Value> {
+    let text = checked_response(req).await?.text().await?;
     Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
+}
+
+async fn download(client: &Client, base_url: &str, path: &[&str]) -> Result<Vec<u8>> {
+    let url = build_url(client, base_url, path.iter().copied())?;
+    let response = checked_response(client.get(url).timeout(DEFAULT_REQUEST_TIMEOUT)).await?;
+    Ok(response.bytes().await?.to_vec())
+}
+
+const MAX_SSE_LINE: usize = 8 * 1024 * 1024;
+
+#[derive(Default)]
+struct SseDecoder {
+    line: Vec<u8>,
+    data: String,
+    after_cr: bool,
+    started: bool,
+}
+
+impl SseDecoder {
+    async fn push(&mut self, bytes: &[u8], tx: &tokio::sync::mpsc::Sender<Value>) -> bool {
+        for &byte in bytes {
+            if self.after_cr && byte == b'\n' {
+                self.after_cr = false;
+                continue;
+            }
+            self.after_cr = byte == b'\r';
+            if self.after_cr || byte == b'\n' {
+                if !self.finish_line(tx).await {
+                    return false;
+                }
+            } else if self.line.len() + self.data.len() >= MAX_SSE_LINE {
+                let _ = tx
+                    .send(serde_json::json!({"error": "SSE event too large", "status": 0}))
+                    .await;
+                return false;
+            } else {
+                self.line.push(byte);
+            }
+        }
+        true
+    }
+
+    async fn finish_line(&mut self, tx: &tokio::sync::mpsc::Sender<Value>) -> bool {
+        let line =
+            match std::str::from_utf8(&self.line) {
+                Ok(line) => line,
+                Err(e) => {
+                    let _ = tx.send(serde_json::json!({
+                    "error": format!("invalid utf-8 in SSE line at byte {}", e.valid_up_to()),
+                    "status": 0,
+                })).await;
+                    return false;
+                }
+            };
+        let line = if self.started {
+            line
+        } else {
+            line.strip_prefix('\u{feff}').unwrap_or(line)
+        };
+        self.started = true;
+        if line.is_empty() {
+            self.line.clear();
+            return self.dispatch(tx).await;
+        }
+        if let Some(value) = line
+            .strip_prefix("data:")
+            .or_else(|| (line == "data").then_some(""))
+        {
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            // Older endpoints frame each complete JSON object with a single
+            // newline. Partial objects and plain text still need SSE joining.
+            if self.data.is_empty() {
+                if value == "[DONE]" {
+                    return false;
+                }
+                if let Ok(event @ Value::Object(_)) = serde_json::from_str::<Value>(value) {
+                    self.line.clear();
+                    return tx.send(event).await.is_ok();
+                }
+            }
+            self.data.push_str(value);
+            self.data.push('\n');
+        }
+        self.line.clear();
+        true
+    }
+
+    async fn dispatch(&mut self, tx: &tokio::sync::mpsc::Sender<Value>) -> bool {
+        if self.data.is_empty() {
+            return true;
+        }
+        self.data.pop();
+        let data = std::mem::take(&mut self.data);
+        if data == "[DONE]" {
+            return false;
+        }
+        let event = serde_json::from_str::<Value>(&data)
+            .unwrap_or_else(|_| serde_json::json!({"raw": data}));
+        tx.send(event).await.is_ok()
+    }
 }
 
 fn do_stream(
@@ -187,7 +308,7 @@ fn do_stream(
             let status = res.status().as_u16();
             let body = tokio::select! {
                 _ = tx.closed() => return,
-                body = res.text() => body.unwrap_or_default(),
+                body = error_body(res) => body,
             };
             let _ = tx
                 .send(serde_json::json!({
@@ -197,13 +318,8 @@ fn do_stream(
                 .await;
             return;
         }
-        // Accumulate raw bytes so multi-byte UTF-8 codepoints are not split
-        // by chunk boundaries (from_utf8_lossy on individual chunks corrupts
-        // non-ASCII content). Split on newline, decode each complete line.
-        // MAX_SSE_LINE caps memory on misbehaving streams.
-        const MAX_SSE_LINE: usize = 8 * 1024 * 1024;
         let mut stream = res.bytes_stream();
-        let mut buffer: Vec<u8> = Vec::new();
+        let mut decoder = SseDecoder::default();
         loop {
             let chunk = tokio::select! {
                 _ = tx.closed() => return,
@@ -219,69 +335,13 @@ fn do_stream(
                     None => break,
                 },
             };
-            buffer.extend_from_slice(&chunk);
-            if buffer.len() > MAX_SSE_LINE {
-                let _ = tx
-                    .send(serde_json::json!({
-                        "error": format!("SSE line exceeded {} bytes", MAX_SSE_LINE),
-                        "status": 0,
-                    }))
-                    .await;
+            if !decoder.push(&chunk, &tx).await {
                 return;
             }
-            while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
-                let line_bytes: Vec<u8> = buffer.drain(..=pos).collect();
-                let line = match std::str::from_utf8(&line_bytes) {
-                    Ok(s) => s.trim(),
-                    Err(e) => {
-                        if tx.send(serde_json::json!({
-                            "error": format!("invalid utf-8 in SSE line at byte {}", e.valid_up_to()),
-                            "status": 0,
-                        })).await.is_err() {
-                            return;
-                        }
-                        continue;
-                    }
-                };
-                if let Some(data) = line.strip_prefix("data: ") {
-                    if data == "[DONE]" {
-                        return;
-                    }
-                    match serde_json::from_str::<Value>(data) {
-                        Ok(v) => {
-                            if tx.send(v).await.is_err() {
-                                return;
-                            }
-                        }
-                        Err(_) => {
-                            if tx.send(serde_json::json!({"raw": data})).await.is_err() {
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
         }
-        // A clean EOF can arrive without a trailing newline, leaving the last event in the buffer.
-        // Parse it here rather than dropping it; the loop above only fires on a newline.
-        if !buffer.is_empty() {
-            match std::str::from_utf8(&buffer) {
-                Ok(line) => {
-                    if let Some(data) = line.trim().strip_prefix("data: ") {
-                        if data != "[DONE]" {
-                            let event = serde_json::from_str::<Value>(data)
-                                .unwrap_or_else(|_| serde_json::json!({"raw": data}));
-                            let _ = tx.send(event).await;
-                        }
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(serde_json::json!({
-                        "error": format!("invalid utf-8 in SSE line at byte {}", e.valid_up_to()),
-                        "status": 0,
-                    })).await;
-                }
-            }
+        // Flush an unterminated event only on clean EOF.
+        if decoder.line.is_empty() || decoder.finish_line(&tx).await {
+            decoder.dispatch(&tx).await;
         }
     });
     rx
@@ -310,10 +370,12 @@ pub struct LibreFang {
     pub pairing: Arc<PairingResource>,
     pub plugins: Arc<PluginsResource>,
     pub proactive_memory: Arc<ProactiveMemoryResource>,
+    pub prompts: Arc<PromptsResource>,
     pub sessions: Arc<SessionsResource>,
     pub skills: Arc<SkillsResource>,
     pub system: Arc<SystemResource>,
     pub tasks: Arc<TasksResource>,
+    pub terminal: Arc<TerminalResource>,
     pub tools: Arc<ToolsResource>,
     pub users: Arc<UsersResource>,
     pub vault: Arc<VaultResource>,
@@ -363,10 +425,12 @@ impl LibreFang {
                 base_url.clone(),
                 client.clone(),
             )),
+            prompts: Arc::new(PromptsResource::new(base_url.clone(), client.clone())),
             sessions: Arc::new(SessionsResource::new(base_url.clone(), client.clone())),
             skills: Arc::new(SkillsResource::new(base_url.clone(), client.clone())),
             system: Arc::new(SystemResource::new(base_url.clone(), client.clone())),
             tasks: Arc::new(TasksResource::new(base_url.clone(), client.clone())),
+            terminal: Arc::new(TerminalResource::new(base_url.clone(), client.clone())),
             tools: Arc::new(ToolsResource::new(base_url.clone(), client.clone())),
             users: Arc::new(UsersResource::new(base_url.clone(), client.clone())),
             vault: Arc::new(VaultResource::new(base_url.clone(), client.clone())),
@@ -486,6 +550,21 @@ impl AgentsResource {
         sort: Option<&str>,
         order: Option<&str>,
     ) -> Result<Value> {
+        self.list_agents_with_query(q, status, limit, offset, sort, order, None, None)
+            .await
+    }
+
+    pub async fn list_agents_with_query(
+        &self,
+        q: Option<&str>,
+        status: Option<&str>,
+        limit: Option<&str>,
+        offset: Option<&str>,
+        sort: Option<&str>,
+        order: Option<&str>,
+        include_hands: Option<&str>,
+        owner: Option<&str>,
+    ) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
@@ -499,6 +578,8 @@ impl AgentsResource {
                 ("offset", offset),
                 ("sort", sort),
                 ("order", order),
+                ("include_hands", include_hands),
+                ("owner", owner),
             ],
         )
         .await
@@ -528,13 +609,13 @@ impl AgentsResource {
         .await
     }
 
-    pub async fn bulk_delete_agents(&self) -> Result<Value> {
+    pub async fn bulk_delete_agents(&self, data: Value) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
             reqwest::Method::DELETE,
             &["api", "agents", "bulk"],
-            None,
+            Some(data),
             &[],
         )
         .await
@@ -636,14 +717,11 @@ impl AgentsResource {
         .await
     }
 
-    pub async fn serve_agent_avatar(&self, id: &str) -> Result<Value> {
-        do_req(
+    pub async fn serve_agent_avatar(&self, id: &str) -> Result<Vec<u8>> {
+        download(
             &self.client,
             &self.base_url,
-            reqwest::Method::GET,
             &["api", "agents", id, "avatar"],
-            None,
-            &[],
         )
         .await
     }
@@ -727,13 +805,21 @@ impl AgentsResource {
     }
 
     pub async fn get_agent_deliveries(&self, id: &str) -> Result<Value> {
+        self.get_agent_deliveries_with_query(id, None).await
+    }
+
+    pub async fn get_agent_deliveries_with_query(
+        &self,
+        id: &str,
+        limit: Option<&str>,
+    ) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
             reqwest::Method::GET,
             &["api", "agents", id, "deliveries"],
             None,
-            &[],
+            &[("limit", limit)],
         )
         .await
     }
@@ -1064,6 +1150,54 @@ impl AgentsResource {
         .await
     }
 
+    pub async fn get_agent_queue(&self, id: &str, session_id: Option<&str>) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "agents", id, "queue"],
+            None,
+            &[("session_id", session_id)],
+        )
+        .await
+    }
+
+    pub async fn pause_agent_queue(&self, id: &str, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "agents", id, "queue", "pause"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn resume_agent_queue(&self, id: &str, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "agents", id, "queue", "resume"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn discard_agent_turn(&self, id: &str, admission_id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::DELETE,
+            &["api", "agents", id, "queue", admission_id],
+            None,
+            &[],
+        )
+        .await
+    }
+
     pub async fn reload_agent_manifest(&self, id: &str) -> Result<Value> {
         do_req(
             &self.client,
@@ -1388,20 +1522,28 @@ impl AgentsResource {
         .await
     }
 
-    /// Sends a raw `application/octet-stream` body; `content_type` overrides that default.
+    /// Provide the file MIME type, e.g. `Some("image/png")`.
     pub async fn upload_file(
         &self,
         id: &str,
         body: Vec<u8>,
         content_type: Option<&str>,
     ) -> Result<Value> {
+        let content_type = content_type.unwrap_or_default();
+        let mime = content_type.split(';').next().unwrap_or_default().trim();
+        if mime.is_empty() || mime.eq_ignore_ascii_case("application/octet-stream") {
+            return Err(Error::Api {
+                status: 0,
+                body: "Set content_type to the file MIME type, e.g. image/png".into(),
+            });
+        }
         do_req_raw(
             &self.client,
             &self.base_url,
             reqwest::Method::POST,
             &["api", "agents", id, "upload"],
             body,
-            content_type.unwrap_or("application/octet-stream"),
+            content_type,
         )
         .await
     }
@@ -1430,16 +1572,8 @@ impl AgentsResource {
         .await
     }
 
-    pub async fn serve_upload(&self, file_id: &str) -> Result<Value> {
-        do_req(
-            &self.client,
-            &self.base_url,
-            reqwest::Method::GET,
-            &["api", "uploads", file_id],
-            None,
-            &[],
-        )
-        .await
+    pub async fn serve_upload(&self, file_id: &str) -> Result<Vec<u8>> {
+        download(&self.client, &self.base_url, &["api", "uploads", file_id]).await
     }
 }
 
@@ -1563,6 +1697,54 @@ impl ApprovalsResource {
         .await
     }
 
+    pub async fn totp_confirm(&self, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "approvals", "totp", "confirm"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn totp_revoke(&self, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "approvals", "totp", "revoke"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn totp_setup(&self, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "approvals", "totp", "setup"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn totp_status(&self) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "approvals", "totp", "status"],
+            None,
+            &[],
+        )
+        .await
+    }
+
     pub async fn get_approval(&self, id: &str) -> Result<Value> {
         do_req(
             &self.client,
@@ -1626,13 +1808,28 @@ impl AuthResource {
     }
 
     pub async fn auth_callback(&self) -> Result<Value> {
+        self.auth_callback_with_query(None, None, None, None).await
+    }
+
+    pub async fn auth_callback_with_query(
+        &self,
+        code: Option<&str>,
+        state: Option<&str>,
+        error: Option<&str>,
+        error_description: Option<&str>,
+    ) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
             reqwest::Method::GET,
             &["api", "auth", "callback"],
             None,
-            &[],
+            &[
+                ("code", code),
+                ("state", state),
+                ("error", error),
+                ("error_description", error_description),
+            ],
         )
         .await
     }
@@ -2317,12 +2514,144 @@ impl GoalsResource {
         Self { base_url, client }
     }
 
+    pub async fn list_goals(&self) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "goals"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn create_goal(&self, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "goals"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
     pub async fn list_goal_templates(&self) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
             reqwest::Method::GET,
             &["api", "goals", "templates"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn get_goal(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "goals", id],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn update_goal_by_id(&self, id: &str, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::PUT,
+            &["api", "goals", id],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn delete_goal(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::DELETE,
+            &["api", "goals", id],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn get_goal_children(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "goals", id, "children"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn pause_goal_run(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "goals", id, "pause"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn resume_goal_run(&self, id: &str, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "goals", id, "resume"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn get_goal_run(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "goals", id, "run"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn start_goal_run(&self, id: &str, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "goals", id, "start"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn stop_goal_run(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "goals", id, "stop"],
             None,
             &[],
         )
@@ -2513,6 +2842,18 @@ impl HandsResource {
         .await
     }
 
+    pub async fn hand_send_message(&self, id: &str, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "hands", "instances", id, "message"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
     pub async fn pause_hand(&self, id: &str) -> Result<Value> {
         do_req(
             &self.client,
@@ -2537,12 +2878,36 @@ impl HandsResource {
         .await
     }
 
+    pub async fn hand_get_session(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "hands", "instances", id, "session"],
+            None,
+            &[],
+        )
+        .await
+    }
+
     pub async fn hand_stats(&self, id: &str) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
             reqwest::Method::GET,
             &["api", "hands", "instances", id, "stats"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn hand_instance_status(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "hands", "instances", id, "status"],
             None,
             &[],
         )
@@ -3294,13 +3659,26 @@ impl ModelsResource {
     }
 
     pub async fn list_all_models(&self) -> Result<Value> {
+        self.list_all_models_with_query(None, None, None).await
+    }
+
+    pub async fn list_all_models_with_query(
+        &self,
+        provider: Option<&str>,
+        tier: Option<&str>,
+        available: Option<&str>,
+    ) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
             reqwest::Method::GET,
             &["api", "models"],
             None,
-            &[],
+            &[
+                ("provider", provider),
+                ("tier", tier),
+                ("available", available),
+            ],
         )
         .await
     }
@@ -3450,6 +3828,18 @@ impl ModelsResource {
             &self.base_url,
             reqwest::Method::POST,
             &["api", "providers", "github-copilot", "oauth", "start"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn detect_ollama(&self) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "providers", "ollama", "detect"],
             None,
             &[],
         )
@@ -3814,6 +4204,42 @@ impl PluginsResource {
         .await
     }
 
+    pub async fn context_engine_per_agent_metrics(&self) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "context-engine", "metrics", "per-agent"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn context_engine_metrics_prometheus(&self) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "context-engine", "metrics", "prometheus"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn context_engine_metrics_summary(&self) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "context-engine", "metrics", "summary"],
+            None,
+            &[],
+        )
+        .await
+    }
+
     pub async fn context_engine_sandbox_policy(&self) -> Result<Value> {
         do_req(
             &self.client,
@@ -3838,13 +4264,68 @@ impl PluginsResource {
         .await
     }
 
+    pub async fn context_engine_trace_history(
+        &self,
+        plugin: Option<&str>,
+        hook: Option<&str>,
+        limit: Option<&str>,
+        failures_only: Option<&str>,
+    ) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "context-engine", "traces", "history"],
+            None,
+            &[
+                ("plugin", plugin),
+                ("hook", hook),
+                ("limit", limit),
+                ("failures_only", failures_only),
+            ],
+        )
+        .await
+    }
+
+    pub async fn get_trace_by_id(&self, trace_id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "context-engine", "traces", trace_id],
+            None,
+            &[],
+        )
+        .await
+    }
+
     pub async fn list_plugins(&self) -> Result<Value> {
+        self.list_plugins_with_query(None, None).await
+    }
+
+    pub async fn list_plugins_with_query(
+        &self,
+        enabled: Option<&str>,
+        has_errors: Option<&str>,
+    ) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
             reqwest::Method::GET,
             &["api", "plugins"],
             None,
+            &[("enabled", enabled), ("has_errors", has_errors)],
+        )
+        .await
+    }
+
+    pub async fn batch_plugin_operation(&self, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "plugins", "batch"],
+            Some(data),
             &[],
         )
         .await
@@ -3874,6 +4355,30 @@ impl PluginsResource {
         .await
     }
 
+    pub async fn install_plugin_with_deps_handler(&self, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "plugins", "install-with-deps"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn prewarm_plugins(&self, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "plugins", "prewarm"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
     pub async fn list_plugin_registries(&self) -> Result<Value> {
         do_req(
             &self.client,
@@ -3882,6 +4387,22 @@ impl PluginsResource {
             &["api", "plugins", "registries"],
             None,
             &[],
+        )
+        .await
+    }
+
+    pub async fn plugin_registry_search(
+        &self,
+        q: Option<&str>,
+        registry: Option<&str>,
+    ) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "plugins", "registry", "search"],
+            None,
+            &[("q", q), ("registry", registry)],
         )
         .await
     }
@@ -3934,6 +4455,18 @@ impl PluginsResource {
         .await
     }
 
+    pub async fn benchmark_plugin_hook(&self, name: &str, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "plugins", name, "benchmark"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
     pub async fn disable_plugin(&self, name: &str) -> Result<Value> {
         do_req(
             &self.client,
@@ -3964,6 +4497,27 @@ impl PluginsResource {
             &self.base_url,
             reqwest::Method::GET,
             &["api", "plugins", name, "env"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn export_plugin(&self, name: &str) -> Result<Vec<u8>> {
+        download(
+            &self.client,
+            &self.base_url,
+            &["api", "plugins", name, "export"],
+        )
+        .await
+    }
+
+    pub async fn plugin_health(&self, name: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "plugins", name, "health"],
             None,
             &[],
         )
@@ -4030,6 +4584,30 @@ impl PluginsResource {
         .await
     }
 
+    pub async fn get_plugin_state(&self, name: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "plugins", name, "state"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn reset_plugin_state(&self, name: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::DELETE,
+            &["api", "plugins", name, "state"],
+            None,
+            &[],
+        )
+        .await
+    }
+
     pub async fn plugin_status(&self, name: &str) -> Result<Value> {
         do_req(
             &self.client,
@@ -4049,6 +4627,18 @@ impl PluginsResource {
             reqwest::Method::POST,
             &["api", "plugins", name, "test-hook"],
             Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn plugin_update_check(&self, name: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "plugins", name, "update-check"],
+            None,
             &[],
         )
         .await
@@ -4230,6 +4820,18 @@ impl ProactiveMemoryResource {
         relation: Option<&str>,
         target: Option<&str>,
     ) -> Result<Value> {
+        self.memory_query_relations_with_query(id, source, relation, target, None)
+            .await
+    }
+
+    pub async fn memory_query_relations_with_query(
+        &self,
+        id: &str,
+        source: Option<&str>,
+        relation: Option<&str>,
+        target: Option<&str>,
+        peer_id: Option<&str>,
+    ) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
@@ -4240,6 +4842,7 @@ impl ProactiveMemoryResource {
                 ("source", source),
                 ("relation", relation),
                 ("target", target),
+                ("peer_id", peer_id),
             ],
         )
         .await
@@ -4401,6 +5004,176 @@ impl ProactiveMemoryResource {
     }
 }
 
+// ── Prompts ──
+
+#[derive(Debug, Clone)]
+pub struct PromptsResource {
+    base_url: String,
+    client: Client,
+}
+
+impl PromptsResource {
+    fn new(base_url: String, client: Client) -> Self {
+        Self { base_url, client }
+    }
+
+    pub async fn list_experiments(&self, agent_id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "agents", agent_id, "prompts", "experiments"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn create_experiment(&self, agent_id: &str, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "agents", agent_id, "prompts", "experiments"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn list_prompt_versions(&self, agent_id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "agents", agent_id, "prompts", "versions"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn create_prompt_version(&self, agent_id: &str, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "agents", agent_id, "prompts", "versions"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn get_experiment(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "prompts", "experiments", id],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn complete_experiment(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "prompts", "experiments", id, "complete"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn get_experiment_metrics(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "prompts", "experiments", id, "metrics"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn pause_experiment(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "prompts", "experiments", id, "pause"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn start_experiment(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "prompts", "experiments", id, "start"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn list_prompts_overview(&self) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "prompts", "overview"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn get_prompt_version(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "prompts", "versions", id],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn delete_prompt_version(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::DELETE,
+            &["api", "prompts", "versions", id],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn activate_prompt_version(&self, id: &str, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "prompts", "versions", id, "activate"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+}
+
 // ── Sessions ──
 
 #[derive(Debug, Clone)]
@@ -4547,14 +5320,89 @@ impl SkillsResource {
         Self { base_url, client }
     }
 
-    pub async fn clawhub_browse(&self, q: Option<&str>) -> Result<Value> {
+    pub async fn clawhub_cn_browse(
+        &self,
+        sort: Option<&str>,
+        limit: Option<&str>,
+        cursor: Option<&str>,
+    ) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "clawhub-cn", "browse"],
+            None,
+            &[("sort", sort), ("limit", limit), ("cursor", cursor)],
+        )
+        .await
+    }
+
+    pub async fn clawhub_cn_install(&self, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "clawhub-cn", "install"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn clawhub_cn_search(&self, q: Option<&str>, limit: Option<&str>) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "clawhub-cn", "search"],
+            None,
+            &[("q", q), ("limit", limit)],
+        )
+        .await
+    }
+
+    pub async fn clawhub_cn_skill_detail(&self, slug: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "clawhub-cn", "skill", slug],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn clawhub_cn_skill_code(&self, slug: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "clawhub-cn", "skill", slug, "code"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    /// The legacy search argument was ignored by the browse endpoint.
+    pub async fn clawhub_browse(&self, _q: Option<&str>) -> Result<Value> {
+        self.clawhub_browse_with_query(None, None, None).await
+    }
+
+    pub async fn clawhub_browse_with_query(
+        &self,
+        sort: Option<&str>,
+        limit: Option<&str>,
+        cursor: Option<&str>,
+    ) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
             reqwest::Method::GET,
             &["api", "clawhub", "browse"],
             None,
-            &[("q", q)],
+            &[("sort", sort), ("limit", limit), ("cursor", cursor)],
         )
         .await
     }
@@ -4572,13 +5420,21 @@ impl SkillsResource {
     }
 
     pub async fn clawhub_search(&self, q: Option<&str>) -> Result<Value> {
+        self.clawhub_search_with_query(q, None).await
+    }
+
+    pub async fn clawhub_search_with_query(
+        &self,
+        q: Option<&str>,
+        limit: Option<&str>,
+    ) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
             reqwest::Method::GET,
             &["api", "clawhub", "search"],
             None,
-            &[("q", q)],
+            &[("q", q), ("limit", limit)],
         )
         .await
     }
@@ -4619,14 +5475,71 @@ impl SkillsResource {
         .await
     }
 
+    pub async fn skillhub_browse(&self, sort: Option<&str>, limit: Option<&str>) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "skillhub", "browse"],
+            None,
+            &[("sort", sort), ("limit", limit)],
+        )
+        .await
+    }
+
+    pub async fn skillhub_install(&self, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "skillhub", "install"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn skillhub_search(&self, q: Option<&str>, limit: Option<&str>) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "skillhub", "search"],
+            None,
+            &[("q", q), ("limit", limit)],
+        )
+        .await
+    }
+
+    pub async fn skillhub_skill_detail(&self, slug: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "skillhub", "skill", slug],
+            None,
+            &[],
+        )
+        .await
+    }
+
     pub async fn list_skills(&self) -> Result<Value> {
+        self.list_skills_with_query(None, None, None).await
+    }
+
+    pub async fn list_skills_with_query(
+        &self,
+        category: Option<&str>,
+        offset: Option<&str>,
+        limit: Option<&str>,
+    ) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
             reqwest::Method::GET,
             &["api", "skills"],
             None,
-            &[],
+            &[("category", category), ("offset", offset), ("limit", limit)],
         )
         .await
     }
@@ -4982,13 +5895,17 @@ impl SystemResource {
     }
 
     pub async fn audit_recent(&self) -> Result<Value> {
+        self.audit_recent_with_query(None).await
+    }
+
+    pub async fn audit_recent_with_query(&self, n: Option<&str>) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
             reqwest::Method::GET,
             &["api", "audit", "recent"],
             None,
-            &[],
+            &[("n", n)],
         )
         .await
     }
@@ -5214,6 +6131,18 @@ impl SystemResource {
         .await
     }
 
+    pub async fn dashboard_snapshot(&self) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "dashboard", "snapshot"],
+            None,
+            &[],
+        )
+        .await
+    }
+
     pub async fn health(&self) -> Result<Value> {
         do_req(
             &self.client,
@@ -5251,13 +6180,24 @@ impl SystemResource {
     }
 
     pub fn logs_stream(&self) -> tokio::sync::mpsc::Receiver<Value> {
+        self.logs_stream_with_query(None, None)
+    }
+
+    pub fn logs_stream_with_query(
+        &self,
+        level: Option<&str>,
+        filter: Option<&str>,
+    ) -> tokio::sync::mpsc::Receiver<Value> {
         do_stream(
             self.client.clone(),
             self.base_url.clone(),
             vec!["api".to_string(), "logs".to_string(), "stream".to_string()],
             reqwest::Method::GET,
             None,
-            Vec::new(),
+            vec![
+                ("level".to_string(), level.map(|s| s.to_string())),
+                ("filter".to_string(), filter.map(|s| s.to_string())),
+            ],
         )
     }
 
@@ -5363,6 +6303,59 @@ impl SystemResource {
             &self.base_url,
             reqwest::Method::GET,
             &["api", "ready"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn update_registry_content(&self, content_type: &str, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::PUT,
+            &["api", "registry", "content", content_type],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn create_registry_content(
+        &self,
+        content_type: &str,
+        data: Value,
+        allow_overwrite: Option<&str>,
+    ) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "registry", "content", content_type],
+            Some(data),
+            &[("allow_overwrite", allow_overwrite)],
+        )
+        .await
+    }
+
+    pub async fn registry_schema(&self) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "registry", "schema"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn registry_schema_by_type(&self, content_type: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "registry", "schema", content_type],
             None,
             &[],
         )
@@ -5623,12 +6616,186 @@ impl TasksResource {
         Self { base_url, client }
     }
 
+    pub async fn task_queue_list_root(
+        &self,
+        status: Option<&str>,
+        assigned_to: Option<&str>,
+        limit: Option<&str>,
+        offset: Option<&str>,
+    ) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "tasks"],
+            None,
+            &[
+                ("status", status),
+                ("assigned_to", assigned_to),
+                ("limit", limit),
+                ("offset", offset),
+            ],
+        )
+        .await
+    }
+
     pub async fn task_queue_post_root(&self, data: Value) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
             reqwest::Method::POST,
             &["api", "tasks"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn task_queue_list(
+        &self,
+        status: Option<&str>,
+        limit: Option<&str>,
+        offset: Option<&str>,
+    ) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "tasks", "list"],
+            None,
+            &[("status", status), ("limit", limit), ("offset", offset)],
+        )
+        .await
+    }
+
+    pub async fn task_queue_status(&self) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "tasks", "status"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn task_queue_get(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "tasks", id],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn task_queue_delete(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::DELETE,
+            &["api", "tasks", id],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn task_queue_patch(&self, id: &str, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::PATCH,
+            &["api", "tasks", id],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn task_queue_retry(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "tasks", id, "retry"],
+            None,
+            &[],
+        )
+        .await
+    }
+}
+
+// ── Terminal ──
+
+#[derive(Debug, Clone)]
+pub struct TerminalResource {
+    base_url: String,
+    client: Client,
+}
+
+impl TerminalResource {
+    fn new(base_url: String, client: Client) -> Self {
+        Self { base_url, client }
+    }
+
+    pub async fn terminal_health(&self) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "terminal", "health"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn list_terminal_windows(&self) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "terminal", "windows"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn create_terminal_window(&self, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "terminal", "windows"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn delete_terminal_window(&self, window_id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::DELETE,
+            &["api", "terminal", "windows", window_id],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn rename_terminal_window(&self, window_id: &str, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::PATCH,
+            &["api", "terminal", "windows", window_id],
             Some(data),
             &[],
         )
@@ -5716,14 +6883,11 @@ impl UsersResource {
         .await
     }
 
-    pub async fn serve_my_avatar(&self) -> Result<Value> {
-        do_req(
+    pub async fn serve_my_avatar(&self) -> Result<Vec<u8>> {
+        download(
             &self.client,
             &self.base_url,
-            reqwest::Method::GET,
             &["api", "users", "me", "avatar"],
-            None,
-            &[],
         )
         .await
     }
@@ -5764,14 +6928,11 @@ impl UsersResource {
         .await
     }
 
-    pub async fn serve_user_avatar(&self, name: &str) -> Result<Value> {
-        do_req(
+    pub async fn serve_user_avatar(&self, name: &str) -> Result<Vec<u8>> {
+        download(
             &self.client,
             &self.base_url,
-            reqwest::Method::GET,
             &["api", "users", name, "avatar"],
-            None,
-            &[],
         )
         .await
     }
@@ -5982,6 +7143,126 @@ impl WebhooksResource {
         )
         .await
     }
+
+    pub async fn list_webhooks(&self) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "webhooks"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn create_webhook(&self, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "webhooks"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn list_event_webhooks(&self) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "webhooks", "events"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn create_event_webhook(&self, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "webhooks", "events"],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn update_event_webhook(&self, id: &str, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::PUT,
+            &["api", "webhooks", "events", id],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn delete_event_webhook(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::DELETE,
+            &["api", "webhooks", "events", id],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn get_webhook(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "webhooks", id],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn update_webhook(&self, id: &str, data: Value) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::PUT,
+            &["api", "webhooks", id],
+            Some(data),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn delete_webhook(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::DELETE,
+            &["api", "webhooks", id],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn test_webhook(&self, id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::POST,
+            &["api", "webhooks", id, "test"],
+            None,
+            &[],
+        )
+        .await
+    }
 }
 
 // ── Workflows ──
@@ -5998,13 +7279,17 @@ impl WorkflowsResource {
     }
 
     pub async fn list_cron_jobs(&self) -> Result<Value> {
+        self.list_cron_jobs_with_query(None).await
+    }
+
+    pub async fn list_cron_jobs_with_query(&self, agent_id: Option<&str>) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
             reqwest::Method::GET,
             &["api", "cron", "jobs"],
             None,
-            &[],
+            &[("agent_id", agent_id)],
         )
         .await
     }
@@ -6277,6 +7562,18 @@ impl WorkflowsResource {
         .await
     }
 
+    pub async fn list_pending_operator_workflow_runs(&self) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "workflows", "operator", "pending"],
+            None,
+            &[],
+        )
+        .await
+    }
+
     pub async fn get_workflow_run(&self, run_id: &str) -> Result<Value> {
         do_req(
             &self.client,
@@ -6295,6 +7592,18 @@ impl WorkflowsResource {
             &self.base_url,
             reqwest::Method::POST,
             &["api", "workflows", "runs", run_id, "cancel"],
+            None,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn inspect_workflow_operator_pause(&self, run_id: &str) -> Result<Value> {
+        do_req(
+            &self.client,
+            &self.base_url,
+            reqwest::Method::GET,
+            &["api", "workflows", "runs", run_id, "operator"],
             None,
             &[],
         )
@@ -6398,13 +7707,23 @@ impl WorkflowsResource {
     }
 
     pub async fn run_workflow(&self, id: &str, data: Value) -> Result<Value> {
+        self.run_workflow_with_query(id, data, None, None).await
+    }
+
+    pub async fn run_workflow_with_query(
+        &self,
+        id: &str,
+        data: Value,
+        wait: Option<&str>,
+        timeout_ms: Option<&str>,
+    ) -> Result<Value> {
         do_req(
             &self.client,
             &self.base_url,
             reqwest::Method::POST,
             &["api", "workflows", id, "run"],
             Some(data),
-            &[],
+            &[("wait", wait), ("timeout_ms", timeout_ms)],
         )
         .await
     }

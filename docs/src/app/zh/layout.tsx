@@ -9,10 +9,6 @@ export const metadata: Metadata = {
 	title: "LibreFang - Agent Operating System",
 };
 
-export default function ZhLayout({
-	children,
-}: {
-	children: React.ReactNode;
-}) {
+export default function ZhLayout({ children }: { children: React.ReactNode }) {
 	return children;
 }

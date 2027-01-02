@@ -359,7 +359,8 @@ async fn fetch_skill_source(
     path = "/api/clawhub/search",
     tag = "skills",
     params(
-        ("q" = Option<String>, Query, description = "Search query"),
+        ("q" = String, Query, description = "Search query"),
+        ("limit" = Option<usize>, Query, description = "Maximum results to return"),
     ),
     responses(
         (status = 200, description = "Search ClawHub skills", body = crate::types::JsonObject)
@@ -441,7 +442,9 @@ pub async fn clawhub_search(
     path = "/api/clawhub/browse",
     tag = "skills",
     params(
-        ("q" = Option<String>, Query, description = "Search query"),
+        ("sort" = Option<String>, Query, description = "Sort order"),
+        ("limit" = Option<usize>, Query, description = "Maximum results to return"),
+        ("cursor" = Option<String>, Query, description = "Pagination cursor from the previous response"),
     ),
     responses(
         (status = 200, description = "Browse ClawHub skills by sort order", body = crate::types::JsonObject)
@@ -771,6 +774,19 @@ pub async fn clawhub_install(
 }
 
 /// GET /api/clawhub-cn/search — Search ClawHub via the China mirror.
+#[utoipa::path(
+    get,
+    path = "/api/clawhub-cn/search",
+    tag = "skills",
+    summary = "Search skills on the ClawHub China mirror",
+    params(
+        ("q" = String, Query, description = "Search query"),
+        ("limit" = Option<usize>, Query, description = "Maximum results to return"),
+    ),
+    responses(
+        (status = 200, description = "Search skills on the ClawHub China mirror", body = crate::types::JsonObject),
+    )
+)]
 pub async fn clawhub_cn_search(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
@@ -834,6 +850,20 @@ pub async fn clawhub_cn_search(
 }
 
 /// GET /api/clawhub-cn/browse — Browse ClawHub via the China mirror.
+#[utoipa::path(
+    get,
+    path = "/api/clawhub-cn/browse",
+    tag = "skills",
+    summary = "Browse skills on the ClawHub China mirror",
+    params(
+        ("sort" = Option<String>, Query, description = "Sort order"),
+        ("limit" = Option<usize>, Query, description = "Maximum results to return"),
+        ("cursor" = Option<String>, Query, description = "Pagination cursor from the previous response"),
+    ),
+    responses(
+        (status = 200, description = "Browse skills on the ClawHub China mirror", body = crate::types::JsonObject),
+    )
+)]
 pub async fn clawhub_cn_browse(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
@@ -893,6 +923,19 @@ pub async fn clawhub_cn_browse(
 }
 
 /// GET /api/clawhub-cn/skill/{slug} — Skill detail via the China mirror.
+#[utoipa::path(
+    get,
+    path = "/api/clawhub-cn/skill/{slug}",
+    tag = "skills",
+    summary = "Get skill details from the ClawHub China mirror",
+    params(
+        ("slug" = String, Path, description = "Slug"),
+    ),
+    responses(
+        (status = 200, description = "Get skill details from the ClawHub China mirror", body = crate::types::JsonObject),
+        (status = 404, description = "Resource not found"),
+    )
+)]
 pub async fn clawhub_cn_skill_detail(
     State(state): State<Arc<AppState>>,
     Path(slug): Path<String>,
@@ -956,6 +999,18 @@ pub async fn clawhub_cn_skill_detail(
 }
 
 /// GET /api/clawhub-cn/skill/{slug}/code — Skill source code via the China mirror.
+#[utoipa::path(
+    get,
+    path = "/api/clawhub-cn/skill/{slug}/code",
+    tag = "skills",
+    summary = "Read skill source from the ClawHub China mirror",
+    params(
+        ("slug" = String, Path, description = "Slug"),
+    ),
+    responses(
+        (status = 200, description = "Read skill source from the ClawHub China mirror", body = crate::types::JsonObject),
+    )
+)]
 pub async fn clawhub_cn_skill_code(
     State(state): State<Arc<AppState>>,
     Path(slug): Path<String>,
@@ -990,6 +1045,19 @@ pub async fn clawhub_cn_skill_code(
 }
 
 /// POST /api/clawhub-cn/install — Install a skill from the ClawHub China mirror.
+#[utoipa::path(
+    post,
+    path = "/api/clawhub-cn/install",
+    tag = "skills",
+    summary = "Install a skill from the ClawHub China mirror",
+    request_body = crate::types::ClawHubInstallRequest,
+    responses(
+        (status = 200, description = "Install a skill from the ClawHub China mirror", body = crate::types::JsonObject),
+        (status = 400, description = "Invalid request"),
+        (status = 403, description = "Insufficient permissions"),
+        (status = 404, description = "Resource not found"),
+    )
+)]
 pub async fn clawhub_cn_install(
     State(state): State<Arc<AppState>>,
     api_user: Option<axum::Extension<crate::middleware::AuthenticatedApiUser>>,

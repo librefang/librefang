@@ -65,6 +65,15 @@ fn parse_goal_id(id: &str) -> Result<(GoalId, String), JsonResponse> {
 /// A substrate read failure is a 500, not an empty page (#6654).
 /// Returning `200 {"items": [], "total": 0}` is indistinguishable on the wire from a daemon that genuinely has no goals, so a corrupt blob or an unreachable SQLite file rendered as "you have no goals" — and the dashboard then drew its template-picker empty state over live data it had simply failed to read.
 /// `Ok(_)` (key absent, or present but not an array) stays a 200 empty page: that is the real not-yet-created shape, and the goal writers only ever store an array.
+#[utoipa::path(
+    get,
+    path = "/api/goals",
+    tag = "goals",
+    summary = "List goals",
+    responses(
+        (status = 200, description = "List goals", body = crate::types::JsonObject),
+    )
+)]
 pub async fn list_goals(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let agent_id = goals_shared_agent_id();
     let items: Vec<serde_json::Value> = match state
@@ -90,6 +99,18 @@ pub async fn list_goals(State(state): State<Arc<AppState>>) -> impl IntoResponse
 }
 
 /// GET /api/goals/{id} — Get a specific goal by ID.
+#[utoipa::path(
+    get,
+    path = "/api/goals/{id}",
+    tag = "goals",
+    summary = "Get a goal by ID",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Get a goal by ID", body = crate::types::JsonObject),
+    )
+)]
 pub async fn get_goal(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -124,6 +145,18 @@ pub async fn get_goal(
 /// Mirrors [`list_goals`] on the failure path (#6653): a substrate read failure is a scrubbed 500.
 /// The previous shape was a 200 carrying both an empty `children` array *and* a raw `format!("{e}")` — the worst of both, since a client checking the status code saw success while the body leaked the SQLite path and error chain to any caller.
 /// `internal_scrub` logs the full error at `error!` and returns the generic message, matching [`get_goal`] directly above.
+#[utoipa::path(
+    get,
+    path = "/api/goals/{id}/children",
+    tag = "goals",
+    summary = "List child goals",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "List child goals", body = crate::types::JsonObject),
+    )
+)]
 pub async fn get_goal_children(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -155,6 +188,18 @@ pub async fn get_goal_children(
 }
 
 /// GET /api/goals/{id}/run — Observe the autonomous run state for a goal.
+#[utoipa::path(
+    get,
+    path = "/api/goals/{id}/run",
+    tag = "goals",
+    summary = "Get the current run of a goal",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Get the current run of a goal", body = crate::types::JsonObject),
+    )
+)]
 pub async fn get_goal_run(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -197,6 +242,19 @@ pub async fn get_goal_run(
 /// see [`resume_goal_run`] for the variant that requires one to exist. The
 /// loop cadence is read from the goal document's own `tick_interval_secs`
 /// (set via `POST /api/goals` / `PUT /api/goals/{id}`), not from this body.
+#[utoipa::path(
+    post,
+    path = "/api/goals/{id}/start",
+    tag = "goals",
+    summary = "Start a goal run",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    request_body = Option<crate::types::JsonObject>,
+    responses(
+        (status = 200, description = "Start a goal run", body = crate::types::JsonObject),
+    )
+)]
 pub async fn start_goal_run(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -214,6 +272,19 @@ pub async fn start_goal_run(
 /// Optional body: `{ "max_iterations": <u32> }`, which **re-budgets** the resumed run — an operator extending a run that is about to hit its cap has no other way to say so.
 /// Omitting it restores the cap the paused run was already under rather than substituting the default, which is what this route did before: with the iteration count restored from the same checkpoint, a smaller default ends the resumed run at the top of its first loop, and that exit clears the checkpoint, so the progress the resume was asked to continue is gone.
 /// It is a total ceiling compared against the restored iteration count, not additional headroom on top of it — a value at or below that count is rejected with a 400 rather than silently destroying the checkpoint the same way.
+#[utoipa::path(
+    post,
+    path = "/api/goals/{id}/resume",
+    tag = "goals",
+    summary = "Resume a paused goal",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    request_body = Option<crate::types::JsonObject>,
+    responses(
+        (status = 200, description = "Resume a paused goal", body = crate::types::JsonObject),
+    )
+)]
 pub async fn resume_goal_run(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -502,6 +573,18 @@ async fn start_or_resume(
 /// Terminal: the run's resume checkpoint is discarded, so starting the goal
 /// again begins from iteration 0. Use `POST /api/goals/{id}/pause` to suspend
 /// a run that should later continue where it left off.
+#[utoipa::path(
+    post,
+    path = "/api/goals/{id}/stop",
+    tag = "goals",
+    summary = "Stop a goal run",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Stop a goal run", body = crate::types::JsonObject),
+    )
+)]
 pub async fn stop_goal_run(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -527,6 +610,18 @@ pub async fn stop_goal_run(
 ///
 /// Mirrors [`stop_goal_run`]'s response shape: `paused` reports whether a live
 /// run was there to signal.
+#[utoipa::path(
+    post,
+    path = "/api/goals/{id}/pause",
+    tag = "goals",
+    summary = "Pause a running goal",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Pause a running goal", body = crate::types::JsonObject),
+    )
+)]
 pub async fn pause_goal_run(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -606,6 +701,16 @@ fn validate_tick_interval(req: &serde_json::Value) -> Result<Option<u64>, JsonRe
 }
 
 /// POST /api/goals — Create a new goal.
+#[utoipa::path(
+    post,
+    path = "/api/goals",
+    tag = "goals",
+    summary = "Create a goal",
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 201, description = "Create a goal", body = crate::types::JsonObject),
+    )
+)]
 pub async fn create_goal(
     State(state): State<Arc<AppState>>,
     Json(req): Json<serde_json::Value>,
@@ -778,6 +883,19 @@ pub async fn create_goal(
 }
 
 /// PUT /api/goals/{id} — Update a goal.
+#[utoipa::path(
+    put,
+    path = "/api/goals/{id}",
+    tag = "goals",
+    summary = "Update a goal by ID",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 200, description = "Update a goal by ID", body = crate::types::JsonObject),
+    )
+)]
 pub async fn update_goal_by_id(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -1063,6 +1181,18 @@ pub async fn update_goal_by_id(
 }
 
 /// DELETE /api/goals/{id} — Delete a goal and all its descendants.
+#[utoipa::path(
+    delete,
+    path = "/api/goals/{id}",
+    tag = "goals",
+    summary = "Delete a goal",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 204, description = "Delete a goal"),
+    )
+)]
 pub async fn delete_goal(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,

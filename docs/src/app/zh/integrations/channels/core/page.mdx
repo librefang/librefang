@@ -51,7 +51,7 @@ Telegram sidecar 适配器（`librefang.sidecar.adapters.telegram`，随 `libref
 
 ### 文件附件
 
-附在 Telegram 消息上的文件以**临时鉴权 URL** 的形式到达,**LLM 不能直接访问**。Bridge 把它下载到可配置目录,把消息改写成本地路径的 content block —— 非图片文件变成 `ContentBlock::Text`(带保存路径,agent 再调 `file_read`);图片变成 `ContentBlock::ImageFile`。完整的 `file_download_dir` / `file_download_max_bytes` 和过期文件清扫器见 overview 的 [Channel File Downloads](/zh/integrations/channels#channel-file-downloads)。
+附在 Telegram 消息上的文件以**临时鉴权 URL** 的形式到达,**LLM 不能直接访问**。Bridge 把它下载到可配置目录,把消息改写成本地路径的 content block —— 非图片文件变成 `ContentBlock::Text`(带保存路径,agent 再调 `file_read`);图片变成 `ContentBlock::ImageFile`。完整的 `file_download_dir` / `file_download_max_bytes` 和过期文件清扫器见 overview 的 [Channel File Downloads](/zh/integrations/channels#通道文件下载)。
 
 ### 交互式设置
 
@@ -210,7 +210,7 @@ Slack 适配器通过给触发这一轮对话的消息加 reaction 显示"我在
 回执由守护进程的对话生命周期驱动，而不是由"收到消息"驱动，因此守护进程决定不回答的消息（未命中 mention-only 群组门禁、发送者被限流、bridge 自己处理掉的斜杠命令）根本不会被加上任何 reaction，而不是留下一个永远清不掉的 👀。
 用 `SLACK_REACTIONS` 环境变量控制（默认 `true`，设为 `false` 关闭）。
 `already_reacted` / `no_reaction` 错误会被静默忽略（fail-open），所以 reaction 失败永远不会阻塞消息处理。
-详见 channels overview 的 [Reactions and Processing State](/zh/integrations/channels#reactions-and-processing-state)。
+详见 channels overview 的 [Reactions and Processing State](/zh/integrations/channels#反应表情与处理状态)。
 
 多步任务进度卡片（调用工具的对话会原地更新的 Block Kit 步骤列表）是独立的指示器，由 `SLACK_PROGRESS_CARD` 单独控制。
 它的默认值跟随 `SLACK_REACTIONS`，所以 `SLACK_REACTIONS=false` 依然意味着彻底安静；但两者现在可以分别设置：`SLACK_REACTIONS=false` 配 `SLACK_PROGRESS_CARD=true` 得到卡片但没有 emoji，反过来则只有回执没有卡片。
@@ -390,7 +390,7 @@ Sidecar 每 `SIGNAL_POLL_INTERVAL_SECS`（默认 2 秒）轮询 `GET /v1/receive
 
 ### 默认纯文本输出
 
-Signal 默认 `OutputFormat::PlainText`，因为 `signal-cli` 会把 Markdown 的 `*` 和 `_` 当字面量渲染。这个默认值按 sidecar 配置里的 `channel_type = "signal"` 匹配，迁移后照常生效。`[[sidecar_channels]]` 目前不暴露 `output_format` 的逐通道覆盖；如需发送 Markdown，请在 agent 这一端翻转 format —— 详见 channels overview 的 [Signal Plain-Text Default](/zh/integrations/channels#signal-plain-text-default)。
+Signal 默认 `OutputFormat::PlainText`，因为 `signal-cli` 会把 Markdown 的 `*` 和 `_` 当字面量渲染。这个默认值按 sidecar 配置里的 `channel_type = "signal"` 匹配，迁移后照常生效。`[[sidecar_channels]]` 目前不暴露 `output_format` 的逐通道覆盖；如需发送 Markdown，请在 agent 这一端翻转 format —— 详见 channels overview 的 [Signal Plain-Text Default](/zh/integrations/channels#signal)。
 
 ### 媒体附件
 
