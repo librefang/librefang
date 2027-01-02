@@ -959,11 +959,14 @@ def check_repository_automation() -> None:
         }
     ):
         raise SystemExit("issue-link privileged reconciliation gate drifted")
+    if "concurrency" in issue_pr_link:
+        raise SystemExit("a second queue can discard events before label reconciliation")
     if link_job.get("concurrency") != {
         "group": "issue-pr-link-${{ github.repository }}",
+        "queue": "max",
         "cancel-in-progress": False,
     }:
-        raise SystemExit("issue-link mutations are not globally serialized")
+        raise SystemExit("issue-link mutations must queue pending runs and serialize writes")
     expected_checkout = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
     expected_github_script = (
         "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3"
