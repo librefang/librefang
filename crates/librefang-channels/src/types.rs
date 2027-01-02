@@ -55,6 +55,20 @@ pub fn resolve_scope_channel(channel: &str, is_internal_system: bool) -> String 
     }
 }
 
+/// Resolve the same channel session for dispatch, reset and attachment injection.
+pub fn channel_session_id(
+    agent_id: AgentId,
+    channel: &str,
+    chat_id: Option<&str>,
+    is_internal_system: bool,
+) -> librefang_types::agent::SessionId {
+    librefang_types::agent::SessionId::for_sender_scope(
+        agent_id,
+        &resolve_scope_channel(channel, is_internal_system),
+        chat_id,
+    )
+}
+
 /// Sanitize a raw channel name before it reaches `SessionId`
 /// derivation. If `name` would collide with a kernel-internal system
 /// channel (`cron`, `autonomous`, `webui` — see

@@ -1677,6 +1677,7 @@ impl LibreFangKernel {
     /// Kernel-side alias for [`librefang_channels::types::resolve_scope_channel`], kept so the existing call sites and their tests read unchanged.
     ///
     /// The body moved to `librefang-channels` because `librefang-runtime` and `librefang-api` derive channel-scoped session ids too and could not reach a `pub(super)` helper — both of them skipped the guard as a result (#8243).
+    #[cfg(test)]
     pub(super) fn resolve_scope_channel(channel: &str, is_internal_system: bool) -> String {
         librefang_channels::types::resolve_scope_channel(channel, is_internal_system)
     }
@@ -1695,10 +1696,11 @@ impl LibreFangKernel {
         chat_id: Option<&str>,
         is_internal_system: bool,
     ) -> SessionId {
-        SessionId::for_sender_scope(
+        librefang_channels::types::channel_session_id(
             agent_id,
-            &Self::resolve_scope_channel(channel, is_internal_system),
+            channel,
             chat_id,
+            is_internal_system,
         )
     }
 
