@@ -1660,7 +1660,6 @@ async fn set_first_openrouter_key_uses_free_snapshot_when_live_models_are_rate_l
     const CURRENT_TEST_ENV: &str = "LIBREFANG_TEST_CURRENT_KEY_6384";
 
     librefang_api::secrets_env::remove_env_var_guarded(CURRENT_TEST_ENV).await;
-    librefang_api::secrets_env::remove_env_var_guarded("OPENAI_API_KEY").await;
 
     let server = MockServer::start().await;
     librefang_api::openrouter_catalog::clear_refresh_attempts(&server.uri());
@@ -1700,18 +1699,18 @@ async fn set_first_openrouter_key_uses_free_snapshot_when_live_models_are_rate_l
         ..ModelCatalogEntry::default()
     };
     let test = TestAppState::with_builder(
-        MockKernelBuilder::new()
-            .with_config(|cfg| {
-                cfg.default_model = librefang_types::config::DefaultModelConfig {
-                    provider: "openai".to_string(),
-                    model: "gpt-4o-mini".to_string(),
-                    api_key_env: CURRENT_TEST_ENV.to_string(),
-                    ..Default::default()
-                };
-            })
-            .with_catalog_seed((vec![provider], vec![snapshot_model])),
+        MockKernelBuilder::new().with_catalog_seed((vec![provider], vec![snapshot_model])),
     );
     let state = test.state.clone();
+    // Pin the effective default after boot. Provider discovery may replace an
+    // unkeyed boot-time default with a configured provider on the host.
+    *state.kernel.default_model_override_ref().write().unwrap() =
+        Some(librefang_types::config::DefaultModelConfig {
+            provider: "openai".to_string(),
+            model: "gpt-4o-mini".to_string(),
+            api_key_env: CURRENT_TEST_ENV.to_string(),
+            ..Default::default()
+        });
     let h = Harness {
         app: Router::new()
             .nest("/api", routes::providers::router())
