@@ -28,8 +28,8 @@
     "flexsearch": "^0.8.205",
     "focus-visible": "^5.2.1",
     "hast-util-from-html": "^2.1.0",
-    "lucide-react": "^1.94.0",
-    "marked": "18.4.2",
+    "lucide-react": "^1.96.0",
+    "marked": "18.4.5",
     "mdast-util-to-string": "^4.0.0",
     "mdx-annotations": "^0.1.4",
     "motion": "15.0.3",
@@ -42,11 +42,11 @@
     "remark": "^15.0.1",
     "remark-gfm": "^4.0.1",
     "remark-mdx": "3.1.1",
-    "shiki": "^4.7.0",
+    "shiki": "^4.8.3",
     "tailwind-merge": "^3.7.3",
     "unist-util-filter": "^5.0.1",
     "unist-util-visit": "^5.2.0",
-    "zustand": "5.1.0"
+    "zustand": "5.1.1"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
