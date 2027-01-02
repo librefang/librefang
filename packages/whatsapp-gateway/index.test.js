@@ -5,11 +5,9 @@ const { describe, it, before, after } = require('node:test');
 const http = require('node:http');
 const { Readable } = require('node:stream');
 
-// Override DB path to temp location before requiring the module
-process.env.WHATSAPP_DB_PATH = '/tmp/test-wa-gateway-' + process.pid + '.db';
 // Bind a mock LibreFang HTTP server on a fixed port BEFORE requiring the
 // module — `LIBREFANG_URL` is captured at module load. Using a dedicated
-// loopback port (4547) avoids clashing with a real daemon on 4545.
+// loopback port (24547) avoids clashing with a real daemon on 4545.
 const MOCK_LIBREFANG_PORT = 24547;
 process.env.LIBREFANG_URL = `http://127.0.0.1:${MOCK_LIBREFANG_PORT}`;
 
@@ -49,7 +47,7 @@ const {
   channelTypeForChat,
   compileGroupTriggerRegex,
   detectAudioMime,
-} = require('./index.js');
+} = require('./test-support/gateway.js');
 
 // ---------------------------------------------------------------------------
 // markdownToWhatsApp
@@ -381,6 +379,8 @@ describe('CS-01 forwardToLibreFang chatJid enforcement', () => {
 
   before(async () => {
     mockServer = http.createServer((req, res) => {
+      // Each suite owns this port only until teardown.
+      res.setHeader('Connection', 'close');
       let body = '';
       req.on('data', (c) => (body += c));
       req.on('end', () => {
@@ -780,6 +780,8 @@ describe('EB-02 forward_dispatch log + dispatch_self_test', () => {
     // Reuse the mock server from CS-01 suite spec: it's torn down after that
     // suite. Spin up a local instance for this block.
     mockServer = http.createServer((req, res) => {
+      // Each suite owns this port only until teardown.
+      res.setHeader('Connection', 'close');
       let body = '';
       req.on('data', (c) => (body += c));
       req.on('end', () => {
@@ -868,7 +870,7 @@ describe('EB-02 forward_dispatch log + dispatch_self_test', () => {
     const guardCount = (src.match(/if\s*\(DISPATCH_LOG_VERBOSE\)/g) || []).length;
     assert.equal(guardCount, 2, `expected exactly 2 if(DISPATCH_LOG_VERBOSE) guards, got ${guardCount}`);
     // And there must be exactly 2 forward_dispatch emission sites total.
-    const emitCount = (src.match(/"event"\s*:\s*'forward_dispatch'/g) || []).length;
+    const emitCount = (src.match(/(?:\bevent\b|["']event["'])\s*:\s*['"]forward_dispatch['"]/g) || []).length;
     assert.equal(emitCount, 2, `expected exactly 2 forward_dispatch emission sites, got ${emitCount}`);
     // The flag is parsed from env with default 'verbose'.
     assert.match(src, /LIBREFANG_DISPATCH_LOG[\s\S]{0,80}verbose/);
@@ -893,10 +895,13 @@ describe('EB-02 forward_dispatch log + dispatch_self_test', () => {
 describe('§A owner_notify channel', () => {
   let mockServer;
   let nextResponse = { response: 'public reply' };
+  const statuses = [];
   const sentRequests = [];
 
   before(async () => {
     mockServer = http.createServer((req, res) => {
+      // Each suite owns this port only until teardown.
+      res.setHeader('Connection', 'close');
       let body = '';
       req.on('data', (c) => (body += c));
       req.on('end', () => {
@@ -907,7 +912,7 @@ describe('§A owner_notify channel', () => {
           return;
         }
         if (req.url && req.url.endsWith('/message') && req.method === 'POST') {
-          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.writeHead(statuses.shift() ?? 200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(nextResponse));
           return;
         }
@@ -941,6 +946,32 @@ describe('§A owner_notify channel', () => {
     assert.equal(captured.length, 1);
     assert.match(captured[0], /confirmation_needed/);
     assert.match(captured[0], /Caterina/);
+  });
+
+  it('retains the roster and notifies the owner exactly once after a stale ID retry', async () => {
+    statuses.push(404, 200);
+    nextResponse = { response: 'ok', owner_notice: 'notice' };
+    const notices = [];
+    const start = sentRequests.length;
+    const reply = await forwardToLibreFang('hi', '', '123', 'Test', false, [], {
+      isGroup: true, chatJid: '100@g.us', groupParticipants: ['a', 'b'],
+      onOwnerNotice: value => notices.push(value),
+    });
+    assert.equal(reply, 'ok');
+    assert.deepEqual(notices, ['notice']);
+    const posts = sentRequests.slice(start).filter(req => req.url.endsWith('/message'));
+    assert.equal(posts.length, 2);
+    for (const req of posts) assert.deepEqual(req.body.group_participants, ['a', 'b']);
+  });
+
+  it('distinguishes a failed request from intentional silence', async () => {
+    for (const status of [429, 500]) {
+      statuses.push(status);
+      nextResponse = { error: 'not available' };
+      await assert.rejects(forwardToLibreFang('hi', '', '123', 'Test', false, [], { chatJid: '123@s.whatsapp.net' }), { status });
+    }
+    nextResponse = { silent: true };
+    assert.equal(await forwardToLibreFang('hi', '', '123', 'Test', false, [], { chatJid: '123@s.whatsapp.net' }), '');
   });
 
   it('Test 2: forwardToLibreFang does not invoke callback when owner_notice absent (BC-01)', async () => {
@@ -1274,20 +1305,6 @@ describe('sessionRecoveryMap constants', () => {
   it('map is a Map instance', () => {
     assert.ok(sessionRecoveryMap instanceof Map);
   });
-});
-
-after(() => {
-  try {
-    const fs = require('node:fs');
-    const dbPath = process.env.WHATSAPP_DB_PATH;
-    if (dbPath && fs.existsSync(dbPath)) {
-      fs.unlinkSync(dbPath);
-      try { fs.unlinkSync(dbPath + '-wal'); } catch {}
-      try { fs.unlinkSync(dbPath + '-shm'); } catch {}
-    }
-  } catch {}
-  // Force exit — SQLite and setInterval timers keep the event loop alive
-  setTimeout(() => process.exit(0), 100);
 });
 
 // ---------------------------------------------------------------------------

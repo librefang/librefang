@@ -1022,7 +1022,7 @@ function evictExpiredConversations() {
 }
 
 // Periodic sweep every 15 minutes
-setInterval(evictExpiredConversations, 15 * 60 * 1000);
+setInterval(evictExpiredConversations, 15 * 60 * 1000).unref();
 
 // ---------------------------------------------------------------------------
 // Step F: Rate limiting — per-JID for strangers
@@ -1054,7 +1054,7 @@ setInterval(() => {
     entry.timestamps = entry.timestamps.filter(t => now - t < RATE_LIMIT_WINDOW_MS);
     if (entry.timestamps.length === 0) rateLimitMap.delete(jid);
   }
-}, 5 * 60 * 1000);
+}, 5 * 60 * 1000).unref();
 
 // ---------------------------------------------------------------------------
 // Message deduplication — Baileys can deliver the same message multiple times
@@ -1092,7 +1092,7 @@ setInterval(() => {
   for (const [jid, ts] of lastEscalationTime) {
     if (now - ts > ESCALATION_DEBOUNCE_MS) lastEscalationTime.delete(jid);
   }
-}, 10 * 60 * 1000);
+}, 10 * 60 * 1000).unref();
 
 // ---------------------------------------------------------------------------
 // Step D: Build active conversations context block for owner messages
@@ -2923,7 +2923,8 @@ function buildRelaySystemInstruction() {
 // ---------------------------------------------------------------------------
 const MAX_FORWARD_RETRIES = 1;
 
-async function forwardToLibreFang(text, systemPrefix, phone, pushName, isOwner, attachments, { isGroup = false, wasMentioned = false, wasMentionedSource = null, chatJid = '', groupParticipants = [], onOwnerNotice = null } = {}, retryCount = 0) {
+async function forwardToLibreFang(text, systemPrefix, phone, pushName, isOwner, attachments, options = {}, retryCount = 0) {
+  const { isGroup = false, wasMentioned = false, wasMentionedSource = null, chatJid = '', groupParticipants = [], onOwnerNotice = null } = options;
   // CS-01: fail-fast — refuse to forward with an empty chatJid. A bare
   // `whatsapp` channel loses per-conversation session isolation; the kernel
   // would merge unrelated chats into the same session.
@@ -3015,6 +3016,8 @@ async function forwardToLibreFang(text, systemPrefix, phone, pushName, isOwner, 
         timeout: 120_000, // LLM calls can be slow
       },
       (res) => {
+        res.setEncoding('utf8');
+        res.on('error', reject);
         let body = '';
         res.on('data', (chunk) => (body += chunk));
         res.on('end', () => {
@@ -3024,7 +3027,7 @@ async function forwardToLibreFang(text, systemPrefix, phone, pushName, isOwner, 
               console.log('[gateway] Agent UUID stale (404), re-resolving...');
               cachedAgentId = null;
               resolveAgentId()
-                .then(() => forwardToLibreFang(text, systemPrefix, phone, pushName, isOwner, attachments, { isGroup, wasMentioned, wasMentionedSource, chatJid }, retryCount + 1))
+                .then(() => forwardToLibreFang(text, systemPrefix, phone, pushName, isOwner, attachments, options, retryCount + 1))
                 .then(resolve)
                 .catch(reject);
               return;
@@ -3041,6 +3044,12 @@ async function forwardToLibreFang(text, systemPrefix, phone, pushName, isOwner, 
             const authHint = LIBREFANG_API_KEY ? '<set>' : '<empty>';
             console.error(`[gateway][CRITICAL] kernel rejected forward with HTTP ${res.statusCode} (LIBREFANG_API_KEY=${authHint}). Check root-level api_key in /data/config.toml matches LIBREFANG_API_KEY env / tomlConfig.api_key.`);
             return reject(new Error(`Kernel auth rejected (${res.statusCode})`));
+          }
+
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            const error = new Error(`Kernel message request failed (HTTP ${res.statusCode})`);
+            error.status = res.statusCode;
+            return reject(error);
           }
 
           try {
@@ -3191,7 +3200,7 @@ async function forwardToLibreFangStreaming(text, systemPrefix, phone, pushName, 
           res.on('data', (chunk) => (body += chunk));
           res.on('end', () => {
             console.warn(`[gateway] SSE endpoint returned ${res.statusCode}, falling back to non-streaming`);
-            forwardToLibreFang(text, systemPrefix, phone, pushName, isOwner, attachments, { isGroup, wasMentioned, wasMentionedSource, chatJid, onOwnerNotice })
+            forwardToLibreFang(text, systemPrefix, phone, pushName, isOwner, attachments, { isGroup, wasMentioned, wasMentionedSource, chatJid, groupParticipants, onOwnerNotice })
               .then(resolve)
               .catch(reject);
           });
@@ -3286,7 +3295,7 @@ async function forwardToLibreFangStreaming(text, systemPrefix, phone, pushName, 
         res.on('error', (err) => {
           clearTimeout(pendingEdit);
           console.warn(`[gateway] SSE stream error: ${err.message}, falling back`);
-          forwardToLibreFang(text, systemPrefix, phone, pushName, isOwner, attachments, { isGroup, wasMentioned, wasMentionedSource, chatJid, onOwnerNotice })
+          forwardToLibreFang(text, systemPrefix, phone, pushName, isOwner, attachments, { isGroup, wasMentioned, wasMentionedSource, chatJid, groupParticipants, onOwnerNotice })
             .then(resolve)
             .catch(reject);
         });
@@ -3295,7 +3304,7 @@ async function forwardToLibreFangStreaming(text, systemPrefix, phone, pushName, 
 
     req.on('error', (err) => {
       console.warn(`[gateway] SSE request error: ${err.message}, falling back`);
-      forwardToLibreFang(text, systemPrefix, phone, pushName, isOwner, attachments, { isGroup, wasMentioned, wasMentionedSource, chatJid, onOwnerNotice })
+      forwardToLibreFang(text, systemPrefix, phone, pushName, isOwner, attachments, { isGroup, wasMentioned, wasMentionedSource, chatJid, groupParticipants, onOwnerNotice })
         .then(resolve)
         .catch(reject);
     });
@@ -3431,7 +3440,9 @@ async function runCatchUpSweep() {
 // Without these handles, an in-flight sweep mid-`await` could resume
 // and write to a closed db handle after `db.close()` runs, racing the
 // 10s force-exit timer.
-const catchUpInterval = setInterval(runCatchUpSweep, CATCHUP_INTERVAL_MS);
+// The listening server owns the gateway lifetime. Housekeeping must not
+// keep a process that imported this module alive after it closes the DB.
+const catchUpInterval = setInterval(runCatchUpSweep, CATCHUP_INTERVAL_MS).unref();
 
 // ---------------------------------------------------------------------------
 // DB Cleanup: delete old processed/failed messages (Fase 4.1)
@@ -3449,7 +3460,7 @@ function runDbCleanup() {
 
 // Run cleanup on startup (no-op if DB is fresh) and then daily
 runDbCleanup();
-const dbCleanupInterval = setInterval(runDbCleanup, CLEANUP_INTERVAL_MS);
+const dbCleanupInterval = setInterval(runDbCleanup, CLEANUP_INTERVAL_MS).unref();
 
 // ---------------------------------------------------------------------------
 // Send a message via Baileys (called by LibreFang for outgoing)
