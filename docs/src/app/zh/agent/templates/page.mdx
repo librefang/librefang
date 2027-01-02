@@ -496,7 +496,7 @@ deny = ["rm -rf"]
 
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `[channel_overrides]` | `Option<ChannelOverrides>` | `None`(继承 channel 级) | per-agent 的 `dm_policy` / `group_policy` / `model` / `system_prompt` 等覆盖。解析顺序:agent 级 → channel 级 → 内置默认。完整 schema 见 [Channels](/zh/integrations/channels#channel-overrides)。 |
+| `[channel_overrides]` | `Option<ChannelOverrides>` | `None`(继承 channel 级) | per-agent 的 `dm_policy` / `group_policy` / `model` / `system_prompt` 等覆盖。解析顺序:agent 级 → channel 级 → 内置默认。完整 schema 见 [Channels](/zh/integrations/channels#通道覆盖)。 |
 | `[exec_policy]` | `Option<ExecPolicy>` | `None`(继承 kernel 默认) | per-agent shell / exec policy 覆盖。可以是字符串简写(`"strict"` / `"trusted"`)或带 `shell_allowlist` / `deny` / `cwd_allowlist` 的完整表。 |
 
 ### 响应整形与增强

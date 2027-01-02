@@ -192,6 +192,10 @@ pub struct ListPluginsQuery {
     get,
     path = "/api/plugins",
     tag = "plugins",
+    params(
+        ("enabled" = Option<bool>, Query, description = "Filter by enabled state"),
+        ("has_errors" = Option<bool>, Query, description = "Filter by lint errors"),
+    ),
     responses(
         (status = 200, description = "List installed plugins", body = crate::types::JsonObject)
     )
@@ -1382,6 +1386,16 @@ pub async fn context_engine_chain(State(state): State<Arc<AppState>>) -> impl In
 ///
 /// Returns metrics for direct scraping by Prometheus or Grafana.
 /// Returns 204 when no plugin engine is active.
+#[utoipa::path(
+    get,
+    path = "/api/context-engine/metrics/prometheus",
+    tag = "plugins",
+    summary = "Scrape context engine hook metrics in Prometheus format",
+    responses(
+        (status = 200, description = "Scrape context engine hook metrics in Prometheus format", body = String, content_type = "text/plain"),
+        (status = 204, description = "Metrics unavailable"),
+    )
+)]
 pub async fn context_engine_metrics_prometheus(
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
@@ -1485,6 +1499,16 @@ pub async fn context_engine_metrics_prometheus(
 /// {"operation": "lint", "plugins": ["plugin-a", "plugin-b"]}
 /// {"operation": "sign", "plugins": ["plugin-a"]}
 /// ```
+#[utoipa::path(
+    post,
+    path = "/api/plugins/batch",
+    tag = "plugins",
+    summary = "Run a batch of plugin operations",
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 200, description = "Run a batch of plugin operations", body = crate::types::JsonObject),
+    )
+)]
 pub async fn batch_plugin_operation(Json(body): Json<serde_json::Value>) -> impl IntoResponse {
     let operation = match body.get("operation").and_then(|o| o.as_str()) {
         Some(op) => op.to_string(),
@@ -1542,6 +1566,18 @@ pub async fn batch_plugin_operation(Json(body): Json<serde_json::Value>) -> impl
 ///
 /// Returns a gzip-compressed tar of the plugin directory, suitable for
 /// backup or transfer to another installation.
+#[utoipa::path(
+    get,
+    path = "/api/plugins/{name}/export",
+    tag = "plugins",
+    summary = "Download a compressed plugin archive",
+    params(
+        ("name" = String, Path, description = "Name"),
+    ),
+    responses(
+        (status = 200, description = "Download a compressed plugin archive", body = Vec<u8>, content_type = "application/gzip"),
+    )
+)]
 pub async fn export_plugin(Path(name): Path<String>) -> impl IntoResponse {
     use axum::body::Body;
 
@@ -1593,6 +1629,20 @@ pub async fn export_plugin(Path(name): Path<String>) -> impl IntoResponse {
 ///
 /// Compares the installed version against the registry manifest. Uses the
 /// configured default registry.
+#[utoipa::path(
+    get,
+    path = "/api/plugins/{name}/update-check",
+    tag = "plugins",
+    summary = "Check for plugin updates",
+    params(
+        ("name" = String, Path, description = "Name"),
+    ),
+    responses(
+        (status = 200, description = "Check for plugin updates", body = crate::types::JsonObject),
+        (status = 404, description = "Resource not found"),
+        (status = 503, description = "Service unavailable"),
+    )
+)]
 pub async fn plugin_update_check(
     Path(name): Path<String>,
     State(state): State<Arc<AppState>>,
@@ -1688,6 +1738,19 @@ pub async fn plugin_update_check(
 ///   "runs": 10
 /// }
 /// ```
+#[utoipa::path(
+    post,
+    path = "/api/plugins/{name}/benchmark",
+    tag = "plugins",
+    summary = "Benchmark a plugin hook",
+    params(
+        ("name" = String, Path, description = "Name"),
+    ),
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 200, description = "Benchmark a plugin hook", body = crate::types::JsonObject),
+    )
+)]
 pub async fn benchmark_plugin_hook(
     Path(name): Path<String>,
     Json(body): Json<serde_json::Value>,
@@ -1797,6 +1860,18 @@ pub async fn benchmark_plugin_hook(
 /// GET /api/plugins/:name/state — Read the plugin's shared state JSON file.
 ///
 /// Returns `{}` when the state file doesn't exist or shared state is not enabled.
+#[utoipa::path(
+    get,
+    path = "/api/plugins/{name}/state",
+    tag = "plugins",
+    summary = "Read plugin state",
+    params(
+        ("name" = String, Path, description = "Name"),
+    ),
+    responses(
+        (status = 200, description = "Read plugin state", body = crate::types::JsonObject),
+    )
+)]
 pub async fn get_plugin_state(Path(name): Path<String>) -> impl IntoResponse {
     match librefang_kernel::plugin_manager::validate_plugin_name(&name) {
         Ok(()) => {}
@@ -1815,6 +1890,18 @@ pub async fn get_plugin_state(Path(name): Path<String>) -> impl IntoResponse {
 }
 
 /// DELETE /api/plugins/:name/state — Reset the plugin's shared state to `{}`.
+#[utoipa::path(
+    delete,
+    path = "/api/plugins/{name}/state",
+    tag = "plugins",
+    summary = "Reset plugin state",
+    params(
+        ("name" = String, Path, description = "Name"),
+    ),
+    responses(
+        (status = 204, description = "Reset plugin state"),
+    )
+)]
 pub async fn reset_plugin_state(Path(name): Path<String>) -> impl IntoResponse {
     match librefang_kernel::plugin_manager::validate_plugin_name(&name) {
         Ok(()) => {}
@@ -1839,6 +1926,21 @@ pub async fn reset_plugin_state(Path(name): Path<String>) -> impl IntoResponse {
 /// Search the plugin registry on GitHub for plugins matching a keyword.
 /// Uses an `index.json` file at the root of the registry repo when available,
 /// falling back to the GitHub Contents API (`plugins/` directory listing).
+#[utoipa::path(
+    get,
+    path = "/api/plugins/registry/search",
+    tag = "plugins",
+    summary = "Search plugins in a registry",
+    params(
+        ("q" = Option<String>, Query, description = "Search query"),
+        ("registry" = Option<String>, Query, description = "Registry owner and repository"),
+    ),
+    responses(
+        (status = 200, description = "Search plugins in a registry", body = crate::types::JsonObject),
+        (status = 400, description = "Invalid request"),
+        (status = 503, description = "Service unavailable"),
+    )
+)]
 pub async fn plugin_registry_search(
     Query(params): Query<std::collections::HashMap<String, String>>,
     State(state): State<Arc<AppState>>,
@@ -1975,6 +2077,15 @@ pub async fn plugin_registry_search(
 /// Per-agent tracking requires the `per_agent_metrics()` method on
 /// `ContextEngine`. Returns an empty map with an explanatory note until
 /// that extension is available on the trait.
+#[utoipa::path(
+    get,
+    path = "/api/context-engine/metrics/per-agent",
+    tag = "plugins",
+    summary = "Get context engine metrics grouped by agent",
+    responses(
+        (status = 200, description = "Get context engine metrics grouped by agent", body = crate::types::JsonObject),
+    )
+)]
 pub async fn context_engine_per_agent_metrics(
     State(_state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
@@ -1991,6 +2102,21 @@ pub async fn context_engine_per_agent_metrics(
 /// Query trace history. Uses the in-memory ring buffer from the running
 /// context engine as a best-effort source. `plugin` filter is applied as a
 /// substring match against the hook name (HookTrace carries no plugin field).
+#[utoipa::path(
+    get,
+    path = "/api/context-engine/traces/history",
+    tag = "plugins",
+    summary = "List recent context engine traces",
+    params(
+        ("plugin" = Option<String>, Query, description = "Plugin name"),
+        ("hook" = Option<String>, Query, description = "Hook name"),
+        ("limit" = Option<usize>, Query, description = "Maximum results to return"),
+        ("failures_only" = Option<bool>, Query, description = "Only return failed traces"),
+    ),
+    responses(
+        (status = 200, description = "List recent context engine traces", body = crate::types::JsonObject),
+    )
+)]
 pub async fn context_engine_trace_history(
     Query(params): Query<std::collections::HashMap<String, String>>,
     State(state): State<Arc<AppState>>,
@@ -2052,6 +2178,16 @@ pub async fn context_engine_trace_history(
 ///
 /// Returns a unified summary of hook performance across all hooks, including
 /// aggregate totals and per-hook error rates and average latencies.
+#[utoipa::path(
+    get,
+    path = "/api/context-engine/metrics/summary",
+    tag = "plugins",
+    summary = "Get a summary of context engine metrics",
+    responses(
+        (status = 200, description = "Get a summary of context engine metrics", body = crate::types::JsonObject),
+        (status = 204, description = "Metrics unavailable"),
+    )
+)]
 pub async fn context_engine_metrics_summary(
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
@@ -2495,6 +2631,18 @@ pub async fn context_engine_sandbox_policy(
 ///
 /// The `trace_id` must be exactly 16 lowercase hex characters.  Returns 404 when
 /// no matching trace is found in the persistent SQLite store.
+#[utoipa::path(
+    get,
+    path = "/api/context-engine/traces/{trace_id}",
+    tag = "plugins",
+    summary = "Get a context engine trace by ID",
+    params(
+        ("trace_id" = String, Path, description = "Trace ID"),
+    ),
+    responses(
+        (status = 200, description = "Get a context engine trace by ID", body = crate::types::JsonObject),
+    )
+)]
 pub async fn get_trace_by_id(Path(trace_id): Path<String>) -> impl IntoResponse {
     // Validate: trace_id must be exactly 16 hex chars.
     if trace_id.len() != 16 || !trace_id.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -2519,6 +2667,16 @@ pub async fn get_trace_by_id(Path(trace_id): Path<String>) -> impl IntoResponse 
 /// {"plugins": ["my_plugin", "another_plugin"]}
 /// ```
 /// Omit `plugins` (or pass an empty array) to pre-warm all installed plugins.
+#[utoipa::path(
+    post,
+    path = "/api/plugins/prewarm",
+    tag = "plugins",
+    summary = "Prewarm plugin hook process pools",
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 200, description = "Prewarm plugin hook process pools", body = crate::types::JsonObject),
+    )
+)]
 pub async fn prewarm_plugins(Json(body): Json<serde_json::Value>) -> impl IntoResponse {
     // Parse plugin list from request body; empty means "all installed plugins".
     let names: Vec<String> = body
@@ -2565,6 +2723,19 @@ pub async fn prewarm_plugins(Json(body): Json<serde_json::Value>) -> impl IntoRe
 /// context engine metrics, recent traces filtered to the plugin, and circuit
 /// breaker configuration.  When no plugin engine is active the hook stats and
 /// recent traces sections are empty.
+#[utoipa::path(
+    get,
+    path = "/api/plugins/{name}/health",
+    tag = "plugins",
+    summary = "Get plugin health information",
+    params(
+        ("name" = String, Path, description = "Name"),
+    ),
+    responses(
+        (status = 200, description = "Get plugin health information", body = crate::types::JsonObject),
+        (status = 404, description = "Resource not found"),
+    )
+)]
 pub async fn plugin_health(
     Path(name): Path<String>,
     State(state): State<Arc<AppState>>,
@@ -2702,6 +2873,16 @@ pub async fn plugin_health(
 }
 
 /// POST /api/plugins/install-with-deps — Install a plugin and all its dependencies.
+#[utoipa::path(
+    post,
+    path = "/api/plugins/install-with-deps",
+    tag = "plugins",
+    summary = "Install a plugin and its dependencies",
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 200, description = "Install a plugin and its dependencies", body = crate::types::JsonObject),
+    )
+)]
 pub async fn install_plugin_with_deps_handler(
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {

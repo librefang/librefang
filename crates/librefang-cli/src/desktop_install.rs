@@ -159,11 +159,14 @@ fn download_and_install() -> Option<PathBuf> {
 
     // Find the matching asset
     let assets = body["assets"].as_array()?;
-    let asset = assets.iter().find(|a| {
+    let Some(asset) = assets.iter().find(|a| {
         a["name"]
             .as_str()
             .is_some_and(|name| name.ends_with(asset_suffix))
-    })?;
+    }) else {
+        ui::hint(&i18n::t("desktop-install-download-manual"));
+        return None;
+    };
 
     let download_url = asset["browser_download_url"].as_str()?;
     let file_name = asset["name"].as_str()?;
@@ -310,31 +313,19 @@ fn desktop_binary_name() -> &'static str {
 
 /// Return the asset filename suffix for the current platform/arch.
 fn platform_asset_suffix() -> Option<&'static str> {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        return Some("_aarch64.dmg");
-    }
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    {
-        return Some("_x64.dmg");
-    }
+    asset_suffix_for(std::env::consts::OS, std::env::consts::ARCH)
+}
 
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    {
-        return Some("_x64-setup.exe");
+fn asset_suffix_for(os: &str, arch: &str) -> Option<&'static str> {
+    // Tauri labels the same Rust architecture arm64 in NSIS and aarch64 in DMGs.
+    match (os, arch) {
+        ("macos", "aarch64") => Some("_aarch64.dmg"),
+        ("macos", "x86_64") => Some("_x64.dmg"),
+        ("windows", "x86_64") => Some("_x64-setup.exe"),
+        ("windows", "aarch64") => Some("_arm64-setup.exe"),
+        ("linux", "x86_64") => Some("_amd64.AppImage"),
+        _ => None,
     }
-    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
-    {
-        return Some("_aarch64-setup.exe");
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        return Some("_amd64.AppImage");
-    }
-
-    #[allow(unreachable_code)]
-    None
 }
 
 /// Return the platform-specific binary path if already installed.
@@ -613,6 +604,23 @@ mod tests {
         } else {
             assert_eq!(name, "librefang-desktop");
         }
+    }
+
+    #[test]
+    fn windows_installer_suffix_selects_the_matching_nsis_asset() {
+        let assets = [
+            "LibreFang_26.12.32189_x64-setup.exe",
+            "LibreFang_26.12.32189_arm64_en-US.msi",
+            "LibreFang_26.12.32189_arm64-setup.exe",
+        ];
+        for (arch, expected) in [("aarch64", assets[2]), ("x86_64", assets[0])] {
+            let suffix = asset_suffix_for("windows", arch).unwrap();
+            assert_eq!(
+                assets.into_iter().find(|name| name.ends_with(suffix)),
+                Some(expected)
+            );
+        }
+        assert_eq!(asset_suffix_for("macos", "aarch64"), Some("_aarch64.dmg"));
     }
 
     #[test]

@@ -335,4 +335,4 @@ WEBHOOK_DELIVER_ONLY = "1"
 WEBHOOK_DELIVER = "telegram:123456789"  # required when WEBHOOK_DELIVER_ONLY=1
 ```
 
-The sidecar **fail-closes at startup** when `WEBHOOK_DELIVER_ONLY=1` but `WEBHOOK_DELIVER` is empty — the Rust validator at the same path only warn-and-continued, leaving inbound messages silently dropped at runtime. See [Webhook `deliver_only` Mode](/integrations/channels#webhook-deliver_only-mode) on the channels overview for the internal `__deliver_only__` / `__deliver_target__` metadata signalling that the kernel's `bridge.rs` reads to short-circuit the LLM call.
+The sidecar **fail-closes at startup** when `WEBHOOK_DELIVER_ONLY=1` but `WEBHOOK_DELIVER` is empty — the Rust validator at the same path only warn-and-continued, leaving inbound messages silently dropped at runtime. See [Webhook `deliver_only` Mode](/integrations/channels#webhook-deliver-only-mode) on the channels overview for the internal `__deliver_only__` / `__deliver_target__` metadata signalling that the kernel's `bridge.rs` reads to short-circuit the LLM call.

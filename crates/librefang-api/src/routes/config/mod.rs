@@ -1097,6 +1097,15 @@ pub fn json_to_toml_value(value: &serde_json::Value) -> toml::Value {
 ///
 /// The `agents` array is owner-scoped exactly like `GET /api/agents` (#6753): a caller below Admin only sees agents whose manifest author matches its name.
 /// The memoized payload stays role-independent; the filter runs on every response after the cache lookup, so one caller's view never leaks into another's.
+#[utoipa::path(
+    get,
+    path = "/api/dashboard/snapshot",
+    tag = "system",
+    summary = "Get the dashboard snapshot scoped to the caller",
+    responses(
+        (status = 200, description = "Get the dashboard snapshot scoped to the caller", body = crate::types::JsonObject),
+    )
+)]
 pub async fn dashboard_snapshot(
     State(state): State<Arc<AppState>>,
     api_user: Option<axum::Extension<crate::middleware::AuthenticatedApiUser>>,

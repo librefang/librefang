@@ -419,6 +419,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "include_hands",
+            "in": "query",
+            "description": "Include Hand agents",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "owner",
+            "in": "query",
+            "description": "Filter by owner",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -716,6 +734,150 @@
           },
           "429": {
             "description": "The parent's resource quota or the global budget is exhausted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/{agent_id}/prompts/experiments": {
+      "get": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "List prompt experiments for an agent",
+        "operationId": "list_experiments",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "description": "Agent ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List prompt experiments for an agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "Create a prompt experiment for an agent",
+        "operationId": "create_experiment",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "description": "Agent ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Create a prompt experiment for an agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/{agent_id}/prompts/versions": {
+      "get": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "List prompt versions for an agent",
+        "operationId": "list_prompt_versions",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "description": "Agent ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List prompt versions for an agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "Save a prompt version for an agent",
+        "operationId": "create_prompt_version",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "description": "Agent ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Save a prompt version for an agent",
             "content": {
               "application/json": {
                 "schema": {
@@ -1332,6 +1494,16 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Receipt limit (maximum 500)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
             }
           }
         ],
@@ -2719,6 +2891,172 @@
           },
           "502": {
             "description": "Channel adapter rejected the message"
+          }
+        }
+      }
+    },
+    "/api/agents/{id}/queue": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Inspect the turn queue for an agent session",
+        "operationId": "get_agent_queue",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "query",
+            "description": "Session ID. Defaults to the main session",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Inspect the turn queue for an agent session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/{id}/queue/pause": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Pause an agent session queue",
+        "operationId": "pause_agent_queue",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LaneBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Pause an agent session queue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/{id}/queue/resume": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Resume an agent session queue",
+        "operationId": "resume_agent_queue",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LaneBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Resume an agent session queue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/{id}/queue/{admission_id}": {
+      "delete": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Discard a queued turn by admission ID",
+        "operationId": "discard_agent_turn",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "admission_id",
+            "in": "path",
+            "description": "Admission ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Discard a queued turn by admission ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
           }
         }
       }
@@ -4235,6 +4573,123 @@
         }
       }
     },
+    "/api/approvals/totp/confirm": {
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Confirm enrollment using a TOTP code",
+        "operationId": "totp_confirm",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpConfirmBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Confirm enrollment using a TOTP code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/approvals/totp/revoke": {
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Revoke TOTP enrollment with a TOTP or recovery code",
+        "operationId": "totp_revoke",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpRevokeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Revoke TOTP enrollment with a TOTP or recovery code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/approvals/totp/setup": {
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Begin TOTP enrollment or reset an existing enrollment",
+        "operationId": "totp_setup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpSetupBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Begin TOTP enrollment or reset an existing enrollment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Resource conflict"
+          }
+        }
+      }
+    },
+    "/api/approvals/totp/status": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Read TOTP enrollment status",
+        "operationId": "totp_status",
+        "responses": {
+          "200": {
+            "description": "Read TOTP enrollment status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/approvals/{id}": {
       "get": {
         "tags": [
@@ -4635,6 +5090,18 @@
         ],
         "summary": "GET /api/audit/recent — Get recent audit log entries.",
         "operationId": "audit_recent",
+        "parameters": [
+          {
+            "name": "n",
+            "in": "query",
+            "description": "Number of recent entries (maximum 1000)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Recent audit entries",
@@ -4678,9 +5145,47 @@
         ],
         "summary": "GET /api/auth/callback — Handle the OAuth2 authorization code callback (browser redirect).",
         "operationId": "auth_callback",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "description": "OAuth authorization code",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "State returned by the identity provider",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "OAuth error code",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error_description",
+            "in": "query",
+            "description": "OAuth error details",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "OAuth callback — completes login flow",
+            "description": "OAuth callback completed",
             "content": {
               "application/json": {
                 "schema": {
@@ -4688,6 +5193,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid callback parameters"
           }
         }
       },
@@ -6327,6 +6835,206 @@
         }
       }
     },
+    "/api/clawhub-cn/browse": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Browse skills on the ClawHub China mirror",
+        "operationId": "clawhub_cn_browse",
+        "parameters": [
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Sort order",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum results to return",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pagination cursor from the previous response",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Browse skills on the ClawHub China mirror",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/clawhub-cn/install": {
+      "post": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Install a skill from the ClawHub China mirror",
+        "operationId": "clawhub_cn_install",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClawHubInstallRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Install a skill from the ClawHub China mirror",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        }
+      }
+    },
+    "/api/clawhub-cn/search": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Search skills on the ClawHub China mirror",
+        "operationId": "clawhub_cn_search",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Search query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum results to return",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Search skills on the ClawHub China mirror",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/clawhub-cn/skill/{slug}": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Get skill details from the ClawHub China mirror",
+        "operationId": "clawhub_cn_skill_detail",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get skill details from the ClawHub China mirror",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        }
+      }
+    },
+    "/api/clawhub-cn/skill/{slug}/code": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Read skill source from the ClawHub China mirror",
+        "operationId": "clawhub_cn_skill_code",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read skill source from the ClawHub China mirror",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/clawhub/browse": {
       "get": {
         "tags": [
@@ -6337,9 +7045,28 @@
         "operationId": "clawhub_browse",
         "parameters": [
           {
-            "name": "q",
+            "name": "sort",
             "in": "query",
-            "description": "Search query",
+            "description": "Sort order",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum results to return",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pagination cursor from the previous response",
             "required": false,
             "schema": {
               "type": "string"
@@ -6405,9 +7132,19 @@
             "name": "q",
             "in": "query",
             "description": "Search query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum results to return",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
             }
           }
         ],
@@ -6940,6 +7677,78 @@
         }
       }
     },
+    "/api/context-engine/metrics/per-agent": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Get context engine metrics grouped by agent",
+        "description": "Returns per-agent hook invocation breakdown.\nPer-agent tracking requires the `per_agent_metrics()` method on\n`ContextEngine`. Returns an empty map with an explanatory note until\nthat extension is available on the trait.",
+        "operationId": "context_engine_per_agent_metrics",
+        "responses": {
+          "200": {
+            "description": "Get context engine metrics grouped by agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/context-engine/metrics/prometheus": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Scrape context engine hook metrics in Prometheus format",
+        "description": "Returns metrics for direct scraping by Prometheus or Grafana.\nReturns 204 when no plugin engine is active.",
+        "operationId": "context_engine_metrics_prometheus",
+        "responses": {
+          "200": {
+            "description": "Scrape context engine hook metrics in Prometheus format",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Metrics unavailable"
+          }
+        }
+      }
+    },
+    "/api/context-engine/metrics/summary": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Get a summary of context engine metrics",
+        "description": "Returns a unified summary of hook performance across all hooks, including\naggregate totals and per-hook error rates and average latencies.",
+        "operationId": "context_engine_metrics_summary",
+        "responses": {
+          "200": {
+            "description": "Get a summary of context engine metrics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Metrics unavailable"
+          }
+        }
+      }
+    },
     "/api/context-engine/sandbox-policy": {
       "get": {
         "tags": [
@@ -6990,6 +7799,100 @@
         }
       }
     },
+    "/api/context-engine/traces/history": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "List recent context engine traces",
+        "description": "Query trace history. Uses the in-memory ring buffer from the running\ncontext engine as a best-effort source. `plugin` filter is applied as a\nsubstring match against the hook name (HookTrace carries no plugin field).",
+        "operationId": "context_engine_trace_history",
+        "parameters": [
+          {
+            "name": "plugin",
+            "in": "query",
+            "description": "Plugin name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "hook",
+            "in": "query",
+            "description": "Hook name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum results to return",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "failures_only",
+            "in": "query",
+            "description": "Only return failed traces",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List recent context engine traces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/context-engine/traces/{trace_id}": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Get a context engine trace by ID",
+        "description": "The `trace_id` must be exactly 16 lowercase hex characters.  Returns 404 when\nno matching trace is found in the persistent SQLite store.",
+        "operationId": "get_trace_by_id",
+        "parameters": [
+          {
+            "name": "trace_id",
+            "in": "path",
+            "description": "Trace ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get a context engine trace by ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/credential-pools": {
       "get": {
         "tags": [
@@ -7021,6 +7924,17 @@
         "summary": "GET /api/cron/jobs — List all cron jobs, optionally filtered by agent_id.",
         "description": "Owner-scoping (#6753 follow-up): non-admins can't see cron jobs for agents they don't author — same leak class this PR closed for `/api/triggers`, since `JobMeta`/`CronJob` carries `prompt_template` and other user-authored content.\nMirrors `list_triggers` in `triggers.rs`: an explicit `?agent_id=` for an unowned agent returns an empty list rather than 404 (avoids leaking existence), and an unfiltered list is post-filtered down to jobs on agents the caller authors.",
         "operationId": "list_cron_jobs",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "query",
+            "description": "Filter by agent ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "List cron jobs",
@@ -7254,6 +8168,28 @@
         }
       }
     },
+    "/api/dashboard/snapshot": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Get the dashboard snapshot scoped to the caller",
+        "description": "Replaces 7 parallel frontend requests (health, status, providers, channels,\nskills, agents, workflows) with one round-trip, cutting poll overhead by ~7x.\n\nThe `agents` array is owner-scoped exactly like `GET /api/agents` (#6753): a caller below Admin only sees agents whose manifest author matches its name.\nThe memoized payload stays role-independent; the filter runs on every response after the cache lookup, so one caller's view never leaks into another's.",
+        "operationId": "dashboard_snapshot",
+        "responses": {
+          "200": {
+            "description": "Get the dashboard snapshot scoped to the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/extensions": {
       "get": {
         "tags": [
@@ -7391,6 +8327,57 @@
         }
       }
     },
+    "/api/goals": {
+      "get": {
+        "tags": [
+          "goals"
+        ],
+        "summary": "List goals",
+        "description": "Goals are stored as a single JSON array in shared KV memory and returned\nin one page — `offset=0` and `limit=None` always.\n\nA substrate read failure is a 500, not an empty page (#6654).\nReturning `200 {\"items\": [], \"total\": 0}` is indistinguishable on the wire from a daemon that genuinely has no goals, so a corrupt blob or an unreachable SQLite file rendered as \"you have no goals\" — and the dashboard then drew its template-picker empty state over live data it had simply failed to read.\n`Ok(_)` (key absent, or present but not an array) stays a 200 empty page: that is the real not-yet-created shape, and the goal writers only ever store an array.",
+        "operationId": "list_goals",
+        "responses": {
+          "200": {
+            "description": "List goals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "goals"
+        ],
+        "summary": "Create a goal",
+        "operationId": "create_goal",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Create a goal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/goals/templates": {
       "get": {
         "tags": [
@@ -7401,6 +8388,330 @@
         "responses": {
           "200": {
             "description": "Goal templates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/goals/{id}": {
+      "get": {
+        "tags": [
+          "goals"
+        ],
+        "summary": "Get a goal by ID",
+        "operationId": "get_goal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get a goal by ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "goals"
+        ],
+        "summary": "Update a goal by ID",
+        "operationId": "update_goal_by_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Update a goal by ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "goals"
+        ],
+        "summary": "Delete a goal",
+        "operationId": "delete_goal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete a goal"
+          }
+        }
+      }
+    },
+    "/api/goals/{id}/children": {
+      "get": {
+        "tags": [
+          "goals"
+        ],
+        "summary": "List child goals",
+        "description": "Mirrors [`list_goals`] on the failure path (#6653): a substrate read failure is a scrubbed 500.\nThe previous shape was a 200 carrying both an empty `children` array *and* a raw `format!(\"{e}\")` — the worst of both, since a client checking the status code saw success while the body leaked the SQLite path and error chain to any caller.\n`internal_scrub` logs the full error at `error!` and returns the generic message, matching [`get_goal`] directly above.",
+        "operationId": "get_goal_children",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List child goals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/goals/{id}/pause": {
+      "post": {
+        "tags": [
+          "goals"
+        ],
+        "summary": "Pause a running goal",
+        "description": "The loop finishes the turn it is on, then checkpoints its iteration count\nand progress and exits in the `paused` phase. Because the in-flight agent\nturn is allowed to complete rather than being aborted, a `200` here means\n\"pause requested and will be honoured\", not \"already stopped\" — poll\n`GET /api/goals/{id}/run` for the phase to reach `paused`.\n\nMirrors [`stop_goal_run`]'s response shape: `paused` reports whether a live\nrun was there to signal.",
+        "operationId": "pause_goal_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pause a running goal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/goals/{id}/resume": {
+      "post": {
+        "tags": [
+          "goals"
+        ],
+        "summary": "Resume a paused goal",
+        "description": "Differs from [`start_goal_run`] only in refusing when there is nothing to\nresume: without that guard \"resume\" on a goal with no checkpoint would\nsilently restart it from iteration 0.\n\nOptional body: `{ \"max_iterations\": <u32> }`, which **re-budgets** the resumed run — an operator extending a run that is about to hit its cap has no other way to say so.\nOmitting it restores the cap the paused run was already under rather than substituting the default, which is what this route did before: with the iteration count restored from the same checkpoint, a smaller default ends the resumed run at the top of its first loop, and that exit clears the checkpoint, so the progress the resume was asked to continue is gone.\nIt is a total ceiling compared against the restored iteration count, not additional headroom on top of it — a value at or below that count is rejected with a 400 rather than silently destroying the checkpoint the same way.",
+        "operationId": "resume_goal_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/JsonObject"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Resume a paused goal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/goals/{id}/run": {
+      "get": {
+        "tags": [
+          "goals"
+        ],
+        "summary": "Get the current run of a goal",
+        "operationId": "get_goal_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get the current run of a goal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/goals/{id}/start": {
+      "post": {
+        "tags": [
+          "goals"
+        ],
+        "summary": "Start a goal run",
+        "description": "Optional body: `{ \"max_iterations\": <u32>, \"verify_max_retries\": <u32> }` — each `>= 1`, validated like `max_iterations` (400 otherwise).\n\nWhether the run is verified at all is a property of the goal\n(`loop_engineering`, `verify_agent_id`, `evaluator_model`), not of the\nrequest, so every caller — dashboard, CLI, script — gets the verification\nthe operator configured once. Only the per-run retry budget is a body\nfield.\n\nA goal that was paused resumes from its checkpoint rather than restarting;\nsee [`resume_goal_run`] for the variant that requires one to exist. The\nloop cadence is read from the goal document's own `tick_interval_secs`\n(set via `POST /api/goals` / `PUT /api/goals/{id}`), not from this body.",
+        "operationId": "start_goal_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/JsonObject"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Start a goal run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/goals/{id}/stop": {
+      "post": {
+        "tags": [
+          "goals"
+        ],
+        "summary": "Stop a goal run",
+        "description": "Terminal: the run's resume checkpoint is discarded, so starting the goal\nagain begins from iteration 0. Use `POST /api/goals/{id}/pause` to suspend\na run that should later continue where it left off.",
+        "operationId": "stop_goal_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stop a goal run",
             "content": {
               "application/json": {
                 "schema": {
@@ -7800,6 +9111,52 @@
         }
       }
     },
+    "/api/hands/instances/{id}/message": {
+      "post": {
+        "tags": [
+          "hands"
+        ],
+        "summary": "Send a message to a hand instance",
+        "description": "This is the primary user-facing chat endpoint.  Internally it proxies to\nthe underlying agent, but users never need to know the agent ID.",
+        "operationId": "hand_send_message",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Send a message to a hand instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient permissions"
+          }
+        }
+      }
+    },
     "/api/hands/instances/{id}/pause": {
       "post": {
         "tags": [
@@ -7864,6 +9221,38 @@
         }
       }
     },
+    "/api/hands/instances/{id}/session": {
+      "get": {
+        "tags": [
+          "hands"
+        ],
+        "summary": "Read the session of a hand instance",
+        "operationId": "hand_get_session",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read the session of a hand instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/hands/instances/{id}/stats": {
       "get": {
         "tags": [
@@ -7885,6 +9274,39 @@
         "responses": {
           "200": {
             "description": "Get dashboard stats for a hand instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/hands/instances/{id}/status": {
+      "get": {
+        "tags": [
+          "hands"
+        ],
+        "summary": "Read the status of a hand instance",
+        "description": "Returns everything the dashboard needs in one call: hand metadata,\nactivation state, agent runtime info, and model details.",
+        "operationId": "hand_instance_status",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read the status of a hand instance",
             "content": {
               "application/json": {
                 "schema": {
@@ -8820,6 +10242,26 @@
         "summary": "GET /api/logs/stream — SSE endpoint for real-time audit log streaming.",
         "description": "Streams new audit entries as Server-Sent Events. Accepts optional query\nparameters for filtering:\n  - `level`  — filter by classified level (info, warn, error, debug), classified from the entry's `outcome` (leading `error` / `fail` / `denied` or a status code ending `_failed` / `_error` / `_denied` such as `db_remove_failed`, `warn`, `debug`), falling back to the action so `PermissionDenied` and `BudgetExceeded` are errors; each event carries the classification as `level`\n  - `filter` — text substring filter across action/detail/agent_id\n\nA heartbeat ping is sent every 15 seconds to keep the connection alive.\nThe endpoint polls the audit log every second. The first poll sends up\nto the most recent 200 entries as a bounded backfill (prevents a flood\nwhen subscribing against a long-running daemon); every subsequent poll\nuses a cursor (`since_seq`) so bursts faster than the previous\n`recent(200)` sliding window are no longer silently truncated.\n\nAdmin-only, exactly like `/api/audit/*`: every event is a raw audit ledger row (attribution, detail string, outcome), so the stream goes through the same `require_admin` gate.\nCallers below Admin, anonymous callers and the trusted loopback / no-auth identity get 403 and a `PermissionDenied` audit entry.",
         "operationId": "logs_stream",
+        "parameters": [
+          {
+            "name": "level",
+            "in": "query",
+            "description": "Filter by log level",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "description": "Text filter",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "SSE log stream"
@@ -10451,6 +11893,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "peer_id",
+            "in": "query",
+            "description": "Restrict results to one peer of this agent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -11070,6 +12521,35 @@
           "models"
         ],
         "operationId": "list_all_models",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "query",
+            "description": "Filter by provider",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tier",
+            "in": "query",
+            "description": "Filter by model tier",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "available",
+            "in": "query",
+            "description": "Only show available models",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "List available models",
@@ -11622,9 +13102,61 @@
         ],
         "summary": "GET /api/plugins — List all installed context engine plugins.",
         "operationId": "list_plugins",
+        "parameters": [
+          {
+            "name": "enabled",
+            "in": "query",
+            "description": "Filter by enabled state",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "has_errors",
+            "in": "query",
+            "description": "Filter by lint errors",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "List installed plugins",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/plugins/batch": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Run a batch of plugin operations",
+        "description": "Request body:\n```json\n{\"operation\": \"enable\", \"plugins\": [\"plugin-a\", \"plugin-b\"]}\n{\"operation\": \"disable\", \"plugins\": [\"plugin-a\"]}\n{\"operation\": \"lint\", \"plugins\": [\"plugin-a\", \"plugin-b\"]}\n{\"operation\": \"sign\", \"plugins\": [\"plugin-a\"]}\n```",
+        "operationId": "batch_plugin_operation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Run a batch of plugin operations",
             "content": {
               "application/json": {
                 "schema": {
@@ -11696,6 +13228,69 @@
         }
       }
     },
+    "/api/plugins/install-with-deps": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Install a plugin and its dependencies",
+        "operationId": "install_plugin_with_deps_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Install a plugin and its dependencies",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/plugins/prewarm": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Prewarm plugin hook process pools",
+        "description": "Request body:\n```json\n{\"plugins\": [\"my_plugin\", \"another_plugin\"]}\n```\nOmit `plugins` (or pass an empty array) to pre-warm all installed plugins.",
+        "operationId": "prewarm_plugins",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Prewarm plugin hook process pools",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/plugins/registries": {
       "get": {
         "tags": [
@@ -11713,6 +13308,54 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/plugins/registry/search": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Search plugins in a registry",
+        "description": "Search the plugin registry on GitHub for plugins matching a keyword.\nUses an `index.json` file at the root of the registry repo when available,\nfalling back to the GitHub Contents API (`plugins/` directory listing).",
+        "operationId": "plugin_registry_search",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Search query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "registry",
+            "in": "query",
+            "description": "Registry owner and repository",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Search plugins in a registry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "503": {
+            "description": "Service unavailable"
           }
         }
       }
@@ -11844,6 +13487,49 @@
         }
       }
     },
+    "/api/plugins/{name}/benchmark": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Benchmark a plugin hook",
+        "description": "Request body:\n```json\n{\n  \"hook\": \"ingest\",\n  \"input\": {\"type\": \"ingest\", \"agent_id\": \"test\", \"message\": \"hello\", \"peer_id\": null},\n  \"runs\": 10\n}\n```",
+        "operationId": "benchmark_plugin_hook",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Benchmark a plugin hook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/plugins/{name}/disable": {
       "post": {
         "tags": [
@@ -11934,6 +13620,80 @@
           },
           "404": {
             "description": "Plugin not found"
+          }
+        }
+      }
+    },
+    "/api/plugins/{name}/export": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Download a compressed plugin archive",
+        "description": "Returns a gzip-compressed tar of the plugin directory, suitable for\nbackup or transfer to another installation.",
+        "operationId": "export_plugin",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Download a compressed plugin archive",
+            "content": {
+              "application/gzip": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/plugins/{name}/health": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Get plugin health information",
+        "description": "Returns the plugin's load status, per-hook statistics derived from the active\ncontext engine metrics, recent traces filtered to the plugin, and circuit\nbreaker configuration.  When no plugin engine is active the hook stats and\nrecent traces sections are empty.",
+        "operationId": "plugin_health",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get plugin health information",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found"
           }
         }
       }
@@ -12110,6 +13870,62 @@
         }
       }
     },
+    "/api/plugins/{name}/state": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Read plugin state",
+        "description": "Returns `{}` when the state file doesn't exist or shared state is not enabled.",
+        "operationId": "get_plugin_state",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read plugin state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Reset plugin state",
+        "operationId": "reset_plugin_state",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Reset plugin state"
+          }
+        }
+      }
+    },
     "/api/plugins/{name}/status": {
       "get": {
         "tags": [
@@ -12181,6 +13997,45 @@
           },
           "400": {
             "description": "Hook not declared or invocation failed"
+          }
+        }
+      }
+    },
+    "/api/plugins/{name}/update-check": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Check for plugin updates",
+        "description": "Compares the installed version against the registry manifest. Uses the\nconfigured default registry.",
+        "operationId": "plugin_update_check",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Check for plugin updates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "503": {
+            "description": "Service unavailable"
           }
         }
       }
@@ -12278,6 +14133,285 @@
         }
       }
     },
+    "/api/prompts/experiments/{id}": {
+      "get": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "Get a prompt experiment by ID",
+        "operationId": "get_experiment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get a prompt experiment by ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/prompts/experiments/{id}/complete": {
+      "post": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "Complete a prompt experiment",
+        "operationId": "complete_experiment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Complete a prompt experiment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/prompts/experiments/{id}/metrics": {
+      "get": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "Get prompt experiment metrics",
+        "operationId": "get_experiment_metrics",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get prompt experiment metrics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/prompts/experiments/{id}/pause": {
+      "post": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "Pause a prompt experiment",
+        "operationId": "pause_experiment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pause a prompt experiment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/prompts/experiments/{id}/start": {
+      "post": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "Start a prompt experiment",
+        "operationId": "start_experiment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Start a prompt experiment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/prompts/overview": {
+      "get": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "List prompt version and experiment summaries",
+        "description": "Walks every non-hand agent in the registry and folds its prompt-version\nstore into one summary row. Hand agents are excluded for the same\nreason `list_agents` excludes them by default — they are managed\nthrough their HAND.toml, not as standalone prompt-owning agents.\n\nThis is a read-only aggregation over existing kernel methods\n(`agent_registry().list_arcs()` + `list_prompt_versions`); it adds no\nnew storage and no new kernel trait method. A store error for any\nsingle agent degrades that agent's row to a zero-version summary\nrather than failing the whole response.",
+        "operationId": "list_prompts_overview",
+        "responses": {
+          "200": {
+            "description": "List prompt version and experiment summaries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/prompts/versions/{id}": {
+      "get": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "Get a prompt version by ID",
+        "operationId": "get_prompt_version",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get a prompt version by ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "Delete a prompt version",
+        "operationId": "delete_prompt_version",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete a prompt version"
+          }
+        }
+      }
+    },
+    "/api/prompts/versions/{id}/activate": {
+      "post": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "Activate a prompt version",
+        "operationId": "activate_prompt_version",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Activate a prompt version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/providers": {
       "get": {
         "tags": [
@@ -12345,6 +14479,27 @@
         "responses": {
           "200": {
             "description": "OAuth flow started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/providers/ollama/detect": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Check for a local Ollama server",
+        "operationId": "detect_ollama",
+        "responses": {
+          "200": {
+            "description": "Check for a local Ollama server",
             "content": {
               "application/json": {
                 "schema": {
@@ -12751,6 +14906,152 @@
           },
           "503": {
             "description": "A required dependency is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/registry/content/{content_type}": {
+      "put": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Replace registry content",
+        "description": "Same as POST but always allows overwriting existing files.",
+        "operationId": "update_registry_content",
+        "parameters": [
+          {
+            "name": "content_type",
+            "in": "path",
+            "description": "Content type",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Replace registry content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Create registry content with optional overwrite",
+        "description": "Accepts JSON form values, converts to TOML, and writes to the appropriate\ndirectory under `~/.librefang/`.\n\nQuery parameters:\n- `allow_overwrite=true` — allow overwriting an existing file (default: false).\n\nFor provider files, the in-memory model catalog is refreshed after the write\nso new models / provider changes are available immediately without a restart.",
+        "operationId": "create_registry_content",
+        "parameters": [
+          {
+            "name": "content_type",
+            "in": "path",
+            "description": "Content type",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "allow_overwrite",
+            "in": "query",
+            "description": "Allow replacement of existing content",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create registry content with optional overwrite",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/registry/schema": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "List registry content schemas",
+        "operationId": "registry_schema",
+        "responses": {
+          "200": {
+            "description": "List registry content schemas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/registry/schema/{content_type}": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Get a schema by registry content type",
+        "operationId": "registry_schema_by_type",
+        "parameters": [
+          {
+            "name": "content_type",
+            "in": "path",
+            "description": "Content type",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get a schema by registry content type",
             "content": {
               "application/json": {
                 "schema": {
@@ -13355,6 +15656,168 @@
         }
       }
     },
+    "/api/skillhub/browse": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Browse Skillhub skills",
+        "operationId": "skillhub_browse",
+        "parameters": [
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Sort order",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum results to return",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Browse Skillhub skills",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/skillhub/install": {
+      "post": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Install a Skillhub skill",
+        "operationId": "skillhub_install",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClawHubInstallRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Install a Skillhub skill",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "409": {
+            "description": "Resource conflict"
+          }
+        }
+      }
+    },
+    "/api/skillhub/search": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Search the Skillhub catalog",
+        "operationId": "skillhub_search",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Search query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum results to return",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Search the Skillhub catalog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/skillhub/skill/{slug}": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Get Skillhub skill details",
+        "operationId": "skillhub_skill_detail",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get Skillhub skill details",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        }
+      }
+    },
     "/api/skills": {
       "get": {
         "tags": [
@@ -13363,6 +15826,37 @@
         "summary": "GET /api/skills — List installed skills.",
         "description": "`categories` always reflects all skills regardless of the `?category=` filter.\n\nEach item carries both directions of a skill's tool relationship, named so they cannot be confused (#8445): `tools_count` counts the tools the skill *provides*, while `required_tools` / `required_tools_count` / `required_capabilities` echo the manifest's `[requirements]` table, i.e. what the agent must be granted for the skill to run.\nThe `required_*` lists are always present; a skill that declares nothing reports empty lists, which is a different fact from \"unknown\".",
         "operationId": "list_skills",
+        "parameters": [
+          {
+            "name": "category",
+            "in": "query",
+            "description": "Filter by skill category",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Items to skip",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum page size",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "List installed skills",
@@ -14263,6 +16757,66 @@
       }
     },
     "/api/tasks": {
+      "get": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "List tasks filtered by status or assignee",
+        "description": "This is the primary RESTful list endpoint. The legacy /api/tasks/list endpoint\nremains for backwards compatibility.\n\nEvery filter and the window go into the SQL statement. They used to be applied to the fully materialised list — `?assigned_to=` by `retain`, `?limit=` by `truncate` — so asking for ten tasks assigned to one agent still built one `serde_json::Value` for every row in the table first, and `task_queue` only ever loses terminal rows (#8219).\n`total` keeps its meaning: rows matching the filters before the window, not the page length.",
+        "operationId": "task_queue_list_root",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Task status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "assigned_to",
+            "in": "query",
+            "description": "Assigned agent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum results to return",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Number of results to skip",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List tasks filtered by status or assignee",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "tasks"
@@ -14293,6 +16847,212 @@
           },
           "400": {
             "description": "Invalid title, description, priority, timeout_secs, or unknown assignee",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/list": {
+      "get": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "List tasks filtered by status",
+        "description": "`total` is the number of rows matching the filter, not the length of the page, so a client that passes `?limit=` can tell how many more there are.",
+        "operationId": "task_queue_list",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Task status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum results to return",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Number of results to skip",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List tasks filtered by status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/status": {
+      "get": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Get task queue status",
+        "operationId": "task_queue_status",
+        "responses": {
+          "200": {
+            "description": "Get task queue status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/{id}": {
+      "get": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Get a queued task",
+        "operationId": "task_queue_get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get a queued task",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Delete a queued task",
+        "operationId": "task_queue_delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete a queued task"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Update task status",
+        "description": "Body: `{\"status\": \"pending\"}` or `{\"status\": \"cancelled\"}`\n- `pending`: resets a failed task so it can be re-claimed; active tasks\n  must not be re-queued because that can cause duplicate execution\n- `cancelled`: cancels a pending/in_progress task\n\nA transition the task's current state does not allow (for example `pending` on a completed task, or `cancelled` on an already-cancelled one) answers 409 Conflict; 404 is reserved for an id that does not exist.",
+        "operationId": "task_queue_patch",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Update task status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          }
+        }
+      }
+    },
+    "/api/tasks/{id}/retry": {
+      "post": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Retry a task",
+        "description": "In-progress tasks cannot be retried to prevent duplicate execution.",
+        "operationId": "task_queue_retry",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Retry a task",
             "content": {
               "application/json": {
                 "schema": {
@@ -14835,6 +17595,156 @@
           },
           "409": {
             "description": "Name already taken by an agent type or a live agent"
+          }
+        }
+      }
+    },
+    "/api/terminal/health": {
+      "get": {
+        "tags": [
+          "terminal"
+        ],
+        "summary": "Check terminal availability",
+        "operationId": "terminal_health",
+        "responses": {
+          "200": {
+            "description": "Check terminal availability",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/terminal/windows": {
+      "get": {
+        "tags": [
+          "terminal"
+        ],
+        "summary": "List terminal windows",
+        "operationId": "list_terminal_windows",
+        "responses": {
+          "200": {
+            "description": "List terminal windows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonArray"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service unavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "terminal"
+        ],
+        "summary": "Create a terminal window",
+        "operationId": "create_terminal_window",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWindowRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create a terminal window",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "503": {
+            "description": "Service unavailable"
+          }
+        }
+      }
+    },
+    "/api/terminal/windows/{window_id}": {
+      "delete": {
+        "tags": [
+          "terminal"
+        ],
+        "summary": "Delete a terminal window",
+        "operationId": "delete_terminal_window",
+        "parameters": [
+          {
+            "name": "window_id",
+            "in": "path",
+            "description": "Window ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Delete a terminal window"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "503": {
+            "description": "Service unavailable"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "terminal"
+        ],
+        "summary": "Rename a terminal window",
+        "operationId": "rename_terminal_window",
+        "parameters": [
+          {
+            "name": "window_id",
+            "in": "path",
+            "description": "Window ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameWindowRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Rename a terminal window"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "503": {
+            "description": "Service unavailable"
           }
         }
       }
@@ -16434,6 +19344,300 @@
         }
       }
     },
+    "/api/webhooks": {
+      "get": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "List webhook subscriptions with secrets redacted",
+        "operationId": "list_webhooks",
+        "responses": {
+          "200": {
+            "description": "List webhook subscriptions with secrets redacted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Create a webhook subscription",
+        "description": "Honours `Idempotency-Key` (#3637): when set, a duplicate request\nwith the same key + same body replays the cached response instead\nof creating a second subscription. A different body under the same\nkey is rejected with 409 Conflict.",
+        "operationId": "create_webhook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Create a webhook subscription",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/webhooks/events": {
+      "get": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "List event webhook subscriptions",
+        "operationId": "list_event_webhooks",
+        "responses": {
+          "200": {
+            "description": "List event webhook subscriptions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonArray"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Create an event webhook subscription",
+        "operationId": "create_event_webhook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Create an event webhook subscription",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/webhooks/events/{id}": {
+      "put": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Update an event webhook subscription",
+        "operationId": "update_event_webhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Update an event webhook subscription",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Delete an event webhook subscription",
+        "operationId": "delete_event_webhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete an event webhook subscription"
+          }
+        }
+      }
+    },
+    "/api/webhooks/{id}": {
+      "get": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Get a webhook subscription",
+        "operationId": "get_webhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get a webhook subscription",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Update a webhook subscription",
+        "operationId": "update_webhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JsonObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Update a webhook subscription",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Delete a webhook subscription",
+        "operationId": "delete_webhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Delete a webhook subscription"
+          }
+        }
+      }
+    },
+    "/api/webhooks/{id}/test": {
+      "post": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Send a test event to a webhook",
+        "description": "Includes HMAC-SHA256 signature in `X-Webhook-Signature` header when\nthe webhook has a secret configured.",
+        "operationId": "test_webhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Send a test event to a webhook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workflow-templates": {
       "get": {
         "tags": [
@@ -16623,6 +19827,28 @@
         }
       }
     },
+    "/api/workflows/operator/pending": {
+      "get": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "List workflow runs waiting for an operator",
+        "description": "Returns `200` with a (possibly empty) array of rows in the same shape\nas the single-run GET endpoint.",
+        "operationId": "list_pending_operator_workflow_runs",
+        "responses": {
+          "200": {
+            "description": "List workflow runs waiting for an operator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workflows/runs/{run_id}": {
       "get": {
         "tags": [
@@ -16701,6 +19927,40 @@
       }
     },
     "/api/workflows/runs/{run_id}/operator": {
+      "get": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Inspect an operator pause in a workflow run",
+        "description": "- 200 — `{run_id, workflow_id, workflow_name, step_name,\n  operator_step_index, artifact, actions, started_at, paused_at}`\n- 400 — malformed run ID.\n- 404 — run not found.\n- 409 — run is not paused or not at an operator step (so the\n  dashboard can render a \"not awaiting operator review\" hint instead\n  of an empty button bar).",
+        "operationId": "inspect_workflow_operator_pause",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "description": "Run ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Inspect an operator pause in a workflow run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Resource conflict"
+          }
+        }
+      },
       "post": {
         "tags": [
           "workflows"
@@ -17060,6 +20320,26 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "description": "Wait for a result instead of returning a run ID immediately",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "timeout_ms",
+            "in": "query",
+            "description": "Maximum synchronous wait in milliseconds",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -17817,6 +21097,18 @@
         },
         "additionalProperties": false
       },
+      "CreateWindowRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "EphemeralRunRollupView": {
         "type": "object",
         "description": "Aggregate across the runs retained for one parent.",
@@ -18139,6 +21431,17 @@
       "JsonObject": {
         "type": "object",
         "description": "Arbitrary JSON object"
+      },
+      "LaneBody": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "MessageRequest": {
         "type": "object",
@@ -18665,6 +21968,18 @@
           }
         }
       },
+      "RenameWindowRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "RotateKeyResponse": {
         "type": "object",
         "description": "Response payload for `POST /api/users/{name}/rotate-key`.\n\n`new_api_key` is the **plaintext** rotated key — this is the only time\nthe server will surface it. Operators must copy and store it now;\nnothing else (audit log included) records the plaintext.\n\n`sessions_invalidated` reports how many in-memory per-user API key\nrecords were swapped — typically `1`. See the doc-comment on\n[`rotate_user_key`] for why dashboard sessions are NOT included in\nthis count.",
@@ -19174,6 +22489,46 @@
           }
         }
       },
+      "TotpConfirmBody": {
+        "type": "object",
+        "description": "POST /api/approvals/totp/confirm — Confirm TOTP enrollment by verifying a code.",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TotpRevokeBody": {
+        "type": "object",
+        "description": "POST /api/approvals/totp/revoke — Revoke TOTP enrollment.\n\nRequires a valid TOTP or recovery code to authorize revocation.",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TotpSetupBody": {
+        "type": "object",
+        "description": "POST /api/approvals/totp/setup — Generate a new TOTP secret and return a provisioning URI.\n\nThe secret is stored in the vault but not yet active. The user must call\n`/api/approvals/totp/confirm` with a valid code to activate TOTP.\n\nIf TOTP is already confirmed, the request body must include a valid\n`current_code` (TOTP or recovery code) to authorize the reset.",
+        "properties": {
+          "current_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required when resetting an already-confirmed TOTP enrollment."
+          }
+        },
+        "additionalProperties": false
+      },
       "UpdateIdentityRequest": {
         "type": "object",
         "description": "Request body for updating an agent's identity.\n\nThe fields have two owners (#8447).\nAppearance (`emoji`, `avatar_url`, `color`) is stored in the agent registry and drawn by the dashboard.\nPersonality (`archetype`, `vibe`, `greeting_style`) is written into the front matter of `{workspace}/.identity/IDENTITY.md`, the file the system prompt injects, and is read back from that file (`GET /api/agents/{id}/files/IDENTITY.md`).\n\nEvery field is optional and carries PATCH semantics: an omitted or `null` field preserves the current value, and an empty string stores an empty string (`GET /api/agents/{id}` then reports `\"\"`, not `null`; a personality key is written as a bare `key:`).\nSee `merge_agent_identity` in the parent module for why `null` cannot mean \"clear\".",
@@ -19434,6 +22789,14 @@
     }
   },
   "tags": [
+    {
+      "name": "prompts",
+      "description": "Prompt versions and experiments"
+    },
+    {
+      "name": "terminal",
+      "description": "Terminal health and window management"
+    },
     {
       "name": "system",
       "description": "Health checks, status, version, config, and system management"

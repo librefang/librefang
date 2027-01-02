@@ -536,7 +536,15 @@ fn csv_escape(s: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// GET /api/audit/recent — Get recent audit log entries.
-#[utoipa::path(get, path = "/api/audit/recent", tag = "system", responses((status = 200, description = "Recent audit entries", body = Vec<serde_json::Value>)))]
+#[utoipa::path(
+    get,
+    path = "/api/audit/recent",
+    tag = "system",
+    params(
+        ("n" = Option<usize>, Query, description = "Number of recent entries (maximum 1000)"),
+    ),
+    responses((status = 200, description = "Recent audit entries", body = Vec<serde_json::Value>))
+)]
 pub async fn audit_recent(
     State(state): State<Arc<AppState>>,
     api_user: Option<axum::Extension<AuthenticatedApiUser>>,

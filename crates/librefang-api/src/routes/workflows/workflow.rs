@@ -650,7 +650,18 @@ async fn workflow_wait_response(
 ///
 /// "The executor returned" is not the same as "the workflow finished": a run that reaches a `mode = "approval"` / `mode = "operator"` step suspends there, and a suspended run answers `202 {"status":"paused"}` with the pause reason rather than `200 {"status":"completed"}`.
 /// Its `output` is the artifact put in front of the reviewer, not the workflow's result.
-#[utoipa::path(post, path = "/api/workflows/{id}/run", tag = "workflows", params(("id" = String, Path, description = "Workflow ID")), request_body(content = crate::types::JsonObject, description = "Workflow input variables (free-form key/value object)"), responses((status = 200, description = "Workflow run completed (wait=true)"), (status = 202, description = "Workflow run started asynchronously")))]
+#[utoipa::path(
+    post,
+    path = "/api/workflows/{id}/run",
+    tag = "workflows",
+    params(
+        ("id" = String, Path, description = "Workflow ID"),
+        ("wait" = Option<bool>, Query, description = "Wait for a result instead of returning a run ID immediately"),
+        ("timeout_ms" = Option<u64>, Query, description = "Maximum synchronous wait in milliseconds"),
+    ),
+    request_body(content = crate::types::JsonObject, description = "Workflow input variables (free-form key/value object)"),
+    responses((status = 200, description = "Workflow run completed (wait=true)"), (status = 202, description = "Workflow run started asynchronously"))
+)]
 pub async fn run_workflow(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -1456,6 +1467,19 @@ pub async fn operator_action_workflow_run(
 /// - 409 — run is not paused or not at an operator step (so the
 ///   dashboard can render a "not awaiting operator review" hint instead
 ///   of an empty button bar).
+#[utoipa::path(
+    get,
+    path = "/api/workflows/runs/{run_id}/operator",
+    tag = "workflows",
+    summary = "Inspect an operator pause in a workflow run",
+    params(
+        ("run_id" = String, Path, description = "Run ID"),
+    ),
+    responses(
+        (status = 200, description = "Inspect an operator pause in a workflow run", body = crate::types::JsonObject),
+        (status = 409, description = "Resource conflict"),
+    )
+)]
 pub async fn inspect_workflow_operator_pause(
     State(state): State<Arc<AppState>>,
     Path(run_id): Path<String>,
@@ -1504,6 +1528,15 @@ pub async fn inspect_workflow_operator_pause(
 ///
 /// Returns `200` with a (possibly empty) array of rows in the same shape
 /// as the single-run GET endpoint.
+#[utoipa::path(
+    get,
+    path = "/api/workflows/operator/pending",
+    tag = "workflows",
+    summary = "List workflow runs waiting for an operator",
+    responses(
+        (status = 200, description = "List workflow runs waiting for an operator", body = crate::types::JsonObject),
+    )
+)]
 pub async fn list_pending_operator_workflow_runs(
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {

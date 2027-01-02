@@ -97,6 +97,15 @@ pub fn router() -> Router<Arc<AppState>> {
 /// new storage and no new kernel trait method. A store error for any
 /// single agent degrades that agent's row to a zero-version summary
 /// rather than failing the whole response.
+#[utoipa::path(
+    get,
+    path = "/api/prompts/overview",
+    tag = "prompts",
+    summary = "List prompt version and experiment summaries",
+    responses(
+        (status = 200, description = "List prompt version and experiment summaries", body = crate::types::JsonObject),
+    )
+)]
 async fn list_prompts_overview(
     State(state): State<Arc<AppState>>,
     api_user: Option<axum::Extension<crate::middleware::AuthenticatedApiUser>>,
@@ -140,6 +149,18 @@ async fn list_prompts_overview(
     .into_response()
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/agents/{agent_id}/prompts/versions",
+    tag = "prompts",
+    summary = "List prompt versions for an agent",
+    params(
+        ("agent_id" = String, Path, description = "Agent ID"),
+    ),
+    responses(
+        (status = 200, description = "List prompt versions for an agent", body = crate::types::JsonObject),
+    )
+)]
 async fn list_prompt_versions(
     State(state): State<Arc<AppState>>,
     Path(agent_id): Path<String>,
@@ -176,6 +197,19 @@ async fn list_prompt_versions(
     crate::extensions::with_agent_id(agent_id, body)
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/agents/{agent_id}/prompts/versions",
+    tag = "prompts",
+    summary = "Save a prompt version for an agent",
+    params(
+        ("agent_id" = String, Path, description = "Agent ID"),
+    ),
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 201, description = "Save a prompt version for an agent", body = crate::types::JsonObject),
+    )
+)]
 async fn create_prompt_version(
     State(state): State<Arc<AppState>>,
     Path(agent_id): Path<String>,
@@ -224,6 +258,18 @@ async fn create_prompt_version(
     crate::extensions::with_agent_id(agent_id, body)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/prompts/versions/{id}",
+    tag = "prompts",
+    summary = "Get a prompt version by ID",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Get a prompt version by ID", body = crate::types::JsonObject),
+    )
+)]
 async fn get_prompt_version(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -248,6 +294,18 @@ async fn get_prompt_version(
     }
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/prompts/versions/{id}",
+    tag = "prompts",
+    summary = "Delete a prompt version",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 204, description = "Delete a prompt version"),
+    )
+)]
 async fn delete_prompt_version(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -261,6 +319,19 @@ async fn delete_prompt_version(
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/prompts/versions/{id}/activate",
+    tag = "prompts",
+    summary = "Activate a prompt version",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 200, description = "Activate a prompt version", body = crate::types::JsonObject),
+    )
+)]
 async fn activate_prompt_version(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -314,6 +385,18 @@ async fn activate_prompt_version(
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/agents/{agent_id}/prompts/experiments",
+    tag = "prompts",
+    summary = "List prompt experiments for an agent",
+    params(
+        ("agent_id" = String, Path, description = "Agent ID"),
+    ),
+    responses(
+        (status = 200, description = "List prompt experiments for an agent", body = crate::types::JsonObject),
+    )
+)]
 async fn list_experiments(
     State(state): State<Arc<AppState>>,
     Path(agent_id): Path<String>,
@@ -350,6 +433,19 @@ async fn list_experiments(
     crate::extensions::with_agent_id(agent_id, body)
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/agents/{agent_id}/prompts/experiments",
+    tag = "prompts",
+    summary = "Create a prompt experiment for an agent",
+    params(
+        ("agent_id" = String, Path, description = "Agent ID"),
+    ),
+    request_body = crate::types::JsonObject,
+    responses(
+        (status = 201, description = "Create a prompt experiment for an agent", body = crate::types::JsonObject),
+    )
+)]
 async fn create_experiment(
     State(state): State<Arc<AppState>>,
     Path(agent_id): Path<String>,
@@ -414,6 +510,18 @@ async fn create_experiment(
     crate::extensions::with_agent_id(agent_id, body)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/prompts/experiments/{id}",
+    tag = "prompts",
+    summary = "Get a prompt experiment by ID",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Get a prompt experiment by ID", body = crate::types::JsonObject),
+    )
+)]
 async fn get_experiment(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -463,6 +571,18 @@ async fn transition_experiment(
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/prompts/experiments/{id}/start",
+    tag = "prompts",
+    summary = "Start a prompt experiment",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Start a prompt experiment", body = crate::types::JsonObject),
+    )
+)]
 async fn start_experiment(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -475,6 +595,18 @@ async fn start_experiment(
     .await
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/prompts/experiments/{id}/pause",
+    tag = "prompts",
+    summary = "Pause a prompt experiment",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Pause a prompt experiment", body = crate::types::JsonObject),
+    )
+)]
 async fn pause_experiment(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -487,6 +619,18 @@ async fn pause_experiment(
     .await
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/prompts/experiments/{id}/complete",
+    tag = "prompts",
+    summary = "Complete a prompt experiment",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Complete a prompt experiment", body = crate::types::JsonObject),
+    )
+)]
 async fn complete_experiment(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -499,6 +643,18 @@ async fn complete_experiment(
     .await
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/prompts/experiments/{id}/metrics",
+    tag = "prompts",
+    summary = "Get prompt experiment metrics",
+    params(
+        ("id" = String, Path, description = "ID"),
+    ),
+    responses(
+        (status = 200, description = "Get prompt experiment metrics", body = crate::types::JsonObject),
+    )
+)]
 async fn get_experiment_metrics(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,

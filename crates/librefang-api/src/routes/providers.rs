@@ -300,6 +300,11 @@ fn synthesized_cli_model_row(
     path = "/api/models",
     tag = "models",
     operation_id = "list_all_models",
+    params(
+        ("provider" = Option<String>, Query, description = "Filter by provider"),
+        ("tier" = Option<String>, Query, description = "Filter by model tier"),
+        ("available" = Option<bool>, Query, description = "Only show available models"),
+    ),
     responses(
         (status = 200, description = "List available models", body = Vec<serde_json::Value>)
     )
@@ -3622,6 +3627,15 @@ pub async fn catalog_status(State(state): State<Arc<AppState>>) -> impl IntoResp
 }
 
 /// GET /api/providers/ollama/detect — Probe localhost for Ollama availability
+#[utoipa::path(
+    get,
+    path = "/api/providers/ollama/detect",
+    tag = "models",
+    summary = "Check for a local Ollama server",
+    responses(
+        (status = 200, description = "Check for a local Ollama server", body = crate::types::JsonObject),
+    )
+)]
 pub async fn detect_ollama() -> impl IntoResponse {
     let client = match librefang_kernel::http_client::client_builder()
         .timeout(std::time::Duration::from_secs(3))

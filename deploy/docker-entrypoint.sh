@@ -165,6 +165,21 @@ fi
 # A relocated config is frequently read-only (a Kubernetes ConfigMap volume always is), the deployment owns it by definition, and LIBREFANG_LISTEN overrides `api_listen` after load anyway (see `boot_with_config_at` in librefang-kernel), so skipping is the correct behaviour rather than merely the safe one.
 # Test writability rather than the mode: this is about whether the rewrite can succeed, and a mutable deployment that mounts its config read-only wants the same answer.
 if [ -w "$CONFIG" ]; then
+  # Resolve the target before changing the file. Fallback providers and TTS
+  # also have model keys, and modifying them persists across container restarts.
+  if [ -n "$LIBREFANG_MODEL" ]; then
+    model_line=$(awk '
+      /^[[:space:]]*\[/ { in_default = /^[[:space:]]*\[[[:space:]]*default_model[[:space:]]*\][[:space:]]*(#.*)?$/ }
+      in_default && /^[[:space:]]*model[[:space:]]*=/ { print NR }
+    ' "$CONFIG")
+    case "$model_line" in
+      ''|*[!0-9]*)
+        echo "ERROR: cannot apply LIBREFANG_MODEL because config.toml has no model key uniquely defined in [default_model]" >&2
+        exit 1
+        ;;
+    esac
+  fi
+
   # Railway/Render/Fly inject PORT — reapply on every boot since a rescheduled machine may land on a different port.
   # In Docker, 127.0.0.1 is the container's own loopback and is unreachable from the host.
   # Force wildcard bind unless the user has already customised it.
@@ -183,11 +198,7 @@ if [ -w "$CONFIG" ]; then
   fi
 
   if [ -n "$LIBREFANG_MODEL" ]; then
-    if ! grep -q '^model = ' "$CONFIG" 2>/dev/null; then
-      echo "ERROR: cannot apply LIBREFANG_MODEL because config.toml has no model key" >&2
-      exit 1
-    fi
-    sed -i "s|^model = .*|model = \"${LIBREFANG_MODEL}\"|" "$CONFIG"
+    sed -i "${model_line}s|^\([^=]*=[[:blank:]]*\).*|\1\"${LIBREFANG_MODEL}\"|" "$CONFIG"
     own_as_app "$CONFIG"
   fi
 elif [ -n "$PORT" ] || [ -n "$LIBREFANG_MODEL" ]; then

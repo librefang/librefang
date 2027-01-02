@@ -26,11 +26,11 @@ LibreFang 核心配置节：顶层字段、默认模型、内存、网络、网�
 | `stable_prefix_mode` | bool | `false` | 启用后，避免每轮对话都会变化的系统提示内容（如回忆记忆、标准上下文），从而提高提供商端的提示词缓存命中率。 |
 | `max_cron_jobs` | usize | `500` | 所有 Agent 的全局最大定时任务数。 |
 | `workspaces_dir` | path 或 null | `null` | Agent 工作区的根目录。默认为 `~/.librefang/workspaces`。包含 Agent 工作目录和 `hands/` 子目录（用于用户自定义 hands）。 |
-| `include` | list of strings | `[]` | 配置文件包含列表（相对路径）。详见[配置文件包含机制](#配置文件包含机制)。 |
+| `include` | list of strings | `[]` | 配置文件包含列表（相对路径）。详见[配置文件包含机制](/zh/configuration#配置文件包含机制)。 |
 | `provider_urls` | map of string->string | `{}` | 提供商基础 URL 覆盖。将提供商 ID 映射到自定义基础 URL（例如 `ollama = "http://192.168.1.100:11434/v1"`）。适用于自托管或代理端点。 |
 | `provider_api_keys` | map of string->string | `{}` | 提供商 API Key 环境变量覆盖。将提供商 ID 映射到存放密钥的环境变量名称（例如 `nvidia = "NVIDIA_API_KEY"`）。未设置时，默认使用 `{PROVIDER_UPPER}_API_KEY` 的命名约定。 |
 | `provider_regions` | map of string->string | `{}` | 提供商区域选择。将提供商 ID 映射到提供商注册 TOML 中定义的区域名称（例如 `qwen = "intl"`）。覆盖提供商的基础 URL，并可选择性覆盖其 API Key 环境变量。在 `provider_urls` 之前生效（优先级较低）。 |
-| `max_history_messages` | usize 或 null | `null` | 每 agent 消息历史裁剪上限的运维侧覆盖。`null` = 使用编译时默认值（`40`）。详见下方 [`max_history_messages`](#max_history_messages)。 |
+| `max_history_messages` | usize 或 null | `null` | 每 agent 消息历史裁剪上限的运维侧覆盖。`null` = 使用编译时默认值（`40`）。详见下方 [`max_history_messages`](#max-history-messages)。 |
 
 **`mode` 值说明：**
 
@@ -891,7 +891,7 @@ api_version = "2024-02-01"
 | `api_version` | string \| null | env `AZURE_OPENAI_API_VERSION` 或 `"2024-02-01"` | Azure REST API 版本。 |
 | `deployment` | string \| null | env `AZURE_OPENAI_DEPLOYMENT`,然后 `default_model.model` | Azure 部署名。不设就用 `default_model.model` 的值。 |
 
-鉴权用 `AZURE_OPENAI_API_KEY`(头是 `api-key`,不是 `Authorization: Bearer`)。完整设置见 [Azure OpenAI provider 条目](/zh/configuration/providers/platforms#azure-openai)。
+鉴权用 `AZURE_OPENAI_API_KEY`(头是 `api-key`,不是 `Authorization: Bearer`)。完整设置见 [Azure OpenAI provider 条目](/zh/configuration/providers/platforms#azure-open-ai)。
 
 ---
 
