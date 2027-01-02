@@ -194,7 +194,7 @@ CLI 侧的同一字段是 `librefang message <agent> <text> --session-id <UUID>`
 
 ### POST /api/agents/&lbrace;id&rbrace;/message/stream
 
-发送消息并以 Server-Sent Events 流的方式接收响应（参见 [SSE 流式传输](#sse-流式传输)）。
+发送消息并以 Server-Sent Events 流的方式接收响应（参见 [SSE 流式传输](/zh/integrations/api/realtime#sse)）。
 
 ### GET /api/agents/&lbrace;id&rbrace;/attach
 
@@ -407,7 +407,7 @@ curl -N 'http://127.0.0.1:4545/api/agents/$AGENT/attach' \
 
 ### GET /api/agents/&lbrace;id&rbrace;/ws
 
-用于实时双向聊天的 WebSocket 连接（参见 [WebSocket 协议](#websocket-协议)）。
+用于实时双向聊天的 WebSocket 连接（参见 [WebSocket 协议](/zh/integrations/api/realtime#web-socket)）。
 
 ### GET /api/agents/&lbrace;id&rbrace;/memory/export
 

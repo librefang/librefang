@@ -380,16 +380,7 @@ export function Code({
 	children,
 	...props
 }: React.ComponentPropsWithoutRef<"code">) {
-	const isGrouped = useContext(CodeGroupContext);
-
-	if (isGrouped) {
-		if (typeof children === "string") {
-			return <code {...props} dangerouslySetInnerHTML={{ __html: children }} />;
-		}
-
-		return <code {...props}>{children}</code>;
-	}
-
+	// Shiki has already turned highlighted code into nodes at build time.
 	return <code {...props}>{children}</code>;
 }
 

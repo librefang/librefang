@@ -78,7 +78,7 @@ Lazy loading 在 manifest 用 `lazy_tools = true` 按 agent 开启。关掉则�
 
 语义工具需要同时满足两个条件:`capabilities.tools` 允许它们(`memory_*` 这样的 glob 即可),**并且**记忆 scope 覆盖 agent 自己的记忆 —— `search` / `stats` 看 `capabilities.memory_read`,`add` / `forget` 看 `capabilities.memory_write`。未声明 scope 时保持开放;若声明的 scope 只覆盖键值存储(`memory_read = ["kv:*"]`),语义工具会被收回,键值工具不受影响。`[proactive_memory] enabled = false` 时它们也会被完全收回,因为此时存储根本没有构建。
 
-条目 schema、scope、衰减公式、整合触发器见[内存系统](/zh/agent/memory#主动记忆proactive-memory)。
+条目 schema、scope、衰减公式、整合触发器见[内存系统](/zh/agent/memory#proactive-memory)。
 
 ---
 

@@ -24,7 +24,7 @@
   - [\[a2a\]](#a2a)
   - [\[\[fallback\_providers\]\]](#fallback_providers)
   - [\[\[users\]\]](#users)
-  - [通道行为覆盖](#通道行为覆盖)
+  - [通道行为覆盖](#通道行为覆盖旧版-已移除)
   - [\[browser\]](#browser)
   - [\[reload\]](#reload)
   - [\[exec\_policy\]](#exec_policy)
@@ -836,7 +836,7 @@ timeout_secs = 10
 |------|------|--------|------|
 | `default_agent` | string 或 null | `null` | 默认将消息路由到的 Agent 名称。 |
 | `account_id` | string 或 null | `null` | 当前 Bot 实例的唯一标识符。用于通过 `[[bindings]]` 匹配规则进行多 Bot 路由。 |
-| `overrides` | object | （默认值） | 每个通道的行为覆盖配置。详见[通道行为覆盖](#通道行为覆盖)。 |
+| `overrides` | object | （默认值） | 每个通道的行为覆盖配置。详见[通道行为覆盖](#通道行为覆盖旧版-已移除)。 |
 
 #### Telegram
 
@@ -904,7 +904,7 @@ Sidecar 保留原内置适配器的运行语义——Socket Mode WebSocket + Web
 
 #### WhatsApp（Sidecar）
 
-WhatsApp 已迁移至 Python sidecar（`librefang.sidecar.adapters.whatsapp`）。原 `[channels.whatsapp]` 块不再识别。两种模式（Meta Cloud API + Web/QR Baileys 网关）均保留。详见[频道配置指南中的 WhatsApp 部分](/zh/configuration/channels#whatsappsidecar)。
+WhatsApp 已迁移至 Python sidecar（`librefang.sidecar.adapters.whatsapp`）。原 `[channels.whatsapp]` 块不再识别。两种模式（Meta Cloud API + Web/QR Baileys 网关）均保留。详见[频道配置指南中的 WhatsApp 部分](/zh/configuration/channels#whats-app-sidecar)。
 
 #### Signal（Sidecar）
 
@@ -949,11 +949,11 @@ MATRIX_USER_ID = "@librefang:matrix.org"
 
 #### Email（IMAP + SMTP，sidecar）
 
-Email 现以 Python sidecar 适配器（`librefang.sidecar.adapters.email`）提供。原 in-process `[channels.email]` 配置块已被移除。请改为通过 `[[sidecar_channels]]` 条目声明——详见[频道配置指南中的 Email 部分](/zh/configuration/channels#email-imap--smtp-sidecar)。
+Email 现以 Python sidecar 适配器（`librefang.sidecar.adapters.email`）提供。原 in-process `[channels.email]` 配置块已被移除。请改为通过 `[[sidecar_channels]]` 条目声明——详见[频道配置指南中的 Email 部分](/zh/configuration/channels#email-imap-smtp-sidecar)。
 
 #### Microsoft Teams（Sidecar）
 
-Teams 现以 Python sidecar 适配器（`librefang.sidecar.adapters.teams`）提供。原 in-process `[channels.teams]` 配置块已被移除。请改为通过 `[[sidecar_channels]]` 条目声明——详见[频道配置指南中的 Microsoft Teams 部分](/zh/configuration/channels#microsoft-teamssidecar)。
+Teams 现以 Python sidecar 适配器（`librefang.sidecar.adapters.teams`）提供。原 in-process `[channels.teams]` 配置块已被移除。请改为通过 `[[sidecar_channels]]` 条目声明——详见[频道配置指南中的 Microsoft Teams 部分](/zh/configuration/channels#microsoft-teams-sidecar)。
 
 #### Mattermost（Sidecar）
 
@@ -1115,7 +1115,7 @@ BLUESKY_IDENTIFIER = "mybot.bsky.social"
 
 #### 飞书 / Lark（sidecar）
 
-飞书 / Lark 现以 Python sidecar 适配器（`librefang.sidecar.adapters.feishu`）提供。原 in-process `[channels.feishu]` 配置块已被移除。请改为通过 `[[sidecar_channels]]` 条目声明 —— 详见[频道集成指南中的飞书 / Lark 部分](/zh/integrations/channels/enterprise#feishu-lark)。
+飞书 / Lark 现以 Python sidecar 适配器（`librefang.sidecar.adapters.feishu`）提供。原 in-process `[channels.feishu]` 配置块已被移除。请改为通过 `[[sidecar_channels]]` 条目声明 —— 详见[频道集成指南中的飞书 / Lark 部分](/zh/integrations/channels/enterprise#lark)。
 
 #### Nextcloud Talk
 
@@ -1156,7 +1156,7 @@ channel_type = "webex"
 
 #### 钉钉（DingTalk，sidecar）
 
-钉钉现以 Python sidecar 适配器（`librefang.sidecar.adapters.dingtalk`）提供，**仅 stream 模式**。原 in-process `[channels.dingtalk]` 配置块已被移除。请改为通过 `[[sidecar_channels]]` 条目声明——详见[频道配置指南中的 DingTalk 部分](/zh/configuration/channels#dingtalk-sidecar)。
+钉钉现以 Python sidecar 适配器（`librefang.sidecar.adapters.dingtalk`）提供，**仅 stream 模式**。原 in-process `[channels.dingtalk]` 配置块已被移除。请改为通过 `[[sidecar_channels]]` 条目声明——详见[频道配置指南中的 DingTalk 部分](/zh/configuration/channels#ding-talk-sidecar)。
 
 原 in-process `webhook` 模式（HMAC-SHA256 校验 `timestamp + secret + body`）**未迁移**——依赖 webhook 模式的运维需要在钉钉后台改用 stream 订阅。
 
@@ -1183,7 +1183,7 @@ GOTIFY_SERVER_URL = "https://gotify.example.com"
 
 #### Webhook（Sidecar）
 
-Webhook 已迁移到 Python sidecar（`librefang.sidecar.adapters.webhook`）。原 `[channels.webhook]` 块不再识别。改为声明 `[[sidecar_channels]]`——详见[频道配置指南中的 Webhook 部分](/zh/configuration/channels#webhooksidecar)。
+Webhook 已迁移到 Python sidecar（`librefang.sidecar.adapters.webhook`）。原 `[channels.webhook]` 块不再识别。改为声明 `[[sidecar_channels]]`——详见[频道配置指南中的 Webhook 部分](/zh/configuration/channels#webhook-sidecar)。
 
 #### QQ Bot（Sidecar）
 
@@ -1227,7 +1227,7 @@ WECOM_BOT_ID = "aibxxxxxxx"
 
 #### 微信（WeChat，sidecar）
 
-微信（个人账号经 iLink 协议）现以 Python sidecar 适配器（`librefang.sidecar.adapters.wechat`）提供。原 in-process `[channels.wechat]` 配置块已被移除。请改为通过 `[[sidecar_channels]]` 条目声明 —— 详见[频道配置指南中的 WeChat 部分](/zh/configuration/channels#微信wechatsidecar)。
+微信（个人账号经 iLink 协议）现以 Python sidecar 适配器（`librefang.sidecar.adapters.wechat`）提供。原 in-process `[channels.wechat]` 配置块已被移除。请改为通过 `[[sidecar_channels]]` 条目声明 —— 详见[频道配置指南中的 WeChat 部分](/zh/configuration/channels#we-chat-sidecar)。
 
 ---
 
@@ -1410,7 +1410,7 @@ slack = "U0ABCDEFG"
 
 ### 通道行为覆盖（旧版 —— 已移除）
 
-`[channels.<name>.overrides]` 子表**已不再被识别**——详见[频道配置指南里的迁移对照表](/zh/configuration/channels#通道行为覆盖旧版--已移除)。下方仅作**迁移前**结构的历史参考。
+`[channels.<name>.overrides]` 子表**已不再被识别**——详见[频道配置指南里的迁移对照表](/zh/configuration/channels#通道行为覆盖旧版-已移除)。下方仅作**迁移前**结构的历史参考。
 
 ### 通道行为覆盖（历史参考）
 
