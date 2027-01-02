@@ -1601,6 +1601,7 @@ pub struct RelationQueryParams {
         ("source" = Option<String>, Query, description = "Source entity name or ID"),
         ("relation" = Option<String>, Query, description = "Relation type"),
         ("target" = Option<String>, Query, description = "Target entity name or ID"),
+        ("peer_id" = Option<String>, Query, description = "Restrict results to one peer of this agent"),
     ),
     responses((status = 200, description = "Matching relations", body = crate::types::JsonObject))
 )]
