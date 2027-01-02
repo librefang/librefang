@@ -29,7 +29,8 @@ function DocsErrorFallback({ error, resetError }: ErrorFallbackProps) {
 					Page Failed to Load
 				</h1>
 				<p className="mb-8 max-w-md text-lg text-zinc-600 dark:text-zinc-400">
-					The docs page encountered a problem. This may be an MDX parsing error or a component rendering issue.
+					The docs page encountered a problem. This may be an MDX parsing error
+					or a component rendering issue.
 				</p>
 
 				{process.env.NODE_ENV === "development" && error && (
@@ -200,7 +201,8 @@ export function MDXComponentWrapper({
 						Component Render Error {componentName && `(${componentName})`}
 					</h4>
 					<p className="mb-3 text-sm text-red-600 dark:text-red-400">
-						This component could not render properly. This may be due to incorrect props or a component code issue.
+						This component could not render properly. This may be due to
+						incorrect props or a component code issue.
 					</p>
 					{process.env.NODE_ENV === "development" && error && (
 						<details className="mb-3">

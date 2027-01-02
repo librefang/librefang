@@ -1116,46 +1116,22 @@ pub(crate) fn cmd_doctor(json: bool, repair: bool) {
     }
 
     // Python runtime check
-    match std::process::Command::new("python3")
-        .arg("--version")
-        .output()
-    {
-        Ok(output) if output.status.success() => {
-            let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !json {
-                ui::check_ok(&i18n::t_args(
-                    "doctor-check-python-version",
-                    &[("version", &version)],
-                ));
-            }
-            checks.push(serde_json::json!({"check": "python", "status": "ok", "version": version}));
+    use librefang_runtime::plugin_runtime::{check_runtime_status, PluginRuntime};
+    let python = check_runtime_status(PluginRuntime::Python);
+    if python.available {
+        let version = python.version.unwrap_or_default();
+        if !json {
+            ui::check_ok(&i18n::t_args(
+                "doctor-check-python-version",
+                &[("version", &version)],
+            ));
         }
-        _ => {
-            // Try `python` instead
-            match std::process::Command::new("python")
-                .arg("--version")
-                .output()
-            {
-                Ok(output) if output.status.success() => {
-                    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    if !json {
-                        ui::check_ok(&i18n::t_args(
-                            "doctor-check-python-version",
-                            &[("version", &version)],
-                        ));
-                    }
-                    checks.push(
-                        serde_json::json!({"check": "python", "status": "ok", "version": version}),
-                    );
-                }
-                _ => {
-                    if !json {
-                        ui::check_warn(&i18n::t("doctor-check-python-not-found-warn"));
-                    }
-                    checks.push(serde_json::json!({"check": "python", "status": "warn"}));
-                }
-            }
+        checks.push(serde_json::json!({"check": "python", "status": "ok", "version": version}));
+    } else {
+        if !json {
+            ui::check_warn(&i18n::t("doctor-check-python-not-found-warn"));
         }
+        checks.push(serde_json::json!({"check": "python", "status": "warn"}));
     }
 
     // Node.js runtime check

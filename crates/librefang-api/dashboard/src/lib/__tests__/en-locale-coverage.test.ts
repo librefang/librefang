@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import ts from "typescript";
 
 const SRC_DIR = join(__dirname, "..", "..");
@@ -188,6 +188,7 @@ function collectI18nUsage(): I18nUsage {
   const literalCandidates: LiteralCandidate[] = [];
 
   for (const file of sourceFiles(SRC_DIR)) {
+    const sourcePath = relative(SRC_DIR, file).split(sep).join("/");
     const text = readFileSync(file, "utf8");
     const source = ts.createSourceFile(
       file,
@@ -201,7 +202,7 @@ function collectI18nUsage(): I18nUsage {
       const { line } = source.getLineAndCharacterOfPosition(node.getStart());
       keys.push({
         key,
-        path: relative(SRC_DIR, file),
+        path: sourcePath,
         line: line + 1,
       });
     }
@@ -210,7 +211,7 @@ function collectI18nUsage(): I18nUsage {
       const { line } = source.getLineAndCharacterOfPosition(node.getStart());
       looseKeys.push({
         key,
-        path: relative(SRC_DIR, file),
+        path: sourcePath,
         line: line + 1,
       });
     }
@@ -219,7 +220,7 @@ function collectI18nUsage(): I18nUsage {
       const { line } = source.getLineAndCharacterOfPosition(node.getStart());
       defaultedKeys.push({
         key,
-        path: relative(SRC_DIR, file),
+        path: sourcePath,
         line: line + 1,
         defaultValue,
       });
@@ -244,7 +245,7 @@ function collectI18nUsage(): I18nUsage {
       dynamicPatterns.push({
         pattern: templatePattern(node),
         source: node.getText(source),
-        path: relative(SRC_DIR, file),
+        path: sourcePath,
         line: line + 1,
       });
     }
@@ -254,7 +255,7 @@ function collectI18nUsage(): I18nUsage {
       hardcodedTexts.push({
         text,
         kind,
-        path: relative(SRC_DIR, file),
+        path: sourcePath,
         line: line + 1,
       });
     }
@@ -264,7 +265,7 @@ function collectI18nUsage(): I18nUsage {
       literalCandidates.push({
         text,
         kind,
-        path: relative(SRC_DIR, file),
+        path: sourcePath,
         line: line + 1,
       });
     }

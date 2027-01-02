@@ -9,6 +9,7 @@ description = "Build automation for the LibreFang workspace"
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
+serde = { workspace = true }
 serde_json = "1"
 toml_edit = "0.25"
 regex = "1"

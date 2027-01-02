@@ -4,6 +4,19 @@ use super::*;
 // Skillhub marketplace endpoints
 // ---------------------------------------------------------------------------
 /// GET /api/skillhub/search — Search Skillhub skills.
+#[utoipa::path(
+    get,
+    path = "/api/skillhub/search",
+    tag = "skills",
+    summary = "Search the Skillhub catalog",
+    params(
+        ("q" = String, Query, description = "Search query"),
+        ("limit" = Option<usize>, Query, description = "Maximum results to return"),
+    ),
+    responses(
+        (status = 200, description = "Search the Skillhub catalog", body = crate::types::JsonObject),
+    )
+)]
 pub async fn skillhub_search(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
@@ -70,6 +83,19 @@ pub async fn skillhub_search(
 }
 
 /// GET /api/skillhub/browse — Browse Skillhub skills from the static index.
+#[utoipa::path(
+    get,
+    path = "/api/skillhub/browse",
+    tag = "skills",
+    summary = "Browse Skillhub skills",
+    params(
+        ("sort" = Option<String>, Query, description = "Sort order"),
+        ("limit" = Option<usize>, Query, description = "Maximum results to return"),
+    ),
+    responses(
+        (status = 200, description = "Browse Skillhub skills", body = crate::types::JsonObject),
+    )
+)]
 pub async fn skillhub_browse(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
@@ -129,6 +155,19 @@ pub async fn skillhub_browse(
 }
 
 /// GET /api/skillhub/skill/{slug} — Get detailed info about a Skillhub skill.
+#[utoipa::path(
+    get,
+    path = "/api/skillhub/skill/{slug}",
+    tag = "skills",
+    summary = "Get Skillhub skill details",
+    params(
+        ("slug" = String, Path, description = "Slug"),
+    ),
+    responses(
+        (status = 200, description = "Get Skillhub skill details", body = crate::types::JsonObject),
+        (status = 404, description = "Resource not found"),
+    )
+)]
 pub async fn skillhub_skill_detail(
     State(state): State<Arc<AppState>>,
     Path(slug): Path<String>,
@@ -204,6 +243,20 @@ pub async fn skillhub_skill_code(Path(_slug): Path<String>) -> impl IntoResponse
 }
 
 /// POST /api/skillhub/install — Install a skill from Skillhub.
+#[utoipa::path(
+    post,
+    path = "/api/skillhub/install",
+    tag = "skills",
+    summary = "Install a Skillhub skill",
+    request_body = crate::types::ClawHubInstallRequest,
+    responses(
+        (status = 200, description = "Install a Skillhub skill", body = crate::types::JsonObject),
+        (status = 400, description = "Invalid request"),
+        (status = 403, description = "Insufficient permissions"),
+        (status = 404, description = "Resource not found"),
+        (status = 409, description = "Resource conflict"),
+    )
+)]
 pub async fn skillhub_install(
     State(state): State<Arc<AppState>>,
     api_user: Option<axum::Extension<crate::middleware::AuthenticatedApiUser>>,

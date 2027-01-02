@@ -49,3 +49,20 @@ def test_path_parameters_are_percent_encoded_as_one_segment(monkeypatch):
     assert seen == [
         "http://daemon.invalid/api/memory/agents/agent%201/kv/prefs%3Fv%3D2%2F..%2Fx%23frag%25",
     ]
+
+
+def test_list_filters_reach_the_server(monkeypatch):
+    seen = _capture(monkeypatch)
+    client = generated_client.LibreFang("http://daemon.invalid")
+    client.models.list_all_models(provider="demo", tier="pro", available=False)
+    client.workflows.list_cron_jobs(agent_id="a/b")
+    client.system.audit_recent(n=0)
+    client.agents.list_agents(limit=5, include_hands=True, owner="a&b")
+    client.models.list_all_models()
+    assert seen == [
+        "http://daemon.invalid/api/models?provider=demo&tier=pro&available=false",
+        "http://daemon.invalid/api/cron/jobs?agent_id=a%2Fb",
+        "http://daemon.invalid/api/audit/recent?n=0",
+        "http://daemon.invalid/api/agents?limit=5&include_hands=true&owner=a%26b",
+        "http://daemon.invalid/api/models",
+    ]

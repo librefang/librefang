@@ -1,18 +1,17 @@
-import { slugifyWithCounter } from "@sindresorhus/slugify";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as url from "node:url";
 import glob from "fast-glob";
-import * as fs from "fs";
-import { toString } from "mdast-util-to-string";
-import * as path from "path";
+import { toString as nodeText } from "mdast-util-to-string";
 import { remark } from "remark";
 import remarkMdx from "remark-mdx";
 import { createLoader } from "simple-functional-loader";
 import { filter } from "unist-util-filter";
 import { SKIP, visit } from "unist-util-visit";
-import * as url from "url";
+import { createHeadingId } from "./heading-id.mjs";
 
 const __filename = url.fileURLToPath(import.meta.url);
 const processor = remark().use(remarkMdx).use(extractSections);
-const slugify = slugifyWithCounter();
 
 function isObjectExpression(node) {
 	return (
@@ -27,21 +26,25 @@ function isObjectExpression(node) {
 }
 
 function excludeObjectExpressions(tree) {
-	return filter(tree, function (node) {
+	return filter(tree, (node) => {
 		return !isObjectExpression(node);
 	});
 }
 
 function extractSections() {
-	return function (tree, params) {
-		var sections = params.sections;
-		slugify.reset();
+	return (tree, params) => {
+		const sections = params.sections;
+		const headingId = createHeadingId();
 
-		visit(tree, function (node) {
+		visit(tree, (node) => {
 			if (node.type === "heading" || node.type === "paragraph") {
-				var content = toString(excludeObjectExpressions(node));
+				const content = nodeText(excludeObjectExpressions(node));
+				// h3 headings also consume duplicate counters during rendering.
+				const hash =
+					node.type === "heading" && (node.depth === 2 || node.depth === 3)
+						? headingId(content)
+						: null;
 				if (node.type === "heading" && node.depth <= 2) {
-					var hash = node.depth === 1 ? null : slugify(content);
 					sections.push([content, hash, []]);
 				} else {
 					if (sections.length > 0) {
@@ -55,35 +58,35 @@ function extractSections() {
 }
 
 export default function Search(nextConfig) {
-	var config = nextConfig || {};
-	var cache = new Map();
+	const config = nextConfig || {};
+	const cache = new Map();
 
 	return Object.assign({}, config, {
-		webpack: function (config, options) {
+		webpack: (config, options) => {
 			config.module.rules.push({
 				test: __filename,
 				use: [
 					createLoader(function () {
-						var appDir = path.resolve("./src/app");
+						const appDir = path.resolve("./src/app");
 						this.addContextDependency(appDir);
 
-						var files = glob.sync("**/*.mdx", { cwd: appDir });
-						var data = files.map(function (file) {
+						const files = glob.sync("**/*.mdx", { cwd: appDir });
+						const data = files.map((file) => {
 							// Drop the trailing page.mdx and any "(group)"
 							// route-group folders (absent from the URL).
-							var url =
+							const url =
 								"/" +
 								file
 									.replace(/(^|\/)page\.mdx$/, "")
 									.replace(/\([^/]+\)\//g, "");
-							var mdx = fs.readFileSync(path.join(appDir, file), "utf8");
+							const mdx = fs.readFileSync(path.join(appDir, file), "utf8");
 
-							var sections = [];
+							let sections = [];
 
 							if (cache.get(file) && cache.get(file)[0] === mdx) {
 								sections = cache.get(file)[1];
 							} else {
-								var vfile = { value: mdx, sections: sections };
+								const vfile = { value: mdx, sections: sections };
 								processor.runSync(processor.parse(vfile), vfile);
 								cache.set(file, [mdx, sections]);
 							}

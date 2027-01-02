@@ -4,7 +4,6 @@ import { motion, useScroll, useTransform } from "motion/react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { forwardRef } from "react";
-import { Button } from "@/components/Button";
 import { Logo } from "@/components/Logo";
 import {
 	MobileNavigation,
@@ -40,7 +39,9 @@ function LangSwitch() {
 
 	// Toggle language while preserving the current page path
 	let targetPath: string;
-	if (isZh) {
+	if (pathname === "/_not-found" || pathname === "/404") {
+		targetPath = "/zh";
+	} else if (isZh) {
 		// Remove /zh prefix to go to English version
 		const enPath = pathname?.replace(/^\/zh/, "") || "/";
 		targetPath = enPath === "" ? "/" : enPath;

@@ -25,15 +25,13 @@ export default async function RootLayout({
 	// Route URL from file path: drop the trailing page.mdx and any
 	// "(group)" route-group folders (they never appear in the URL).
 	const toUrl = (filename: string) =>
-		`/${filename
-			.replace(/(^|\/)page\.mdx$/, "")
-			.replace(/\([^/]+\)\//g, "")}`;
+		`/${filename.replace(/(^|\/)page\.mdx$/, "").replace(/\([^/]+\)\//g, "")}`;
 	const allSectionsEntries = (await Promise.all(
 		pages.map(async (filename) => {
 			try {
 				const module = await import(`./${filename}`);
 				return [toUrl(filename), module.sections || []];
-			} catch (e) {
+			} catch {
 				return [toUrl(filename), []];
 			}
 		}),

@@ -149,12 +149,11 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh api --paginate --slurp \
-            "repos/$REPO/issues?state=open&per_page=100" --jq '
-            [flatten[] | select(.pull_request == null) |
-             select(.labels | length == 0) | {number, title, body, labels}] |
-            .[] | @base64
-          ' \
+          gh api --paginate --slurp "repos/$REPO/issues?state=open&per_page=100" \
+            | jq -r '
+                .[][] | select(.pull_request == null) |
+                select(.labels | length == 0) | {number, title, body, labels} | @base64
+              ' \
             | while IFS= read -r row; do
                 decoded=$(printf '%s' "$row" | base64 -d)
                 num=$(printf '%s' "$decoded" | jq -r '.number')
