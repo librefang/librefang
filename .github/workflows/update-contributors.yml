@@ -44,7 +44,7 @@ jobs:
       - name: Create PR with updated SVGs
         if: steps.diff.outputs.changed == 'true'
         id: cpr
-        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
+        uses: peter-evans/create-pull-request@e5b5aa8e18f676760a46ca8f5678522165749f77 # v8
         with:
           # Create the PR with a PAT, not the default GITHUB_TOKEN. Branch
           # pushes made by GITHUB_TOKEN do not trigger `on: pull_request`
