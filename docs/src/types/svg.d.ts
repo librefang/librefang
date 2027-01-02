@@ -1,5 +1,5 @@
 declare module "*.svg" {
-	const content: any;
+	const content: import("next/image").StaticImageData;
 	export default content;
 }
 
@@ -10,6 +10,7 @@ declare module "*.svg?url" {
 
 declare module "*.svg?component" {
 	import type { FunctionComponent, SVGProps } from "react";
+
 	const content: FunctionComponent<SVGProps<SVGSVGElement>>;
 	export default content;
 }

@@ -18,7 +18,7 @@
 ## Affected files
 
 - `Cargo.toml:45` (workspace tokio)
-- `Cargo.toml:197` (workspace serde_yaml — see also [serde-yaml-unmaintained](serde-yaml-unmaintained.md))
+- `Cargo.toml:197` (workspace serde_yaml — see also `serde-yaml-unmaintained`)
 - `Cargo.lock` (multi-version chains)
 - `deny.toml:64, 67-80, 117`
 - `crates/librefang-api/build.rs:18-46`

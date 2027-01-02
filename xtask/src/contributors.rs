@@ -1,4 +1,5 @@
 use crate::common::repo_root;
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use clap::Parser;
 use std::fs;
 use std::path::Path;
@@ -31,30 +32,16 @@ pub struct ContributorsArgs {
     pub max_contributors: usize,
 }
 
-fn gh_api(endpoint: &str) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+fn gh_pages(endpoint: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let output = Command::new("gh")
-        .args(["api", endpoint, "--paginate"])
+        .args(["api", endpoint, "--paginate", "--slurp"])
+        .args(["-H", "X-GitHub-Api-Version: 2026-03-10"])
         .output()?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
         return Err(format!("gh api failed: {}", err).into());
     }
-    // gh --paginate may return multiple JSON arrays; merge them
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut all_items: Vec<serde_json::Value> = Vec::new();
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let val: serde_json::Value = serde_json::from_str(trimmed)?;
-        if let serde_json::Value::Array(arr) = val {
-            all_items.extend(arr);
-        } else {
-            all_items.push(val);
-        }
-    }
-    Ok(serde_json::Value::Array(all_items))
+    Ok(output.stdout)
 }
 
 fn download_avatar_as_data_uri(avatar_url: &str) -> Option<String> {
@@ -88,16 +75,15 @@ fn generate_contributors_svg(
     root: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("Fetching contributors for {}...", repo);
-    let data = gh_api(&format!("repos/{}/contributors?per_page=100", repo))?;
-    let contributors: Vec<&serde_json::Value> = data
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter(|c| c["type"].as_str() == Some("User"))
-                .take(max_count)
-                .collect()
-        })
-        .unwrap_or_default();
+    let pages: Vec<Vec<serde_json::Value>> = serde_json::from_slice(&gh_pages(&format!(
+        "repos/{repo}/contributors?per_page=100"
+    ))?)?;
+    let contributors: Vec<_> = pages
+        .into_iter()
+        .flatten()
+        .filter(|c| c["type"].as_str() == Some("User"))
+        .take(max_count)
+        .collect();
 
     println!("  Found {} contributors", contributors.len());
 
@@ -174,82 +160,62 @@ fn generate_contributors_svg(
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+struct StarWeek {
+    week: i64,
+    total: u64,
+    days: [u64; 7],
+}
+
+fn star_history(
+    repo: &str,
+    today: NaiveDate,
+    fetch: impl FnOnce(&str) -> Result<Vec<u8>, Box<dyn std::error::Error>>,
+) -> Result<Vec<(NaiveDate, u64)>, Box<dyn std::error::Error>> {
+    // GitHub exposes aggregate history to the workflow's read-only token.
+    let data = fetch(&format!("repos/{repo}/stargazers/history?per_page=30"))?;
+    let pages: Vec<Vec<StarWeek>> = serde_json::from_slice(&data)?;
+    let mut series = Vec::new();
+    let mut running = 0u64;
+
+    // GitHub returns the newest weeks first across pages, but days run Sunday to Saturday.
+    for week in pages.into_iter().flatten().rev() {
+        let start = DateTime::from_timestamp(week.week, 0)
+            .ok_or("invalid star history timestamp")?
+            .date_naive();
+        let before = running;
+        for (offset, count) in week.days.into_iter().enumerate() {
+            if count == 0 {
+                continue;
+            }
+            let day = start
+                .checked_add_days(Days::new(offset as u64))
+                .ok_or("invalid star history date")?;
+            running = running.checked_add(count).ok_or("star count overflow")?;
+            series.push((day, running));
+        }
+        if running - before != week.total {
+            return Err(format!("inconsistent star history total for week of {start}").into());
+        }
+    }
+    if series.last().is_some_and(|(day, _)| *day < today) {
+        series.push((today, running));
+    }
+    Ok(series)
+}
+
 fn generate_star_history_svg(
     repo: &str,
     output: &str,
     root: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    println!("Fetching stargazers for {}...", repo);
-
-    // Use gh api with star+json accept header for timestamps
-    let out = Command::new("gh")
-        .args([
-            "api",
-            &format!("repos/{}/stargazers?per_page=100", repo),
-            "--paginate",
-            "-H",
-            "Accept: application/vnd.github.star+json",
-        ])
-        .output()?;
-
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("gh api failed: {}", err).into());
-    }
-
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut stars: Vec<String> = Vec::new();
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-            if let Some(arr) = val.as_array() {
-                for item in arr {
-                    if let Some(date) = item["starred_at"].as_str() {
-                        // Extract just the date part (YYYY-MM-DD)
-                        if date.len() >= 10 {
-                            stars.push(date[..10].to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    stars.sort();
-    println!("  Found {} stars", stars.len());
-
-    if stars.is_empty() {
+    println!("Fetching star history for {repo}...");
+    let series = star_history(repo, Utc::now().date_naive(), gh_pages)?;
+    let Some(&(_, max_stars)) = series.last() else {
         println!("  No stars found, skipping SVG generation");
         return Ok(());
-    }
-
-    // Build cumulative series by day
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let mut series: Vec<(String, usize)> = Vec::new();
-    let mut running = 0usize;
-
-    // Group by day
-    let mut i = 0;
-    while i < stars.len() {
-        let day = &stars[i];
-        let mut count = 0;
-        while i < stars.len() && &stars[i] == day {
-            count += 1;
-            i += 1;
-        }
-        running += count;
-        series.push((day.clone(), running));
-    }
-
-    // Ensure today is included
-    if series.last().map(|s| s.0.as_str()) != Some(today.as_str()) {
-        series.push((today.clone(), running));
-    }
-
-    let max_stars = series.last().map(|s| s.1).unwrap_or(0);
+    };
+    println!("  Found {max_stars} stars");
     let total_points = series.len();
 
     // SVG dimensions
@@ -269,7 +235,7 @@ fn generate_star_history_svg(
             left + (idx as f64 / (total_points - 1) as f64) * chart_w
         }
     };
-    let y_for = |stars: usize| -> f64 {
+    let y_for = |stars: u64| -> f64 {
         if max_stars == 0 {
             top + chart_h
         } else {
@@ -373,4 +339,78 @@ pub fn run(args: ContributorsArgs) -> Result<(), Box<dyn std::error::Error>> {
 
     println!("\nDone.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn date(s: &str) -> NaiveDate {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn aggregates_weekly_pages_in_chronological_order() {
+        let history = star_history("owner/project", date("2027-01-02"), |endpoint| {
+            assert_eq!(
+                endpoint,
+                "repos/owner/project/stargazers/history?per_page=30"
+            );
+            Ok(br#"[
+                [
+                    {"week":1798329600,"total":4,"days":[1,0,0,0,0,3,0]},
+                    {"week":1797724800,"total":0,"days":[0,0,0,0,0,0,0]}
+                ],
+                [{"week":1797120000,"total":2,"days":[0,2,0,0,0,0,0]}]
+            ]"#
+            .to_vec())
+        })
+        .unwrap();
+        assert_eq!(
+            history,
+            [
+                (date("2026-12-14"), 2),
+                (date("2026-12-27"), 3),
+                (date("2027-01-01"), 6),
+                (date("2027-01-02"), 6),
+            ]
+        );
+    }
+
+    #[test]
+    fn does_not_duplicate_today_for_a_partial_week() {
+        let today = date("2027-01-01");
+        let history = star_history("o/r", today, |_| {
+            Ok(br#"[[{"week":1798329600,"total":5,"days":[0,0,0,0,0,5,0]}]]"#.to_vec())
+        })
+        .unwrap();
+        assert_eq!(history, [(today, 5)]);
+    }
+
+    #[test]
+    fn empty_history_has_no_points() {
+        let history = star_history("o/r", date("2027-01-01"), |_| Ok(b"[[]]".to_vec())).unwrap();
+        assert!(history.is_empty());
+    }
+
+    #[test]
+    fn rejects_incomplete_or_inconsistent_weeks_in_later_pages() {
+        for invalid in [
+            r#"{"week":1797724800,"total":1,"days":[1]}"#,
+            r#"{"week":1797724800,"total":2,"days":[1,0,0,0,0,0,0]}"#,
+            r#"{"starred_at":"2026-12-22T00:00:00Z"}"#,
+        ] {
+            let data = format!(
+                r#"[[{{"week":1798329600,"total":1,"days":[1,0,0,0,0,0,0]}}],[{invalid}]]"#
+            );
+            assert!(star_history("o/r", date("2027-01-01"), |_| Ok(data.into_bytes())).is_err());
+        }
+    }
+
+    #[test]
+    fn preserves_api_errors() {
+        let error =
+            star_history("o/r", date("2027-01-01"), |_| Err("HTTP 403".into())).unwrap_err();
+        assert_eq!(error.to_string(), "HTTP 403");
+    }
 }

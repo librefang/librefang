@@ -202,6 +202,15 @@ impl fmt::Display for ServerMessage {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/terminal/health",
+    tag = "terminal",
+    summary = "Check terminal availability",
+    responses(
+        (status = 200, description = "Check terminal availability", body = crate::types::JsonObject),
+    )
+)]
 pub async fn terminal_health(
     headers: axum::http::HeaderMap,
     uri: axum::http::Uri,
@@ -559,6 +568,17 @@ async fn tmux_controller(state: &AppState) -> Result<TmuxController, axum::respo
     ))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/terminal/windows",
+    tag = "terminal",
+    summary = "List terminal windows",
+    operation_id = "list_terminal_windows",
+    responses(
+        (status = 200, description = "List terminal windows", body = crate::types::JsonArray),
+        (status = 503, description = "Service unavailable"),
+    )
+)]
 async fn list_windows(
     headers: axum::http::HeaderMap,
     uri: axum::http::Uri,
@@ -592,12 +612,25 @@ async fn list_windows(
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 struct CreateWindowRequest {
     name: Option<String>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/terminal/windows",
+    tag = "terminal",
+    summary = "Create a terminal window",
+    operation_id = "create_terminal_window",
+    request_body = CreateWindowRequest,
+    responses(
+        (status = 200, description = "Create a terminal window", body = crate::types::JsonObject),
+        (status = 400, description = "Invalid request"),
+        (status = 503, description = "Service unavailable"),
+    )
+)]
 async fn create_window(
     headers: axum::http::HeaderMap,
     uri: axum::http::Uri,
@@ -665,6 +698,21 @@ async fn create_window(
     }
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/terminal/windows/{window_id}",
+    tag = "terminal",
+    summary = "Delete a terminal window",
+    operation_id = "delete_terminal_window",
+    params(
+        ("window_id" = String, Path, description = "Window ID"),
+    ),
+    responses(
+        (status = 200, description = "Delete a terminal window"),
+        (status = 400, description = "Invalid request"),
+        (status = 503, description = "Service unavailable"),
+    )
+)]
 async fn delete_window(
     headers: axum::http::HeaderMap,
     uri: axum::http::Uri,
@@ -709,12 +757,28 @@ async fn delete_window(
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 struct RenameWindowRequest {
     name: String,
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/terminal/windows/{window_id}",
+    tag = "terminal",
+    summary = "Rename a terminal window",
+    operation_id = "rename_terminal_window",
+    params(
+        ("window_id" = String, Path, description = "Window ID"),
+    ),
+    request_body = RenameWindowRequest,
+    responses(
+        (status = 204, description = "Rename a terminal window"),
+        (status = 400, description = "Invalid request"),
+        (status = 503, description = "Service unavailable"),
+    )
+)]
 async fn rename_window(
     headers: axum::http::HeaderMap,
     uri: axum::http::Uri,

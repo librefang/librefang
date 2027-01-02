@@ -7,11 +7,11 @@ LibreFang 常见问题、诊断方法及常见问题解答。
 - [快速诊断](#快速诊断)
 - [安装问题](#安装问题)
 - [配置问题](#配置问题)
-- [LLM 提供商问题](#llm-提供商问题)
+- [LLM 提供商问题](#llm)
 - [通道问题](#通道问题)
-- [Agent 问题](#agent-问题)
+- [Agent 问题](#agent)
 - [插件问题](#插件问题)
-- [API 问题](#api-问题)
+- [API 问题](#api-2)
 - [桌面应用问题](#桌面应用问题)
 - [性能](#性能)
 - [常见问题解答](#常见问题解答)
@@ -379,7 +379,7 @@ curl http://127.0.0.1:4545/api/plugins/doctor
 - `plugins[].runtime_available: false` → 插件声明的 runtime 缺失。
 - `plugins[].hooks_valid: false` → `plugin.toml` 里声明的 hook 脚本在磁盘上不存在。
 
-Docker 环境里大部分 runtime 没预装 —— 参考 [Configuration → Plugins](./configuration#context_engine) 里的 `RUN` snippet 自己 extend 镜像。
+Docker 环境里大部分 runtime 没预装 —— 参考 [Configuration → Plugins](/zh/configuration/security#context_engine) 里的 `RUN` snippet 自己 extend 镜像。
 
 ### Hook 脚本卡住 / 超时
 
@@ -615,7 +615,7 @@ LibreFang 也可以导入 OpenClaw 配置：`librefang migrate --from openclaw`
 ### 如何报告 Bug 或提交功能请求？
 
 - Bug：在 GitHub 上提交 issue
-- 安全问题：参见 [SECURITY.md](../SECURITY.md) 了解负责任的漏洞披露流程
+- 安全问题：参见 [SECURITY.md](https://github.com/librefang/librefang/blob/main/SECURITY.md) 了解负责任的漏洞披露流程
 - 功能请求：在 GitHub 上发起讨论或提交 PR
 
 ### 系统要求是什么？

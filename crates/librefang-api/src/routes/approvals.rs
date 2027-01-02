@@ -1358,7 +1358,7 @@ pub async fn approval_count(
 ///
 /// If TOTP is already confirmed, the request body must include a valid
 /// `current_code` (TOTP or recovery code) to authorize the reset.
-#[derive(serde::Deserialize, Default)]
+#[derive(serde::Deserialize, Default, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TotpSetupBody {
     /// Required when resetting an already-confirmed TOTP enrollment.
@@ -1366,6 +1366,17 @@ pub struct TotpSetupBody {
     current_code: Option<String>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/approvals/totp/setup",
+    tag = "approvals",
+    summary = "Begin TOTP enrollment or reset an existing enrollment",
+    request_body = TotpSetupBody,
+    responses(
+        (status = 200, description = "Begin TOTP enrollment or reset an existing enrollment", body = crate::types::JsonObject),
+        (status = 409, description = "Resource conflict"),
+    )
+)]
 pub async fn totp_setup(
     State(state): State<Arc<AppState>>,
     Json(body): Json<TotpSetupBody>,
@@ -1527,12 +1538,22 @@ pub async fn totp_setup(
 }
 
 /// POST /api/approvals/totp/confirm — Confirm TOTP enrollment by verifying a code.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TotpConfirmBody {
     code: String,
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/approvals/totp/confirm",
+    tag = "approvals",
+    summary = "Confirm enrollment using a TOTP code",
+    request_body = TotpConfirmBody,
+    responses(
+        (status = 200, description = "Confirm enrollment using a TOTP code", body = crate::types::JsonObject),
+    )
+)]
 pub async fn totp_confirm(
     State(state): State<Arc<AppState>>,
     Json(body): Json<TotpConfirmBody>,
@@ -1608,6 +1629,15 @@ pub async fn totp_confirm(
 }
 
 /// GET /api/approvals/totp/status — Check TOTP enrollment status.
+#[utoipa::path(
+    get,
+    path = "/api/approvals/totp/status",
+    tag = "approvals",
+    summary = "Read TOTP enrollment status",
+    responses(
+        (status = 200, description = "Read TOTP enrollment status", body = crate::types::JsonObject),
+    )
+)]
 pub async fn totp_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let has_secret = state
         .kernel
@@ -1637,12 +1667,22 @@ pub async fn totp_status(State(state): State<Arc<AppState>>) -> impl IntoRespons
 /// POST /api/approvals/totp/revoke — Revoke TOTP enrollment.
 ///
 /// Requires a valid TOTP or recovery code to authorize revocation.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TotpRevokeBody {
     code: String,
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/approvals/totp/revoke",
+    tag = "approvals",
+    summary = "Revoke TOTP enrollment with a TOTP or recovery code",
+    request_body = TotpRevokeBody,
+    responses(
+        (status = 200, description = "Revoke TOTP enrollment with a TOTP or recovery code", body = crate::types::JsonObject),
+    )
+)]
 pub async fn totp_revoke(
     State(state): State<Arc<AppState>>,
     Json(body): Json<TotpRevokeBody>,

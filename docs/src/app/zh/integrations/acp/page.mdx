@@ -1,0 +1,43 @@
+# 在编辑器中使用 ACP
+
+LibreFang 支持 [Agent Client Protocol](https://agentclientprotocol.com/)。编辑器通过标准输入和标准输出与代理交换 JSON-RPC 消息，负责显示回复、工具调用和权限确认。
+
+## 连接编辑器
+
+让编辑器启动 `librefang acp`。进程会保持连接，直到编辑器关闭标准输入。默认使用助手代理，也可以用 `--agent` 指定代理名称或 ID。
+
+```bash
+librefang acp --agent reviewer
+```
+
+在 Zed 设置中添加以下配置。若已配置其他外部代理，请只将 `librefang` 这一项合并到现有的 `agent_servers` 对象中。
+
+```json
+{
+  "agent_servers": {
+    "librefang": {
+      "command": "librefang",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+要绑定 reviewer，将参数改为 `["acp", "--agent", "reviewer"]`。保存后在代理选择器中选择 LibreFang。使用 JetBrains 时，在 AI Assistant 的 External Agents 设置中填写相同的命令和参数。
+
+## 两种运行方式
+
+- 本机没有可用的守护进程时，ACP 进程会自行启动内核。编辑器断开连接后，该进程随之退出。
+- 在 Unix 上，若守护进程已提供 `~/.librefang/acp.sock`，命令会转发到该套接字，复用正在运行的内核。
+
+## 会话与权限
+
+编辑器先发送 `initialize` 协商能力，再通过 `session/new` 建立会话。发送提示后，编辑器会逐步收到回复。需要批准的操作会显示权限请求，请在编辑器中检查工具名称和参数后再决定是否允许。
+
+## 常见问题
+
+- 编辑器找不到命令时，确认编辑器进程能访问 `librefang`，或在配置中使用可执行文件的绝对路径。
+- 选错代理时，核对 `--agent` 参数以及编辑器使用的 LibreFang 主目录。
+- 标准输出只供协议消息使用。包装脚本应把诊断日志写入标准错误。
+
+更多编辑器配置、协议方法与实现范围见[英文 ACP 参考](/integrations/acp)。

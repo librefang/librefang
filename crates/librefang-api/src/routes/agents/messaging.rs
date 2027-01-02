@@ -762,7 +762,10 @@ pub async fn send_message_stream(
     get,
     path = "/api/agents/{id}/deliveries",
     tag = "agents",
-    params(("id" = String, Path, description = "Agent ID")),
+    params(
+        ("id" = String, Path, description = "Agent ID"),
+        ("limit" = Option<usize>, Query, description = "Receipt limit (maximum 500)"),
+    ),
     responses(
         (status = 200, description = "List recent delivery receipts for an agent", body = crate::types::JsonObject)
     )

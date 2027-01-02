@@ -932,9 +932,10 @@ mod tests {
         let outside = tmp.path().join("outside.txt");
         fs::write(&outside, b"x").unwrap();
 
-        // `notes/` does not exist yet: the editor-buffer case.
+        // Match the sandbox resolver: only the workspace root exists for this unsaved buffer.
+        let resolved = root.canonicalize().unwrap().join("notes").join("new.md");
         assert_eq!(
-            workspace_relative_path_for_resolved(&root, &root.join("notes/new.md")).as_deref(),
+            workspace_relative_path_for_resolved(&root, &resolved).as_deref(),
             Some("notes/new.md")
         );
         assert_eq!(

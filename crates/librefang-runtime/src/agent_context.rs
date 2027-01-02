@@ -722,7 +722,10 @@ mod tests {
         if let Err(error) = std::os::windows::fs::symlink_file(&target, &link) {
             // Windows requires Developer Mode or SeCreateSymbolicLinkPrivilege for this fixture.
             // The production check remains compiled even on hosts where the test account cannot create reparse points.
-            if error.kind() == io::ErrorKind::PermissionDenied {
+            // ERROR_PRIVILEGE_NOT_HELD may map to Uncategorized on Windows.
+            if error.kind() == io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(1314)
+            {
+                eprintln!("Skipping symlink fixture: {error}");
                 let _ = fs::remove_dir_all(&ws);
                 return;
             }
@@ -741,7 +744,10 @@ mod tests {
         let outside = fresh_workspace("windows_identity_dir_target");
         fs::write(outside.join(CONTEXT_FILENAME), "must not load").unwrap();
         if let Err(error) = std::os::windows::fs::symlink_dir(&outside, ws.join(".identity")) {
-            if error.kind() == io::ErrorKind::PermissionDenied {
+            // ERROR_PRIVILEGE_NOT_HELD may map to Uncategorized on Windows.
+            if error.kind() == io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(1314)
+            {
+                eprintln!("Skipping symlink fixture: {error}");
                 let _ = fs::remove_dir_all(&ws);
                 let _ = fs::remove_dir_all(&outside);
                 return;
