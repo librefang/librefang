@@ -152,5 +152,6 @@ export function SectionProvider({
 
 export function useSectionStore<T>(selector: (state: SectionState) => T) {
 	const store = useContext(SectionStoreContext);
-	return useStore(store!, selector);
+	if (!store) throw new Error("Missing SectionProvider");
+	return useStore(store, selector);
 }

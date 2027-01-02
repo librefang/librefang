@@ -29,7 +29,16 @@ pub fn router() -> axum::Router<Arc<AppState>> {
 ///
 /// Admin-only, exactly like `/api/audit/*`: every event is a raw audit ledger row (attribution, detail string, outcome), so the stream goes through the same `require_admin` gate.
 /// Callers below Admin, anonymous callers and the trusted loopback / no-auth identity get 403 and a `PermissionDenied` audit entry.
-#[utoipa::path(get, path = "/api/logs/stream", tag = "system", responses((status = 200, description = "SSE log stream"), (status = 403, description = "Admin role required")))]
+#[utoipa::path(
+    get,
+    path = "/api/logs/stream",
+    tag = "system",
+    params(
+        ("level" = Option<String>, Query, description = "Filter by log level"),
+        ("filter" = Option<String>, Query, description = "Text filter"),
+    ),
+    responses((status = 200, description = "SSE log stream"), (status = 403, description = "Admin role required"))
+)]
 pub async fn logs_stream(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,

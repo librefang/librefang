@@ -101,7 +101,7 @@ try:
             for match in pattern.finditer(text):
                 line_number = text.count("\n", 0, match.start()) + 1
                 excerpt = lines[line_number - 1].strip() if lines else ""
-                print(f"{path}:{line_number}:{excerpt}")
+                print(f"{path.replace(os.sep, '/')}:{line_number}:{excerpt}")
 except (OSError, KeyError) as error:
     print(f"::error::error-shape search failed: {error}", file=sys.stderr)
     raise SystemExit(2)

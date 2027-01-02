@@ -401,6 +401,13 @@ pub struct RuntimeStatus {
 /// Cheap enough (<100ms per launcher on a warm cache) that the doctor
 /// endpoint probes every runtime on every call without caching.
 pub fn check_runtime_status(runtime: PluginRuntime) -> RuntimeStatus {
+    check_runtime_status_with(runtime, probe_launcher_version)
+}
+
+fn check_runtime_status_with(
+    runtime: PluginRuntime,
+    mut probe: impl FnMut(&str, &[&str]) -> Option<Option<String>>,
+) -> RuntimeStatus {
     let tag = runtime.label().to_string();
     let hint = runtime.install_hint().to_string();
 
@@ -415,10 +422,7 @@ pub fn check_runtime_status(runtime: PluginRuntime) -> RuntimeStatus {
         };
     };
 
-    // Python gets a fallback chain (python3 → python → py) to match
-    // `find_python_interpreter`'s discovery path.
-    // Wasm has no launcher so it should have been caught by the early-return above,
-    // but handle it defensively here too.
+    // Windows may only have the Python Launcher (`py`) on PATH.
     let candidates: &[&str] = match &runtime {
         PluginRuntime::Python => &["python3", "python", "py"],
         _ => std::slice::from_ref(&primary),
@@ -426,7 +430,7 @@ pub fn check_runtime_status(runtime: PluginRuntime) -> RuntimeStatus {
 
     let version_args = runtime.version_args();
     for candidate in candidates {
-        if let Some(version) = probe_launcher_version(candidate, version_args) {
+        if let Some(version) = probe(candidate, version_args) {
             return RuntimeStatus {
                 runtime: tag,
                 launcher: Some((*candidate).to_string()),
@@ -462,7 +466,13 @@ fn probe_launcher_version(launcher: &str, version_args: &[&str]) -> Option<Optio
     const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
     const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-    let mut child = std::process::Command::new(launcher)
+    let mut command = std::process::Command::new(launcher);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command
         .args(version_args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

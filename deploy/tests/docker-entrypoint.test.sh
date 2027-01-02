@@ -45,3 +45,35 @@ mkdir -p "$missing_model"
 printf 'api_listen = "0.0.0.0:4545"\n' > "${missing_model}/config.toml"
 expect_failure 'config.toml has no model key' \
   LIBREFANG_HOME="$missing_model" LIBREFANG_MODEL='provider/model'
+
+models="${TEST_DIR}/models"
+mkdir -p "$models"
+cat > "$models/config.toml" <<'EOF'
+api_listen = "0.0.0.0:4545"
+[default_model]
+provider = "openai"
+model = "old"
+[[fallback_providers]]
+provider = "anthropic"
+model = "fallback"
+[tts.openai]
+model = "voice"
+EOF
+sed 's/"old"/"provider\/new"/' "$models/config.toml" > "$models/expected"
+env PATH="${MOCK_BIN}:/usr/bin:/bin" LIBREFANG_HOME="$models" \
+  LIBREFANG_MODEL='provider/new' sh "$ENTRYPOINT" true
+diff -u "$models/expected" "$models/config.toml"
+
+# A fallback model alone must not satisfy the default model override.
+# Fail before applying either the loopback or the PORT rewrite.
+cat > "$models/config.toml" <<'EOF'
+api_listen = "127.0.0.1:4545"
+[default_model]
+provider = "openai"
+[[fallback_providers]]
+model = "fallback"
+EOF
+cp "$models/config.toml" "$models/expected"
+expect_failure 'config.toml has no model key' \
+  LIBREFANG_HOME="$models" LIBREFANG_MODEL='provider/new' PORT=8080
+diff -u "$models/expected" "$models/config.toml"

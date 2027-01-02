@@ -112,7 +112,7 @@ Env vars for each channel are listed in their respective setup sections below.
 
 `ChannelOverrides` let an agent customize its behaviour per-channel.
 What the sidecar migration removed is the old `[channels.<name>.overrides]` sub-table specifically — it lived on the deleted in-process `ChannelsConfig` — but a channel-level layer still exists, now spelled as first-class fields on the sidecar's own entry.
-See [the migration mapping in the channels configuration guide](/configuration/channels#channel-overrides-legacy--removed).
+See [the migration mapping in the channels configuration guide](/configuration/channels#channel-overrides-legacy-removed).
 
 - **Agent-level** in `agent.toml` — applies only to that specific agent on every channel. Add a top-level `[channel_overrides]` section.
 - **Channel-level** in `[[sidecar_channels]]` — applies to every agent on that one channel.

@@ -10,6 +10,7 @@ historically regressed:
 Run: python3 scripts/tests/test_codegen_sdks.py
 """
 import importlib.util
+import json
 import re
 from pathlib import Path
 
@@ -48,7 +49,8 @@ def expect(condition, label):
 
 def main():
     mod = load_codegen_module()
-    tag_ops = mod.load_ops()
+    spec = json.loads(mod.OPENAPI.read_text(encoding="utf-8"))
+    tag_ops = mod.load_ops(spec)
 
     tool_matches = [
         operation
@@ -64,9 +66,40 @@ def main():
     agents_list = next((o for o in tag_ops.get("agents", []) if o["op_id"] == "list_agents"), None)
     expect(agents_list is not None, "list_agents missing from agents operations")
     expect(
-        set(agents_list["query_params"]) == {"q", "status", "limit", "offset", "sort", "order"},
+        set(agents_list["query_params"]) == {"q", "status", "limit", "offset", "sort", "order", "owner", "include_hands"},
         f"unexpected list_agents query params: {agents_list['query_params']}",
     )
+
+    # Check the operation contract independently of generated method names.
+    # Dropping an annotation used to leave every SDK consistently wrong.
+    queries = {
+        "clawhub_search": {"q", "limit"},
+        "clawhub_browse": {"sort", "limit", "cursor"},
+        "memory_query_relations": {"source", "relation", "target", "peer_id"},
+        "auth_callback": {"code", "state", "error", "error_description"},
+        "clawhub_cn_search": {"q", "limit"},
+        "clawhub_cn_browse": {"sort", "limit", "cursor"},
+        "skillhub_search": {"q", "limit"},
+        "skillhub_browse": {"sort", "limit"},
+        "task_queue_list_root": {"assigned_to", "status", "limit", "offset"},
+        "task_queue_list": {"status", "limit", "offset"},
+        "plugin_registry_search": {"q", "registry"},
+        "get_agent_queue": {"session_id"},
+        "context_engine_trace_history": {"hook", "limit", "failures_only", "plugin"},
+        "create_registry_content": {"allow_overwrite"},
+        "run_workflow": {"wait", "timeout_ms"},
+        "get_agent_deliveries": {"limit"},
+        "audit_recent": {"n"},
+        "list_cron_jobs": {"agent_id"},
+        "logs_stream": {"level", "filter"},
+        "list_all_models": {"provider", "tier", "available"},
+        "list_plugins": {"enabled", "has_errors"},
+        "list_skills": {"category", "offset", "limit"},
+    }
+    operations = {op["op_id"]: op for ops in tag_ops.values() for op in ops}
+    for name, required in queries.items():
+        actual = set(operations[name]["query_params"])
+        expect(required <= actual, f"{name} is missing query parameters: {required - actual}")
 
     stream_op = next((o for o in tag_ops.get("agents", []) if o["op_id"] == "send_message_stream"), None)
     expect(bool(stream_op and stream_op["is_stream"]), "send_message_stream not detected as stream")
@@ -75,6 +108,39 @@ def main():
     js = mod.gen_js(tag_ops)
     go = mod.gen_go(tag_ops)
     rs = mod.gen_rust(tag_ops)
+
+    # The published declarations must follow the same resources and signatures as index.js.
+    ts = mod.gen_ts(tag_ops, spec)
+    declarations = ROOT / "sdk/javascript/index.d.ts"
+    expect(ts == declarations.read_text(encoding="utf-8"), "regenerate sdk/javascript/index.d.ts")
+    assert_in("spawnAgent(data: SpawnRequest): Promise<SpawnResponse>;", ts, "ts-spawn")
+    assert_in("sendMessageStream(id: string, data: MessageRequest): AsyncGenerator<StreamEvent>;", ts, "ts-stream")
+    assert_in("invokeTool(name: string, data: JsonObject, query?: { agent_id?: string })", ts, "ts-body-query")
+    assert_in("uploadFile(id: string, body: RawBody, contentType: string)", ts, "ts-upload")
+    assert_in("uploadAgentAvatar(id: string, body: RawBody, contentType?: string)", ts, "ts-avatar")
+    assert_in("listProviders(): Promise<{ providers: JsonObject[]; total: number }>;", ts, "ts-list-envelope")
+    assert_in("listUsers(): Promise<Array<UserView>>;", ts, "ts-bare-list")
+    assert_in("getChannelQr(name: string): Promise<JsonObject | undefined>;", ts, "ts-optional-response")
+    assert_in("deleteGroup(name: string): Promise<void>;", ts, "ts-empty-response")
+    assert_in("memoryDelete(memory_id: string): Promise<void>;", ts, "ts-memory-delete")
+    assert_in("silent?: boolean;", ts, "ts-silent-reply")
+    assert_in("memorySearch(query: { q: string; level?: string; limit?: number })", ts, "ts-default-limit")
+    assert_not_in("export class AgentsResource", ts, "ts-no-resource-constructor")
+
+    assert_in("exportPlugin(name: string): Promise<Uint8Array>;", ts, "ts-plugin-archive")
+    assert_in("clawhubBrowse(query?: { sort?: string; limit?: number; cursor?: string })", ts, "browse")
+    assert_in("clawhubSearch(query: { q: string; limit?: number })", ts, "search")
+    for name in ("clawhub_browse", "clawhub_search", "memory_query_relations", "auth_callback"):
+        assert_in(f"pub async fn {name}(", rs, f"rust-legacy-{name}")
+        assert_in(f"pub async fn {name}_with_query(", rs, f"rust-options-{name}")
+
+    # DELETE can have a required JSON body. Ordinary DELETE routes stay bodyless.
+    deletes = {o["op_id"] for ops in tag_ops.values() for o in ops if o["http"] == "DELETE" and o["has_body"]}
+    expect(deletes == {"bulk_delete_agents"}, f"unexpected DELETE bodies: {deletes}")
+    assert_in("bulkDeleteAgents(data: BulkAgentIdsRequest)", ts, "ts-bulk-delete")
+    assert_in("def bulk_delete_agents(self, **data)", py, "python-bulk-delete")
+    assert_in("BulkDeleteAgents(data map[string]interface{})", go, "go-bulk-delete")
+    assert_in("pub async fn bulk_delete_agents(&self, data: Value)", rs, "rust-bulk-delete")
 
     # invoke_tool signatures across SDKs
     assert_matches(r"def\s+invoke_tool\(\s*self,\s*name:\s*str,\s*agent_id:", py, "python-invoke_tool-sig")
@@ -156,8 +222,8 @@ def main():
     assert_in('"error": format!("stream error: {}", e)', rs, "rust-stream-transport-error")
     assert_not_in("while let Some(Ok(chunk))", rs, "rust-no-silent-stream-error")
     assert_in('"status": resp.StatusCode', go, "go-error-event-status")
-    assert_in("if !buffer.is_empty()", rs, "rust-flush-trailing-sse-line")
-    assert_in('if let Some(data) = line.trim().strip_prefix("data: ")', rs, "rust-parse-trailing-sse-line")
+    assert_in("decoder.line.is_empty() || decoder.finish_line(&tx).await", rs, "rust-flush-trailing-sse-line")
+    assert_in('line.strip_prefix("data:")', rs, "rust-parse-trailing-sse-line")
     assert_in(
         'invalid utf-8 in SSE line at byte {}", e.valid_up_to())',
         rs,
@@ -174,7 +240,7 @@ def main():
     # `.removesuffix("\r")`, not `.strip()`: an SSE `data:` value carries significant leading and
     # trailing whitespace, and #7203 changed the generator to trim only the CR of a CRLF line
     # ending. A `.strip()` here would silently corrupt multiline event payloads.
-    assert_in('line = raw_line.decode().removesuffix("\\r")', py, "python-decode-complete-line")
+    assert_in('line = raw_line.decode("utf-8-sig" if first_line else "utf-8")', py, "python-decode-complete-line")
     assert_not_in("line = line.decode().strip()", py, "python-no-whitespace-eating-decode")
     assert_not_in("buffer += chunk.decode()", py, "python-no-per-chunk-decode")
     assert_in('"error": fmt.Sprintf("marshal: %v", err)', go, "go-stream-marshal-error")
@@ -183,15 +249,16 @@ def main():
     expect(py.count("except URLError as e:") == 2, "both Python request paths must wrap connection failures")
     assert_in("active_error = sys.exc_info()[0] is not None", py, "python-stream-close-finally")
     assert_in("if buffer:", py, "python-flush-trailing-sse-line")
-    assert_in('line = buffer.decode().removesuffix("\\r")', py, "python-parse-trailing-sse-line")
+    assert_in('line = buffer.decode("utf-8-sig" if first_line else "utf-8")', py, "python-parse-trailing-sse-line")
     expect(
-        py.count('line = raw_line.decode().removesuffix("\\r")')
-        + py.count('line = buffer.decode().removesuffix("\\r")')
+        py.count('line = raw_line.decode("utf-8-sig" if first_line else "utf-8")')
+        + py.count('line = buffer.decode("utf-8-sig" if first_line else "utf-8")')
         == 2,
         "trailing SSE flush must decode strictly, matching per-line decode",
     )
-    assert_in("const trailing = buffer.trim();", js, "js-flush-trailing-sse-line")
-    assert_in('if (trailing.startsWith("data: ")) {', js, "js-parse-trailing-sse-line")
+    assert_in("pending += decoder.decode();", js, "js-flush-sse-decoder")
+    assert_in("if (pending) yield pending;", js, "js-flush-trailing-sse-line")
+    assert_in('const data = fields.join("\\n");', js, "js-join-sse-fields")
 
     # SSE line-size cap
     assert_in("MAX_SSE_LINE", rs, "rust-max-sse")
@@ -234,7 +301,7 @@ def main():
         "python-toml-raw-body-call",
     )
     assert_in(
-        'def upload_file(self, id: str, body: bytes, content_type: str = "application/octet-stream"):',
+        'def upload_file(self, id: str, body: bytes, content_type: str):',
         py,
         "python-upload-raw-body-sig",
     )

@@ -1,0 +1,5 @@
+{
+	"vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+	"formatter": { "includes": ["src/**"] },
+	"css": { "parser": { "tailwindDirectives": true } }
+}

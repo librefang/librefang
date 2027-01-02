@@ -11,10 +11,10 @@ This page covers the protocol, the manifest format, every supported runtime, and
 - [Protocol Specification](#protocol-specification)
 - [`plugin.toml` Manifest](#plugin-toml-manifest)
 - [Plugin Environment Variables (`[env]`)](#plugin-environment-variables-env)
-- [Hook Timeout Override (`hook_timeout_secs`)](#hook-timeout-override-hook_timeout_secs)
+- [Hook Timeout Override (`hook_timeout_secs`)](#hook-timeout-override-hook-timeout-secs)
 - [Supported Runtimes](#supported-runtimes)
 - [Writing Your First Plugin](#writing-your-first-plugin)
-- [Plugin Stacking (`plugin_stack`)](#plugin-stacking-plugin_stack)
+- [Plugin Stacking (`plugin_stack`)](#plugin-stacking-plugin-stack)
 - [Scaffolding via Dashboard or API](#scaffolding-via-dashboard-or-api)
 - [Hot-Reload Endpoint](#hot-reload-endpoint)
 - [Hook Invocation Metrics](#hook-invocation-metrics)
@@ -461,7 +461,7 @@ Use a higher value when your hooks call remote services with variable latency (v
 | `php` | `php script.php` | No |
 | `lua` | `lua script.lua` | No |
 
-Runtimes marked "No" aren't bundled in the official Docker image — extend the image with the snippets in [Configuration → Plugins](./configuration#context_engine) or `apt install` them on bare-metal deploys.
+Runtimes marked "No" aren't bundled in the official Docker image — extend the image with the snippets in [Configuration → Plugins](/configuration/security#context_engine) or `apt install` them on bare-metal deploys.
 
 **Env passthrough:** a minimal PATH/HOME baseline plus runtime-specific vars (e.g. `PYTHONPATH`/`VIRTUAL_ENV` for Python, `GEM_HOME`/`GEM_PATH` for Ruby, `LUA_PATH` for Lua) are forwarded. Any custom env var the script needs must be declared in the agent's `allowed_env_vars` config.
 
