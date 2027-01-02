@@ -70,26 +70,13 @@ pub(super) const EMBEDDED_REGISTRY_PUBKEYS: &[EmbeddedPubkey] = &[EmbeddedPubkey
 /// alias only resolves on the workers.dev hostname.
 const OFFICIAL_PUBKEY_URL: &str = "https://stats.librefang.ai/api/registry/pubkey";
 
-/// `owner/repo` of the official LibreFang plugin registry on GitHub.
-///
-/// When `fetch_verified_index` is called with this exact value (the default),
-/// the daemon prefers the worker-signed `/api/registry/index.json` mirror at
-/// [`OFFICIAL_INDEX_URL`] / [`OFFICIAL_INDEX_SIG_URL`] over GitHub raw — the
-/// mirror serves a flat plugins array signed by the registry-worker on every
-/// cron tick, giving real Ed25519 verification end-to-end. Self-hosted forks
-/// (any other `owner/repo`) keep using the GitHub raw fallback unless the
-/// `LIBREFANG_REGISTRY_INDEX_URL` env override is set.
+/// The official registry publishes the plugin list and its detached
+/// signature together. Forks keep their existing index.json convention.
 const OFFICIAL_REGISTRY_REPO: &str = "librefang/librefang-registry";
-
-/// Daemon-shaped flat plugins index, signed and served by `registry-worker`.
-/// Format: `[{"name": "...", "version": "...", "description": "...",
-/// "needs": ["dep1", ...]}, ...]`. The signature at
-/// [`OFFICIAL_INDEX_SIG_URL`] covers these exact bytes.
-const OFFICIAL_INDEX_URL: &str = "https://stats.librefang.ai/api/registry/index.json";
-
-/// Base64-encoded Ed25519 signature over the bytes returned by
-/// [`OFFICIAL_INDEX_URL`].
-const OFFICIAL_INDEX_SIG_URL: &str = "https://stats.librefang.ai/api/registry/index.json.sig";
+const OFFICIAL_INDEX_URL: &str =
+    "https://raw.githubusercontent.com/librefang/librefang-registry/main/plugins-index.json";
+const OFFICIAL_INDEX_SIG_URL: &str =
+    "https://raw.githubusercontent.com/librefang/librefang-registry/main/plugins-index.json.sig";
 
 /// On-disk pin for the registry pubkey (TOFU cache).
 ///
@@ -487,14 +474,8 @@ fn load_stale_registry_cache(path: &std::path::Path) -> Option<(Vec<u8>, u64)> {
     Some((std::fs::read(path).ok()?, age))
 }
 
-/// Pick the `(index_url, sig_url)` pair to fetch for `registry`, honoring
-/// `LIBREFANG_REGISTRY_INDEX_URL` / `LIBREFANG_REGISTRY_INDEX_SIG_URL`
-/// overrides. For the official registry the default is the worker-signed
-/// mirror at [`OFFICIAL_INDEX_URL`] / [`OFFICIAL_INDEX_SIG_URL`] (only path
-/// that yields a verifiable signature — the GitHub repo has no committed
-/// `index.json`). Self-hosted forks fall back to GitHub raw, which is
-/// unsigned by default; operators can opt back into signing by pointing the
-/// env vars at their own signed mirror.
+/// Explicit overrides take precedence over the official signed plugin
+/// index or the self-hosted registry's default paths.
 pub(super) fn registry_index_urls(
     registry: &str,
     env_index: Option<String>,

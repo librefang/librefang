@@ -10,52 +10,23 @@ path.
 For the operator-side runbook (keygen, deploy, rotation), see
 `web/workers/SIGNING.md`.
 
-## Layered defenses
+## Installing from the official plugin registry
 
-The install path validates plugins through three independent gates, in
-order. Stronger checks short-circuit weaker ones; weaker checks **never**
-short-circuit stronger ones, but a stronger check failing does not mean a
-weaker check is sufficient — both must pass when both apply.
+The default registry is `librefang/librefang-registry`. The installer reads the
+plugin files from GitHub and checks the plugin name against the signed plugin
+index. The official index and its detached signature are published together.
 
-```
-              install_from_registry
-                       │
-                       ▼
-       ┌──────────────────────────────────┐
-       │ 1. Transport (HTTPS + GitHub raw │   trust anchor: TLS PKI +
-       │    or Cloudflare Worker URL)     │   GitHub repo permissions
-       └──────────────────────────────────┘
-                       │
-                       ▼
-       ┌──────────────────────────────────┐
-       │ 2. SHA-256 checksum (optional;   │   trust anchor: registry
-       │    `<archive>.sha256` or         │   provides a value the
-       │    `checksums.txt`)              │   downloaded bytes must hash to
-       └──────────────────────────────────┘
-                       │
-                       ▼
-       ┌──────────────────────────────────┐
-       │ 3. Ed25519 archive signature     │   trust anchor: registry holds
-       │    (`<archive>.sig`)             │   a private key whose public
-       │    verified with resolver pubkey │   half is pinned by the daemon
-       └──────────────────────────────────┘
-```
+- `https://raw.githubusercontent.com/librefang/librefang-registry/main/plugins-index.json`
+- `https://raw.githubusercontent.com/librefang/librefang-registry/main/plugins-index.json.sig`
 
-### When does a missing layer hard-fail?
+The default verification path requires a verified index containing the plugin.
+A manifest checksum alone cannot satisfy this requirement. If the remote index
+is unavailable, the daemon can use a cached index after verifying its signature
+again. A missing or invalid cache leaves the install blocked.
 
-| SHA-256 | Ed25519 | Outcome |
-|---|---|---|
-| ✓ verified | ✓ verified | install — both layers passed |
-| ✓ verified | ✗ pubkey unavailable | **install with warning** — SHA-256 is enough integrity to proceed |
-| ✓ verified | ✗ signature mismatch | **hard-fail** — active tampering signal |
-| ✗ absent | ✓ verified | install — Ed25519 covers the bytes |
-| ✗ absent | ✗ pubkey unavailable | **hard-fail** — no integrity check would remain |
-
-This matches the [#3805] design: previously, the all-zero placeholder pubkey
-caused a hard-fail at every install attempt, even when SHA-256 was already
-verified. With no real pubkey deployed yet, that meant zero plugins could
-install through the registry path. The resolver below restores fail-closed
-behavior **only** when no integrity check at all is possible.
+Self-hosted registries retain their `index.json` and `index.json.sig` paths.
+`LIBREFANG_REGISTRY_INDEX_URL` and `LIBREFANG_REGISTRY_INDEX_SIG_URL` override
+the two URLs independently. Changing the URLs leaves key selection unchanged.
 
 ## The pubkey resolver chain
 
@@ -72,29 +43,17 @@ rather than fetched at runtime. Must be a base64-encoded raw 32-byte
 Ed25519 public key — the same shape `ed25519_dalek::VerifyingKey::from_bytes`
 consumes.
 
-### 2. TOFU-pinned cache (`~/.librefang/registry.pub`)
+### 2. Embedded registry key
 
-Trust on first use. The first successful network fetch (step 3) writes the
-key here; every later install reads from this file directly and skips the
-network call. Rotation is explicit: delete the file and the next install
-refreshes it.
+The official client ships the active key in `EMBEDDED_REGISTRY_PUBKEYS`.
+It can verify the official index without contacting a public-key server.
+The verifier also checks unexpired prior keys during a rotation window.
 
-The cache is plain text (base64 of 32 raw bytes, plus optional trailing
-newline). It is not signed by any higher authority — this matches how SSH
-known_hosts works. The protections are:
+### 3. Cached or remote public key
 
-- The file is in `$HOME` (user-owned), not world-writable.
-- A mismatch between cached and freshly-fetched key surfaces during
-  rotation, since rotation requires deleting the cache.
-- An attacker who can write to `$HOME` can already run code as the user;
-  poisoning this file is downstream of that more fundamental compromise.
-
-### 3. HTTP fetch (default `https://librefang.ai/.well-known/registry-pubkey`)
-
-Backed by the `registry-worker` Cloudflare Worker
-(`web/workers/registry-worker/index.js`), which serves the value of its
-`REGISTRY_PUBLIC_KEY` env var. The default URL is overridable via
-`LIBREFANG_REGISTRY_PUBKEY_URL` for self-hosted registries.
+If the configured and embedded keys are unavailable, the resolver checks
+`~/.librefang/registry.pub` before attempting an HTTP fetch. The fallback URL
+can be configured with `LIBREFANG_REGISTRY_PUBKEY_URL`.
 
 Network failures (timeout, non-2xx, malformed body) propagate as `Err` from
 the resolver. The caller decides whether to hard-fail (index verification)
@@ -104,7 +63,7 @@ or fall through to SHA-256-only (archive install).
 
 | Artefact | Signed by | Canonical bytes |
 |---|---|---|
-| Registry index | `registry-worker` cron, after each refresh | The exact bytes returned by `GET https://stats.librefang.ai/api/registry/index.json` — a flat JSON array of `{name, version?, description?, needs?}` entries, sorted by name, rebuilt from the `librefang/librefang-registry` GitHub repo's plugin TOMLs. The dashboard's dict-shaped `GET /api/registry` is a separate KV row and is **not** what the daemon parses. |
+| Registry index | Official registry | The exact bytes of `plugins-index.json`. The daemon reads the detached signature from `plugins-index.json.sig`. |
 | Marketplace bundle metadata | `marketplace-worker` on `POST /v1/packages/<slug>/versions` | `<slug>@<version>\|<bundle_url>\|<bundle_sha256>` (UTF-8). The daemon reconstructs this string locally before verifying. |
 
 The bundle bytes themselves are NOT signed — only the metadata. The
@@ -136,9 +95,9 @@ through itself.
 
 ## References
 
-- `crates/librefang-runtime/src/plugin_manager.rs` — `resolve_registry_pubkey`,
-  `verify_registry_index`, `verify_archive_signature`,
-  `install_from_registry`, `fetch_verified_index`
+- `crates/librefang-runtime/src/plugin_manager/registry.rs` — `resolve_registry_pubkey`,
+  `verify_registry_index` and `fetch_verified_index`
+- `crates/librefang-runtime/src/plugin_manager/install.rs` — `install_from_registry`
 - `web/workers/registry-worker/index.js` — `signWithRegistryKey`,
   `handleSignedIndex`, `handleSignedIndexSig`, `handlePubkey`
 - `web/workers/marketplace-worker/index.js` — `signWithRegistryKey`,
