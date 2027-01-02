@@ -15,10 +15,11 @@ the file itself sets `strict_config = true`, which is the daemon's own rule.
 The candidate lives in its own hook ConfigMap because on upgrade the release's
 real ConfigMap still holds the OLD config until the hook has passed.
 */ -}}
+{{- $validationName := include "librefang.suffixedName" (dict "root" . "suffix" "config-validate") -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "librefang.fullname" . }}-config-validate
+  name: {{ $validationName }}
   labels:
     {{- include "librefang.labelsFor" (dict "root" . "component" "config-validate") | nindent 4 }}
   annotations:
@@ -32,7 +33,7 @@ data:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ include "librefang.fullname" . }}-config-validate
+  name: {{ $validationName }}
   labels:
     {{- include "librefang.labelsFor" (dict "root" . "component" "config-validate") | nindent 4 }}
   annotations:
@@ -120,7 +121,7 @@ spec:
       volumes:
         - name: candidate
           configMap:
-            name: {{ include "librefang.fullname" . }}-config-validate
+            name: {{ $validationName }}
             defaultMode: 0444
         - name: scratch
           emptyDir:

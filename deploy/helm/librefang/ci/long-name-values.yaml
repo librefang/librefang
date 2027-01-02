@@ -1,0 +1,10 @@
+# At the DNS label limit, derived Services and ConfigMaps must remain distinct.
+fullnameOverride: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-librefang
+auth:
+  existingSecret: librefang-auth
+managedConfig:
+  enabled: true
+  agents:
+    helper.toml: |
+      name = "helper"
+      module = "builtin:chat"
