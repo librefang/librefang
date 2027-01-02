@@ -11,6 +11,7 @@ This page covers internet-hosted model providers that authenticate with an API k
 - Groq
 - OpenRouter
 - TrustedRouter
+- MartLLM
 - Mistral AI
 - Together AI
 - Fireworks AI
@@ -242,6 +243,57 @@ supports_streaming = true
 ```
 
 **Notes:** TrustedRouter is a gateway to models from many providers. Model IDs use the upstream format (e.g. `deepseek/deepseek-v4-flash`), and `trustedrouter/auto` lets the gateway pick the model. Requests carry `X-Title: LibreFang`, so that TrustedRouter can attribute the traffic to LibreFang.
+
+---
+
+## MartLLM
+
+| | |
+|---|---|
+| **Display Name** | MartLLM |
+| **Driver** | OpenAI-compatible |
+| **Env Var** | `MARTLLM_API_KEY` |
+| **Base URL** | `https://api.martllm.com/v1` |
+| **Key Required** | Yes |
+| **Auth** | `Authorization: Bearer` header |
+
+**Setup:**
+1. Sign up and create an API key at [martllm.com](https://martllm.com/signup?ref=agent:librefang&next=/dashboard/keys)
+2. `export MARTLLM_API_KEY="..."`
+
+**Minimal `config.toml`:**
+
+```toml
+[default_model]
+provider = "martllm"
+model = "deepseek/deepseek-v4-flash"
+```
+
+**Model metadata:** the registry has no file for MartLLM yet, so LibreFang does not know the context window or price of its models. Describe the ones you use in a provider file. `https://api.martllm.com/v1/models/<id>` answers without a key and gives each model's `context_length`, `max_output_tokens`, `supported_parameters` and current price per 1M tokens (the figures below were read on 2027-01-02):
+
+```toml
+# ~/.librefang/providers/martllm.toml
+[provider]
+id = "martllm"
+display_name = "MartLLM"
+base_url = "https://api.martllm.com/v1"
+api_key_env = "MARTLLM_API_KEY"
+key_required = true
+
+[[models]]
+id = "deepseek/deepseek-v4-flash"
+display_name = "DeepSeek V4 Flash (MartLLM)"
+tier = "smart"
+context_window = 1000000
+max_output_tokens = 128000
+input_cost_per_m = 0.0676
+output_cost_per_m = 0.1404
+supports_tools = true
+supports_vision = false
+supports_streaming = true
+```
+
+**Notes:** MartLLM is a gateway to models from many providers, and several providers sell each model, so a request is billed the price of the offer that served it. The listed price is a guide; each reply's `usage.cost_usd` is what that call was billed. Model IDs use the upstream format (e.g. `deepseek/deepseek-v4-flash`); the full list is at [martllm.com/models](https://martllm.com/models?ref=agent:librefang) and `GET /v1/models`. Requests carry `X-Title: LibreFang`, so that MartLLM can attribute the traffic to LibreFang.
 
 ---
 

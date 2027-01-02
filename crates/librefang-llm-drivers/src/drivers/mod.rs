@@ -1,8 +1,8 @@
 //! LLM driver implementations.
 //!
 //! Contains drivers for Anthropic Claude, Google Gemini, OpenAI-compatible APIs, and more.
-//! Supports: Anthropic, Gemini, OpenAI, Groq, OpenRouter, TrustedRouter, DeepSeek, DeepInfra,
-//! Together, Mistral, Fireworks, Ollama, vLLM, Alibaba Coding Plan, and any
+//! Supports: Anthropic, Gemini, OpenAI, Groq, OpenRouter, TrustedRouter, MartLLM, DeepSeek,
+//! DeepInfra, Together, Mistral, Fireworks, Ollama, vLLM, Alibaba Coding Plan, and any
 //! OpenAI-compatible endpoint.
 pub mod anthropic;
 pub(crate) mod anthropic_models;
@@ -249,6 +249,16 @@ static PROVIDER_REGISTRY: &[ProviderEntry] = &[
         aliases: &[],
         base_url: "https://api.trustedrouter.com/v1",
         api_key_env: "TRUSTEDROUTER_API_KEY",
+        key_required: true,
+        api_format: ApiFormat::OpenAI,
+        alt_api_key_env: None,
+        hidden: false,
+    },
+    ProviderEntry {
+        name: "martllm",
+        aliases: &[],
+        base_url: "https://api.martllm.com/v1",
+        api_key_env: "MARTLLM_API_KEY",
         key_required: true,
         api_format: ApiFormat::OpenAI,
         alt_api_key_env: None,
@@ -955,7 +965,7 @@ pub fn create_driver(config: &DriverConfig) -> Result<Arc<dyn LlmDriver>, LlmErr
         status: 0,
         message: format!(
             "Unknown provider '{}'. Supported: anthropic, chatgpt, gemini, openai, groq, openrouter, trustedrouter, \
-             deepseek, deepinfra, together, mistral, fireworks, ollama, vllm, lmstudio, perplexity, \
+             martllm, deepseek, deepinfra, together, mistral, fireworks, ollama, vllm, lmstudio, perplexity, \
              cohere, cerebras, sambanova, huggingface, xai, replicate, github-copilot, \
              azure-openai, vertex-ai, nvidia-nim, novita, bedrock, claude-code, qwen-code, gemini-cli, codex-cli, codewhale, \
              qwen, minimax, zhipu, zhipu_coding, zai, moonshot, kimi_coding, \
@@ -1321,6 +1331,14 @@ mod tests {
     }
 
     #[test]
+    fn test_provider_defaults_martllm() {
+        let d = provider_defaults("martllm").unwrap();
+        assert_eq!(d.base_url, "https://api.martllm.com/v1");
+        assert_eq!(d.api_key_env, "MARTLLM_API_KEY");
+        assert!(d.key_required);
+    }
+
+    #[test]
     fn test_provider_defaults_ollama() {
         let d = provider_defaults("ollama").unwrap();
         assert!(!d.key_required);
@@ -1392,6 +1410,7 @@ mod tests {
         assert!(providers.contains(&"groq"));
         assert!(providers.contains(&"openrouter"));
         assert!(providers.contains(&"trustedrouter"));
+        assert!(providers.contains(&"martllm"));
         assert!(providers.contains(&"anthropic"));
         assert!(providers.contains(&"gemini"));
         // New providers
@@ -1427,7 +1446,7 @@ mod tests {
         assert!(providers.contains(&"novita"));
         assert!(providers.contains(&"bedrock"));
         assert!(providers.contains(&"microsoft"));
-        assert_eq!(providers.len(), 45);
+        assert_eq!(providers.len(), 46);
     }
 
     #[test]

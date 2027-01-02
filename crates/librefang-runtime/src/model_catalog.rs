@@ -1075,8 +1075,13 @@ impl ModelCatalog {
             .iter()
             .find(|m| m.provider == provider)
             .map(|m| m.id.clone())
-            // The registry has no provider file for TrustedRouter, so a fresh install has no entry to pick from.
-            .or_else(|| (provider == "trustedrouter").then(|| "trustedrouter/auto".to_string()))
+            // The registry has no provider file for TrustedRouter or MartLLM, so a fresh install
+            // has no entry to pick from.
+            .or_else(|| match provider {
+                "trustedrouter" => Some("trustedrouter/auto".to_string()),
+                "martllm" => Some("deepseek/deepseek-v4-flash".to_string()),
+                _ => None,
+            })
     }
 
     /// Return a model that may be selected without explicit user consent.

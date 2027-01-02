@@ -1,8 +1,8 @@
 //! Model-identifier normalization and per-session override application.
 //!
 //! Pulls the `provider/model` parsing rules, the qualified-id fallback for
-//! providers that require `org/model` form (OpenRouter, TrustedRouter, Together,
-//! Fireworks, Replicate, HuggingFace), the per-session `model_override` apply path
+//! providers that require `org/model` form (OpenRouter, TrustedRouter, MartLLM,
+//! Together, Fireworks, Replicate, HuggingFace), the per-session `model_override` apply path
 //! (#4898), and the context-window defaults / `stable_prefix_mode` flag
 //! lookup out of `agent_loop/mod.rs`. None of these helpers touch the
 //! agent loop state — they only mutate or query an `AgentManifest`, so
@@ -17,9 +17,9 @@ use tracing::warn;
 /// Many models are stored as `provider/org/model` (e.g. `openrouter/google/gemini-2.5-flash`)
 /// but the upstream API expects just `org/model` (e.g. `google/gemini-2.5-flash`).
 ///
-/// For providers that require qualified `org/model` format (OpenRouter, TrustedRouter, Together,
-/// Fireworks, Replicate, HuggingFace), bare model names like `gemini-2.5-flash` are normalized to their
-/// fully-qualified form (e.g. `google/gemini-2.5-flash`) to prevent 400 errors.
+/// For providers that require qualified `org/model` format (OpenRouter, TrustedRouter, MartLLM,
+/// Together, Fireworks, Replicate, HuggingFace), bare model names like `gemini-2.5-flash` are
+/// normalized to their fully-qualified form (e.g. `google/gemini-2.5-flash`) to prevent 400 errors.
 pub fn strip_provider_prefix(model: &str, provider: &str) -> String {
     let slash_prefix = format!("{}/", provider);
     let colon_prefix = format!("{}:", provider);
@@ -123,7 +123,13 @@ pub fn apply_session_model_override_to_manifest(
 pub(super) fn needs_qualified_model_id(provider: &str) -> bool {
     matches!(
         provider,
-        "openrouter" | "trustedrouter" | "together" | "fireworks" | "replicate" | "huggingface"
+        "openrouter"
+            | "trustedrouter"
+            | "martllm"
+            | "together"
+            | "fireworks"
+            | "replicate"
+            | "huggingface"
     )
 }
 

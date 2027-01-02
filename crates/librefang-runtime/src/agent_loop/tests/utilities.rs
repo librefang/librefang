@@ -40,6 +40,20 @@ fn test_strip_provider_prefix_trustedrouter() {
 }
 
 #[test]
+fn test_strip_provider_prefix_martllm() {
+    for (model, sent) in [
+        (
+            "martllm/deepseek/deepseek-v4-flash",
+            "deepseek/deepseek-v4-flash",
+        ),
+        ("deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-flash"),
+        ("deepseek-v4-flash", "deepseek/deepseek-v4-flash"),
+    ] {
+        assert_eq!(strip_provider_prefix(model, "martllm"), sent, "{model}");
+    }
+}
+
+#[test]
 fn test_strip_provider_prefix_no_prefix() {
     // Already qualified — should pass through unchanged
     assert_eq!(
@@ -170,6 +184,7 @@ fn test_normalize_command_r() {
 fn test_needs_qualified_model_id() {
     assert!(needs_qualified_model_id("openrouter"));
     assert!(needs_qualified_model_id("trustedrouter"));
+    assert!(needs_qualified_model_id("martllm"));
     assert!(needs_qualified_model_id("together"));
     assert!(needs_qualified_model_id("fireworks"));
     assert!(needs_qualified_model_id("replicate"));

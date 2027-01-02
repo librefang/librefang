@@ -82,6 +82,13 @@ const PROVIDERS: &[ProviderInfo] = &[
         hint_key: "",
     },
     ProviderInfo {
+        name: "martllm",
+        display: "MartLLM",
+        env_var: "MARTLLM_API_KEY",
+        needs_key: true,
+        hint_key: "",
+    },
+    ProviderInfo {
         name: "together",
         display: "Together",
         env_var: "TOGETHER_API_KEY",
