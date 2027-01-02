@@ -1462,18 +1462,16 @@ def test_since_token_missing_state_file_starts_fresh(tmp_path, monkeypatch):
 def test_since_token_load_unreadable_falls_back_to_none(tmp_path, monkeypatch):
     monkeypatch.setenv("LIBREFANG_HOME", str(tmp_path))
     a = _adapter()
-    # Write a token, then chmod to unreadable; on systems where root
-    # can still read the file the test no-ops harmlessly.
     a._process_sync_body({"next_batch": "s1"}, lambda _e: None)
-    try:
-        os.chmod(a._since_state_path, 0)
-    except OSError:
-        pytest.skip("chmod restriction not enforced on this filesystem")
-    b = _adapter()
-    # No raise; falls back to None and lets the next /sync re-anchor.
-    assert b.since_token is None
-    # Restore so pytest tmp_path cleanup can unlink.
-    os.chmod(a._since_state_path, 0o600)
+    assert _adapter().since_token == "s1"
+
+    # chmod(0) does not block reads on Windows or when running as root.
+    from unittest.mock import patch
+
+    with patch("librefang.sidecar.adapters.matrix.open", create=True,
+               side_effect=PermissionError("unreadable")) as denied:
+        assert _adapter().since_token is None
+    denied.assert_called_once_with(a._since_state_path, "r", encoding="utf-8")
 
 
 def test_since_token_persist_uses_atomic_replace(tmp_path, monkeypatch):
