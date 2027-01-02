@@ -67,6 +67,64 @@ def check_npm_publishing() -> None:
             raise SystemExit("sdk_cli_npm does not pin platform packages to the release version")
 
 
+def check_pr_welcome_delivery(script: str) -> None:
+    """Exercise the first-PR branch without credentials or live comments."""
+    stubs = r"""
+gh() {
+    case "$1 $2" in
+        'pr list') echo '[]' ;;
+        'api --method')
+            [[ "$3 $4" == 'POST repos/example/project/issues/42/comments' ]] || return 2
+            echo posted >> attempts
+            if [[ -n "$POST_ERROR" ]]; then
+                echo "$POST_ERROR" >&2
+                return 7
+            fi
+            ;;
+        *) return 2 ;;
+    esac
+}
+jq() { cat >/dev/null; echo 0; }
+"""
+    for error, expected_status, fallback in (
+        ("", 0, False),
+        ("gh: Resource not accessible by integration (HTTP 403)", 0, True),
+        ("gh: API rate limit exceeded (HTTP 403)", 7, False),
+        ("gh: Bad Gateway (HTTP 502)", 7, False),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary"
+            summary.write_text("Existing summary\n", encoding="utf-8")
+            result = subprocess.run(
+                ["bash", "-c", stubs + script],
+                env={
+                    **os.environ,
+                    "GH_TOKEN": "",
+                    "GITHUB_TOKEN": "",
+                    "EVENT_NAME": "pull_request_target",
+                    "PR_NUMBER": "42",
+                    "REPO": "example/project",
+                    "AUTHOR": "example",
+                    "POST_ERROR": error,
+                    "GITHUB_STEP_SUMMARY": "summary",
+                },
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if result.returncode != expected_status or (
+                Path(tmp) / "attempts"
+            ).read_text(encoding="utf-8").splitlines() != ["posted"]:
+                raise SystemExit(f"unexpected PR welcome result for {error!r}: {result.stderr}")
+            text = summary.read_text(encoding="utf-8")
+            if not text.startswith("Existing summary\n") or (
+                ("Thanks for your first pull request!" in text) != fallback
+                or ("::warning::" in result.stdout) != fallback
+            ):
+                raise SystemExit(f"unexpected PR welcome fallback for {error!r}")
+
+
 def check_repository_automation() -> None:
     devcontainer = json.loads(
         (ROOT / ".devcontainer" / "devcontainer.json").read_text(encoding="utf-8")
@@ -648,6 +706,7 @@ def check_repository_automation() -> None:
     )
     if shell_check.returncode != 0:
         raise SystemExit("welcome workflow shell is invalid: " + shell_check.stderr)
+    check_pr_welcome_delivery(welcome_script)
 
     dashboard_build = yaml.safe_load(
         (ROOT / ".github" / "workflows" / "dashboard-build.yml").read_text(
