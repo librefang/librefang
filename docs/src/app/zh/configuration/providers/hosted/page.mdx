@@ -23,6 +23,7 @@
 - Alibaba Coding Plan
 - Moonshot (Kimi)
 - Novita AI
+- AI API (aiapi.network)
 - AWS Bedrock
 
 ---
@@ -570,6 +571,36 @@ model = "<在 Novita 模型目录里查到的 model id>"
 **能力：** 共享的 OpenAI 兼容驱动支持 tools 和 streaming。视觉支持取决于上游模型 — 启用前请先查 Novita 的模型说明。
 
 **注意事项：** Novita 通过 OpenAI Chat Completions API 格式暴露目录。设置 `NOVITA_API_KEY` 后会被自动检测拾取；如果只想作 fallback，不需要显式写 `provider`。
+
+---
+
+## AI API (aiapi.network)
+
+| | |
+|---|---|
+| **显示名称** | AI API (aiapi.network) |
+| **Provider ID** | `aiapi_network`（别名：`aiapi-network`） |
+| **驱动** | OpenAI 兼容 |
+| **环境变量** | `AIAPI_NETWORK_API_KEY` |
+| **基础 URL** | `https://api.aiapi.network/v1` |
+| **需要密钥** | 是 |
+| **认证方式** | `Authorization: Bearer` 请求头 |
+
+**设置：**
+1. 在 [aiapi.network/keys](https://aiapi.network/keys) 创建 API Key
+2. `export AIAPI_NETWORK_API_KEY="aiapi_..."`
+
+**最小 `config.toml`：**
+
+```toml
+[default_model]
+provider = "aiapi_network"
+model = "glm-5.3-flash"
+```
+
+**模型元数据：** registry 中暂时没有该提供商的文件，因此 LibreFang 不知道其模型的上下文窗口和价格。请按 [TrustedRouter](#trustedrouter) 一节中的格式，在 `~/.librefang/providers/aiapi_network.toml` 中描述你使用的模型，数值以[价格表](https://aiapi.network/pricing.md)为准。
+
+**说明：** AI API 是一个可访问多家实验室模型的网关。模型 ID 不带 `org/` 部分（例如 `glm-5.3-flash`、`gpt-6.1-terra`）。
 
 ---
 

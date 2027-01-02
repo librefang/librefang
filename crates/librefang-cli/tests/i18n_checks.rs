@@ -328,6 +328,7 @@ fn is_potential_untranslated_literal(lit: &str) -> bool {
         "Hugging Face",
         "GitHub Copilot",
         "Claude Code",
+        "AI API",
         "LM Studio",
         "api_key_env = \"{env_var}\"",
         "init wizard: failed to persist verified API key",
