@@ -816,27 +816,39 @@ mod tests {
         assert_eq!(got.as_deref(), Some(marker.as_slice()));
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn resolve_dashboard_runtime_read_yields_to_the_runtime() {
+    #[test]
+    fn resolve_dashboard_runtime_read_yields_to_the_runtime() {
         // The runtime-dir read must go through the blocking pool rather than run inline on the worker: on a current-thread runtime a task spawned before the read only gets polled if the read yields.
+        // A small file can be read before the join handle is first polled, and then nothing yields. So the only blocking thread is kept busy until the spawned task has run, which the read has to wait for.
         let tmp = tempfile::tempdir().expect("tempdir");
         let dashboard = tmp.path().join("dashboard");
         std::fs::create_dir_all(&dashboard).unwrap();
         std::fs::write(dashboard.join("yield-marker.txt"), b"x").unwrap();
 
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .expect("runtime");
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let ran_task = ran.clone();
-        let handle = tokio::spawn(async move {
-            ran_task.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (got, ran_during_read) = runtime.block_on(async move {
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || {
+                let _ = released.recv();
+            });
+            tokio::spawn(async move {
+                ran_task.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = release.send(());
+            });
+            let got =
+                resolve_dashboard_file_with_mode(Some(tmp.path()), "yield-marker.txt", false).await;
+            (got, ran.load(std::sync::atomic::Ordering::SeqCst))
         });
-        let got =
-            resolve_dashboard_file_with_mode(Some(tmp.path()), "yield-marker.txt", false).await;
         assert_eq!(got.as_deref(), Some(b"x".as_slice()));
         assert!(
-            ran.load(std::sync::atomic::Ordering::SeqCst),
+            ran_during_read,
             "runtime-dir read must yield to other tasks while the file is read"
         );
-        handle.await.unwrap();
     }
 
     #[tokio::test(flavor = "current_thread")]
